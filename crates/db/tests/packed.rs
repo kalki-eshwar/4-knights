@@ -103,3 +103,35 @@ fn a_damaged_file_is_an_error_and_leaves_nothing_behind() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn progress_is_reported_while_unpacking_and_while_importing() {
+    // Over 32 MB once unpacked, so that unpacking reports at least once.
+    let pgn = GAMES.repeat(260_000);
+    let dir = folder("progress");
+    let file = dir.join("big.pgn.zst");
+    std::fs::write(&file, zstd(pgn.as_bytes())).unwrap();
+    let mut db = Database::open(dir.join("db")).unwrap();
+    let mut steps = Vec::new();
+    let stats = db
+        .import_pgn_file(&file, &ImportOptions::default(), &mut |s| {
+            steps.push((s.unpacking, s.bytes_done, s.bytes))
+        })
+        .unwrap();
+    let unpacking: Vec<_> = steps.iter().filter(|s| s.0).collect();
+    let reading: Vec<_> = steps.iter().filter(|s| !s.0).collect();
+    assert!(!unpacking.is_empty(), "no report while unpacking");
+    assert!(!reading.is_empty(), "no report while importing");
+    // Unpacking comes first, and every count only grows.
+    assert!(steps.iter().take(unpacking.len()).all(|s| s.0));
+    assert!(unpacking.windows(2).all(|w| w[0].1 <= w[1].1));
+    assert!(reading.windows(2).all(|w| w[0].1 <= w[1].1));
+    assert!(
+        reading
+            .iter()
+            .all(|s| s.1 <= s.2 && s.2 == pgn.len() as u64)
+    );
+    assert_eq!(stats.games, 2);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

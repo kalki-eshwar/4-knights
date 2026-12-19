@@ -36,7 +36,7 @@ PATH="$stub:$PATH" xcodebuild \
   -derivedDataPath target/ios-simulator \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build -quiet
 
-app="target/ios-simulator/Build/Products/release-iphonesimulator/4 Knights.app"
+app="target/ios-simulator/Build/Products/release-iphonesimulator/4Knights.app"
 echo "Built $app"
 if [ "${1:-}" = "--install" ]; then
   xcrun simctl install booted "$app"

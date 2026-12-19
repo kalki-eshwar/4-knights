@@ -1,6 +1,6 @@
 [package]
 name = "sq-cli"
-description = "Command-line tool for the 4 Knights core: import, search, opening tree, perft and benchmarks"
+description = "Command-line tool for the 4Knights core: import, search, opening tree, perft and benchmarks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

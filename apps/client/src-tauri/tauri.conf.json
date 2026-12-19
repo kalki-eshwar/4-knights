@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "4 Knights",
+  "productName": "4Knights",
   "version": "0.1.0",
   "identifier": "com.sixtyfoursquares.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "4 Knights",
+        "title": "4Knights",
         "width": 1320,
         "height": 860,
         "minWidth": 960,
@@ -27,7 +27,7 @@
     "active": true,
     "targets": "all",
     "category": "BoardGame",
-    "publisher": "4 Knights",
+    "publisher": "4Knights",
     "shortDescription": "Chess database, analysis, play and training",
     "icon": [
       "icons/32x32.png",

@@ -1,4 +1,4 @@
-//! 4 Knights app: a Tauri window around the shared application API, for
+//! 4Knights app: a Tauri window around the shared application API, for
 //! desktop (macOS, Windows, Linux) and mobile (iOS, Android). The
 //! interface calls a single command, `api`, with a command name and JSON
 //! arguments; the work runs off the UI thread.
@@ -139,7 +139,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![api])
         .run(tauri::generate_context!())
-        .expect("error while running 4 Knights");
+        .expect("error while running 4Knights");
 }
 
 /// Lets the page draw edge to edge and handle the safe areas itself (it

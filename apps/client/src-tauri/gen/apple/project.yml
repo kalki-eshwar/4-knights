@@ -10,7 +10,7 @@ configs:
 settingGroups:
   app:
     base:
-      PRODUCT_NAME: 4 Knights
+      PRODUCT_NAME: 4Knights
       PRODUCT_BUNDLE_IDENTIFIER: com.sixtyfoursquares.desktop
 targetTemplates:
   app:
@@ -45,7 +45,7 @@ targets:
       path: sq-client_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
-        NSLocalNetworkUsageDescription: 4 Knights connects to chess servers on your local network for online play.
+        NSLocalNetworkUsageDescription: 4Knights connects to chess servers on your local network for online play.
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:

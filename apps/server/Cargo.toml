@@ -1,6 +1,6 @@
 [package]
 name = "sq-server"
-description = "Online play server for 4 Knights: accounts, lobby, challenges, live games with server clocks, ratings and spectating"
+description = "Online play server for 4Knights: accounts, lobby, challenges, live games with server clocks, ratings and spectating"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

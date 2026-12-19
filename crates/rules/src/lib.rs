@@ -1,4 +1,4 @@
-//! Chess rules for 4 Knights.
+//! Chess rules for 4Knights.
 //!
 //! Board representation, legal move generation (standard chess and Chess960),
 //! FEN, SAN and UCI notation, Zobrist hashing, and how games end (see

@@ -6,7 +6,8 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
 import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
 import { Icon } from '../components/Icon';
-import type { GameHeader, GameJson, ImportReport, SearchReport } from '../types';
+import { describeProgress } from '../importProgress';
+import type { GameHeader, GameJson, ImportProgress, ImportReport, SearchReport } from '../types';
 
 interface Filters {
   player: string;
@@ -88,6 +89,28 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const [report, setReport] = useState<SearchReport | null>(null);
   const [searching, setSearching] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ImportProgress | null>(null);
+
+  // While an import runs, ask the app how far it has got. Asking is a
+  // command of its own that does not wait for the database.
+  useEffect(() => {
+    if (!importing) {
+      setProgress(null);
+      return;
+    }
+    let stopped = false;
+    const poll = () =>
+      call<ImportProgress>('import_progress')
+        .then((p) => !stopped && setProgress(p))
+        .catch(() => undefined);
+    poll();
+    const timer = setInterval(poll, 700);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [importing]);
+  const progressView = importing ? describeProgress(progress) : null;
   // Why the last search failed, shown in place of the list.
   const [searchError, setSearchError] = useState<string | null>(null);
   // On phones only the player filter shows until more are asked for.
@@ -292,6 +315,17 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           )}
         </div>
       </div>
+
+      {importing && (
+        <div className="import-progress" role="status" aria-live="polite">
+          <span>{progressView?.text ?? `Importing ${importing}…`}</span>
+          {progressView?.fraction != null ? (
+            <progress value={progressView.fraction} max={1} />
+          ) : (
+            <progress />
+          )}
+        </div>
+      )}
 
       <form className="filters" onSubmit={submit}>
         {field('player', 'Player', { placeholder: 'Either colour' })}

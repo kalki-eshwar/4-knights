@@ -1,6 +1,6 @@
-# 4 Knights
+# 4Knights
 
-**4 Knights**, previously "BKR" and before that "64 Squares". The name appears
+**4Knights**, previously "BKR" and before that "64 Squares". The name appears
 only in `PRODUCT_NAME` (in `apps/cli/src/main.rs` and
 `crates/app/src/lib.rs`), the server's name constant,
 `apps/client/src-tauri/tauri.conf.json`, the generated iOS and Android
@@ -10,6 +10,27 @@ so a rename touches no code paths.
 
 Proprietary. All rights reserved. See `deny.toml` for the licence policy on
 dependencies (no GPL/AGPL/LGPL code linked into the product).
+
+## Brand
+
+- The name is written **4Knights** everywhere in the interface, the website and
+  the docs: never "4 Knights" or "Four-Knights".
+- Tagline: "Your games, your prep, everywhere" (`TAGLINE` in
+  `apps/client/src/logo.ts`).
+- Logo: four knight heads in a 2 × 2 pinwheel, each turned a quarter further
+  than the one before, so every head faces the next around a square like a
+  board. `brand/logo.svg` is the mark; `brand/icon.svg` is the app icon (the
+  mark on a rounded square). Both are drawn by `logoSvg` in `logo.ts`; the
+  app's icons for every platform come from `brand/icon.svg` with
+  `npx tauri icon ../../brand/icon.svg` (run in `apps/client`).
+- Colours: the two tones of the default board (light `#dfe4e8`, dark
+  `#8ba2b2`), the ink `#1c2430`, and one accent for links and highlights
+  (`#2f6f9f`, `#5d9fd1` on dark backgrounds): `BRAND` in `logo.ts`.
+- Still to do by the owner: register 4knights and fourknights (.com, .app or
+  .dev) and the matching GitHub organisation and social handles, with the
+  fourknights ones pointing at the main ones; search IP India's and the
+  USPTO's trademark registers for "4Knights" and "Four Knights" in the
+  software class before spending on a logo.
 
 ## Layout
 

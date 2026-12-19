@@ -1,5 +1,6 @@
 // Home: quick starts and an honest map of what works today.
 
+import { TAGLINE } from '../logo';
 import type { Shell } from '../App';
 import { inNativeApp, isMobile } from '../api';
 import { Icon, type IconName } from '../components/Icon';
@@ -15,8 +16,8 @@ export function Home({ shell }: { shell: Shell }) {
   const { db, info } = shell;
   return (
     <div className="page narrow">
-      <h1>{info?.name ?? '4 Knights'}</h1>
-      <p className="tagline">Bishop · Knight · Rook</p>
+      <h1>{info?.name ?? '4Knights'}</h1>
+      <p className="tagline">{TAGLINE}</p>
       <p className="lead">Chess database, analysis, play and training in one app.</p>
 
       <div className="card-grid">

@@ -1,4 +1,4 @@
-/* 4 Knights desktop: design tokens, then layout, then components. */
+/* 4Knights desktop: design tokens, then layout, then components. */
 
 :root {
   /* Screen edges taken by system bars and cutouts. Android sets these from
@@ -2606,4 +2606,225 @@ tbody tr:hover td {
   .game-result strong {
     font-size: 17px;
   }
+}
+
+/* Import progress on the Database screen. */
+.import-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+.import-progress progress {
+  width: 100%;
+  height: 8px;
+}
+
+/* ---------- Piece styles ----------
+   The board always draws glyphs; each style below restyles them, chosen
+   by data-pieces on the page root (and on the previews in the Board
+   dialog). "Classic" is the plain `.piece` rules above. */
+[data-pieces='outline'] .piece.white {
+  color: rgba(255, 255, 255, 0.94);
+  -webkit-text-stroke: calc(var(--sq) * 0.045) #1f2429;
+}
+
+[data-pieces='outline'] .piece.black {
+  color: transparent;
+  -webkit-text-stroke: calc(var(--sq) * 0.05) #1f2429;
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.75));
+}
+
+[data-pieces='flat'] .piece {
+  -webkit-text-stroke: 0;
+  filter: drop-shadow(0 0 1.2px rgba(0, 0, 0, 0.6));
+}
+
+[data-pieces='flat'] .piece.white {
+  color: #ffffff;
+}
+
+[data-pieces='flat'] .piece.black {
+  color: #1c2127;
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.35));
+}
+
+[data-pieces='bold'] .piece {
+  font-size: calc(var(--sq) * 0.88);
+  -webkit-text-stroke-width: calc(var(--sq) * 0.09);
+}
+
+[data-pieces='geometric'] .piece,
+[data-pieces='letters'] .piece {
+  font-size: 0;
+  -webkit-text-stroke: 0;
+  filter: none;
+}
+
+[data-pieces='geometric'] .piece {
+  display: block;
+  width: var(--sq);
+  height: var(--sq);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 92%;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
+}
+
+[data-pieces='geometric'] .piece[data-piece='wk'] {
+  background-image: var(--piece-img-wk);
+}
+
+[data-pieces='geometric'] .piece[data-piece='wq'] {
+  background-image: var(--piece-img-wq);
+}
+
+[data-pieces='geometric'] .piece[data-piece='wr'] {
+  background-image: var(--piece-img-wr);
+}
+
+[data-pieces='geometric'] .piece[data-piece='wb'] {
+  background-image: var(--piece-img-wb);
+}
+
+[data-pieces='geometric'] .piece[data-piece='wn'] {
+  background-image: var(--piece-img-wn);
+}
+
+[data-pieces='geometric'] .piece[data-piece='wp'] {
+  background-image: var(--piece-img-wp);
+}
+
+[data-pieces='geometric'] .piece[data-piece='bk'] {
+  background-image: var(--piece-img-bk);
+}
+
+[data-pieces='geometric'] .piece[data-piece='bq'] {
+  background-image: var(--piece-img-bq);
+}
+
+[data-pieces='geometric'] .piece[data-piece='br'] {
+  background-image: var(--piece-img-br);
+}
+
+[data-pieces='geometric'] .piece[data-piece='bb'] {
+  background-image: var(--piece-img-bb);
+}
+
+[data-pieces='geometric'] .piece[data-piece='bn'] {
+  background-image: var(--piece-img-bn);
+}
+
+[data-pieces='geometric'] .piece[data-piece='bp'] {
+  background-image: var(--piece-img-bp);
+}
+
+[data-pieces='letters'] .piece {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--sq) * 0.78);
+  height: calc(var(--sq) * 0.78);
+  border-radius: 50%;
+  border: calc(var(--sq) * 0.04) solid #1f2429;
+}
+
+[data-pieces='letters'] .piece.white {
+  background: #f7f4ec;
+  color: #1f2429;
+}
+
+[data-pieces='letters'] .piece.black {
+  background: #2b3239;
+  color: #f2f0ea;
+}
+
+[data-pieces='letters'] .piece::before {
+  font-family: var(--font);
+  font-weight: 700;
+  font-size: calc(var(--sq) * 0.44);
+  line-height: 1;
+}
+
+[data-pieces='letters'] .piece[data-piece$='k']::before {
+  content: 'K';
+}
+
+[data-pieces='letters'] .piece[data-piece$='q']::before {
+  content: 'Q';
+}
+
+[data-pieces='letters'] .piece[data-piece$='r']::before {
+  content: 'R';
+}
+
+[data-pieces='letters'] .piece[data-piece$='b']::before {
+  content: 'B';
+}
+
+[data-pieces='letters'] .piece[data-piece$='n']::before {
+  content: 'N';
+}
+
+[data-pieces='letters'] .piece[data-piece$='p']::before {
+  content: 'P';
+}
+
+/* The Board dialog's piece style picker. */
+.piece-sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.piece-set {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+.piece-set:hover {
+  background: var(--surface-2);
+}
+
+.piece-set.active {
+  border-color: var(--accent);
+}
+
+.piece-preview {
+  --sq: 30px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  place-items: center;
+  width: 100%;
+  padding: 4px;
+  border-radius: 5px;
+  background: var(--sq-light);
+}
+
+.piece-preview .piece {
+  cursor: inherit;
+}
+
+/* The logo: drawn in the ink and the accent; sizes come from the element. */
+.logo {
+  display: inline-flex;
+  flex: none;
+}
+
+.logo svg {
+  width: 100%;
+  height: 100%;
 }

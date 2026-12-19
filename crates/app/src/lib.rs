@@ -13,9 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sq_db::{Database, GameResult, ImportOptions, Material, Query, SearchMethod, TreeSource};
+use sq_db::{
+    Database, GameResult, ImportOptions, ImportStats, Material, Query, SearchMethod, TreeSource,
+};
 use sq_engine::{BOT_LEVELS, Limits, Score, bot_move, longest_defence, mates_within, search};
 use sq_rules::{Color, Ending, Game, Move, Position, Termination, can_checkmate};
 
@@ -23,7 +26,7 @@ pub use puzzles::{Puzzle, mine_puzzles, starter_puzzles};
 pub use types::*;
 
 /// Product name shown in the interface.
-pub const PRODUCT_NAME: &str = "4 Knights";
+pub const PRODUCT_NAME: &str = "4Knights";
 
 /// How long a database command waits for the one using the database before
 /// answering that it is busy. Long commands (an import, a search through
@@ -58,6 +61,33 @@ pub struct App {
     db_task: Mutex<Option<&'static str>>,
     /// Stop flag of the analysis in progress; a new analysis stops it.
     analysis: Mutex<Option<Arc<AtomicBool>>>,
+    /// How far the import in progress has got, read by `import_progress`
+    /// while the import itself holds the database.
+    import: Mutex<ImportProgress>,
+}
+
+struct ImportGuard<'a>(&'a Mutex<ImportProgress>);
+
+impl Drop for ImportGuard<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = ImportProgress::default();
+    }
+}
+
+/// What `import_progress` answers: the import in progress, if any.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ImportProgress {
+    pub active: bool,
+    /// A compressed file is being unpacked; no game has been read yet.
+    pub unpacking: bool,
+    pub file: String,
+    pub games: u64,
+    pub duplicates: u64,
+    /// Bytes of the PGN read so far, and its size (0 while unpacking, when
+    /// the size is not known yet); while unpacking, the bytes unpacked.
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub seconds: f64,
 }
 
 /// Locks a mutex whose value stays valid whatever a panicking holder was
@@ -361,6 +391,7 @@ impl App {
                 let a: PathArgs = parse(args)?;
                 to_json(self.import_pgn(&a.path)?)
             }
+            "import_progress" => to_json(lock(&self.import).clone()),
             "import_pgn_text" => {
                 let a: TextArgs = parse(args)?;
                 to_json(self.import_pgn_text(&a.name, &a.text)?)
@@ -551,6 +582,32 @@ impl App {
         App::db_info(db).map(Some)
     }
 
+    /// Marks an import of `file` as begun; the progress is cleared when the
+    /// returned guard goes away, whether the import worked, failed or
+    /// panicked.
+    fn start_import(&self, file: &str) -> ImportGuard<'_> {
+        *lock(&self.import) = ImportProgress {
+            active: true,
+            file: file.to_owned(),
+            ..ImportProgress::default()
+        };
+        ImportGuard(&self.import)
+    }
+
+    /// Reports one step of the import named `file`.
+    fn report_import(&self, file: &str, s: &ImportStats) {
+        *lock(&self.import) = ImportProgress {
+            active: true,
+            unpacking: s.unpacking,
+            file: file.to_owned(),
+            games: s.games,
+            duplicates: s.duplicates,
+            bytes_done: s.bytes_done,
+            bytes_total: if s.unpacking { 0 } else { s.bytes },
+            seconds: s.elapsed.as_secs_f64(),
+        };
+    }
+
     pub fn import_pgn(&self, path: &str) -> Result<ImportReport, String> {
         let file = full_path(path)?;
         // Only a plain file: a pipe or a device (`/dev/zero`) would never
@@ -561,8 +618,11 @@ impl App {
             Err(e) => return Err(format!("{path}: {e}")),
         }
         self.with_db("importing games", |db| {
+            let _progress = self.start_import(path);
             let stats = db
-                .import_pgn_file(&file, &ImportOptions::default(), &mut |_| {})
+                .import_pgn_file(&file, &ImportOptions::default(), &mut |s| {
+                    self.report_import(path, s)
+                })
                 .map_err(|e| e.to_string())?;
             Ok(ImportReport {
                 file: path.to_owned(),
@@ -580,8 +640,11 @@ impl App {
     /// itself (phones, tablets and the browser preview).
     pub fn import_pgn_text(&self, name: &str, text: &str) -> Result<ImportReport, String> {
         self.with_db("importing games", |db| {
+            let _progress = self.start_import(name);
             let stats = db
-                .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |_| {})
+                .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |s| {
+                    self.report_import(name, s)
+                })
                 .map_err(|e| e.to_string())?;
             Ok(ImportReport {
                 file: name.to_owned(),
@@ -1101,6 +1164,26 @@ mod tests {
         .unwrap();
         let took = first.join().unwrap();
         assert!(took < Duration::from_secs(3), "first analysis ran {took:?}");
+    }
+
+    #[test]
+    fn a_zstd_pgn_imports_through_the_import_command() {
+        let dir = std::env::temp_dir().join(format!("sq-app-zst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.with_extension("pgn.zst");
+        let pgn = "[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n";
+        let packed = ruzstd::encoding::compress_to_vec(
+            pgn.as_bytes(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        std::fs::write(&file, packed).unwrap();
+        let app = App::new();
+        app.call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap();
+        let rep = app.call("import_pgn", json!({ "path": file })).unwrap();
+        assert_eq!(rep["games"], 1, "{rep}");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

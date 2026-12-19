@@ -40,6 +40,18 @@ export interface ImportReport {
   database: DbInfo;
 }
 
+/** The import in progress, from `import_progress`. */
+export interface ImportProgress {
+  active: boolean;
+  unpacking: boolean;
+  file: string;
+  games: number;
+  duplicates: number;
+  bytes_done: number;
+  bytes_total: number;
+  seconds: number;
+}
+
 export interface GameHeader {
   id: number;
   white: string;

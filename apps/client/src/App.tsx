@@ -1,6 +1,7 @@
 // Application shell: sidebar navigation, shared state (open database,
 // analysis line), notifications and theme.
 
+import { Logo } from './components/Logo';
 import { useCallback, useEffect, useState } from 'react';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
@@ -211,10 +212,8 @@ export default function App() {
     <div className="app">
       <nav className="sidebar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden>
-            {'\u265D\uFE0E\u265E\uFE0E\u265C\uFE0E'}
-          </span>
-          <span className="brand-name">{info?.name ?? '4 Knights'}</span>
+          <Logo />
+          <span className="brand-name">{info?.name ?? '4Knights'}</span>
         </div>
         {NAV.map((n) => (
           <button

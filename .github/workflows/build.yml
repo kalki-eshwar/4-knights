@@ -1,4 +1,4 @@
-# Tests the core and builds 4 Knights for every platform:
+# Tests the core and builds 4Knights for every platform:
 # Windows, Linux, macOS, Android and iOS (Simulator).
 #
 # Desktop and Android builds are uploaded as workflow artifacts. Pushing a tag
@@ -213,7 +213,7 @@ jobs:
       - name: Package the Simulator app
         run: |
           cd "target/ios-simulator/Build/Products/release-iphonesimulator"
-          ditto -c -k --keepParent "4 Knights.app" "$GITHUB_WORKSPACE/4-knights-ios-simulator.zip"
+          ditto -c -k --keepParent "4Knights.app" "$GITHUB_WORKSPACE/4-knights-ios-simulator.zip"
       - uses: actions/upload-artifact@v6
         with:
           name: 4-knights-iOS-Simulator
@@ -243,5 +243,5 @@ jobs:
             exit 1
           fi
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
-            --repo "$GITHUB_REPOSITORY" --title "4 Knights $GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --title "4Knights $GITHUB_REF_NAME" \
             --generate-notes

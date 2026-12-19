@@ -87,18 +87,26 @@ describe('storageGet', () => {
 
 describe('loadBoardPrefs', () => {
   test('defaults with nothing stored', () => {
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic' });
   });
   test('a stored null does not throw (it stopped the app starting)', () => {
     store.set('sq.board', 'null');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic' });
   });
   test('unknown theme and non-boolean coords fall back field by field', () => {
     store.set('sq.board', '{"theme":"neon","coords":"no"}');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic' });
     store.set('sq.board', '{"theme":"midnight","coords":false}');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'midnight', coords: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'midnight', coords: false, pieces: 'classic' });
     store.set('sq.board', '"ocean"');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic' });
+  });
+  test('a piece style is kept, an unknown one falls back, older choices have none', () => {
+    store.set('sq.board', '{"theme":"wood","coords":true,"pieces":"geometric"}');
+    assert.equal(loadBoardPrefs().pieces, 'geometric');
+    store.set('sq.board', '{"theme":"wood","coords":true,"pieces":"fancy"}');
+    assert.equal(loadBoardPrefs().pieces, 'classic');
+    store.set('sq.board', '{"theme":"wood","coords":true}');
+    assert.deepEqual(loadBoardPrefs(), { theme: 'wood', coords: true, pieces: 'classic' });
   });
 });

@@ -3,6 +3,7 @@
 // is kept on this device.
 
 import { storageGet, storageSet } from './chess';
+import { DEFAULT_PIECE_SET, PIECE_SETS, applyPieceImages } from './pieceSets';
 
 export interface BoardTheme {
   id: string;
@@ -41,9 +42,11 @@ export const BOARD_THEMES: BoardTheme[] = [
 export interface BoardPrefs {
   theme: string;
   coords: boolean;
+  /** The piece style (see pieceSets.ts). */
+  pieces: string;
 }
 
-const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true };
+const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET };
 
 /** The stored choice. Runs before the app's first render, outside any
  *  error boundary, so a damaged entry must never throw here. */
@@ -53,6 +56,8 @@ export function loadBoardPrefs(): BoardPrefs {
   return {
     theme: BOARD_THEMES.some((t) => t.id === p.theme) ? (p.theme as string) : DEFAULT_PREFS.theme,
     coords: typeof p.coords === 'boolean' ? p.coords : DEFAULT_PREFS.coords,
+    // Choices stored before piece styles existed have none.
+    pieces: PIECE_SETS.some((x) => x.id === p.pieces) ? (p.pieces as string) : DEFAULT_PREFS.pieces,
   };
 }
 
@@ -79,5 +84,7 @@ export function applyBoardPrefs(prefs: BoardPrefs) {
   }
   root.dataset.board = theme.id;
   root.dataset.coords = prefs.coords ? 'on' : 'off';
+  root.dataset.pieces = PIECE_SETS.some((x) => x.id === prefs.pieces) ? prefs.pieces : DEFAULT_PIECE_SET;
+  applyPieceImages(root);
   storageSet('sq.board', prefs);
 }

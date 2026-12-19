@@ -1,4 +1,4 @@
-//! Built-in engine for 4 Knights.
+//! Built-in engine for 4Knights.
 //!
 //! A small, dependency-free engine that runs everywhere the core runs
 //! (including iOS, where external engine processes are not allowed):

@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(ending.result(), Some(GameResult::BlackWins));
         assert_eq!(ending.termination(), Termination::Checkmate);
         let pgn = g.pgn(crate::PRODUCT_NAME);
-        assert!(pgn.contains("[Site \"4 Knights\"]"), "{pgn}");
+        assert!(pgn.contains("[Site \"4Knights\"]"), "{pgn}");
         assert!(pgn.contains("[Result \"0-1\"]"), "{pgn}");
         assert!(pgn.contains("[Termination \"normal\"]"), "{pgn}");
         assert!(pgn.ends_with("1. f3 e5 2. g4 Qh4# 0-1\n"), "{pgn}");

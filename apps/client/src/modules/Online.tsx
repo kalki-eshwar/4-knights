@@ -1,4 +1,4 @@
-// Online: play people on the 4 Knights server. A lobby of open seeks,
+// Online: play people on the 4Knights server. A lobby of open seeks,
 // challenges by name and games to watch; then a live game whose moves,
 // clocks and result the server decides. The connection stays open while
 // other screens are in use, so a challenge or a started game can call the
@@ -847,7 +847,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       <div className="page-head">
         <div>
           <h1>Online</h1>
-          <p className="muted">Play people on the 4 Knights server, or watch their games.</p>
+          <p className="muted">Play people on the 4Knights server, or watch their games.</p>
         </div>
       </div>
 

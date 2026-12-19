@@ -1,4 +1,4 @@
-//! Online play server for 4 Knights.
+//! Online play server for 4Knights.
 //!
 //! Clients connect a WebSocket to `/ws` and exchange the JSON messages in
 //! [`protocol`]. The server owns the truth: it checks every move, runs the
@@ -31,7 +31,7 @@ pub use hub::{Config, Counts, Hub, LatestLobby, Refusal, Slot};
 
 /// The product's name: sent to clients in `welcome` and written as the PGN
 /// `Site` (both through [`Config::name`], which defaults to it).
-pub const PRODUCT_NAME: &str = "4 Knights";
+pub const PRODUCT_NAME: &str = "4Knights";
 use protocol::ClientMsg;
 
 /// A silent client is dropped after this long. The server pings more often,

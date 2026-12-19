@@ -45,7 +45,13 @@ pub struct ImportStats {
     /// Games stored with a truncated main line (illegal move or bad FEN).
     pub with_errors: u64,
     pub plies: u64,
+    /// Size of the PGN being imported.
     pub bytes: u64,
+    /// How much of it has been read so far; while a compressed file is
+    /// being unpacked (`unpacking`), how much has been unpacked.
+    pub bytes_done: u64,
+    /// A compressed file is being unpacked; no game has been read yet.
+    pub unpacking: bool,
     pub elapsed: Duration,
 }
 
@@ -373,7 +379,7 @@ impl Database {
         // shared) is unpacked next to the database first, then imported
         // like any other, so the import keeps reading it from disk.
         if let Some(format) = Packed::sniff(&mut file)? {
-            let unpacked = UnpackedFile::new(self.dir(), format, file)?;
+            let unpacked = UnpackedFile::new(self.dir(), format, file, progress)?;
             return self.import_pgn_file(unpacked.path(), options, progress);
         }
         // SAFETY: the file is only read; if another process truncates it
@@ -446,6 +452,7 @@ impl Database {
                 buffered_upto = self.indexed_upto;
             }
             stats.elapsed = started.elapsed();
+            stats.bytes_done = reader.offset() as u64;
             progress(&stats);
         }
         self.flush_postings(&mut postings, buffered_upto)?;
@@ -661,12 +668,17 @@ struct UnpackedFile {
 }
 
 impl UnpackedFile {
-    fn new(dir: &Path, format: Packed, packed: std::fs::File) -> Result<UnpackedFile> {
+    fn new(
+        dir: &Path,
+        format: Packed,
+        packed: std::fs::File,
+        progress: &mut dyn FnMut(&ImportStats),
+    ) -> Result<UnpackedFile> {
         let path = dir.join(format!(".unpacking-{}.pgn.tmp", std::process::id()));
         // Created first, so that anything that goes wrong removes it.
         let out = std::fs::File::create(&path)?;
         let unpacked = UnpackedFile { path };
-        unpacked.fill(format, packed, out).map_err(|e| match e {
+        unpacked.fill(format, packed, out, progress).map_err(|e| match e {
             Error::Io(e) => {
                 let room = if e.kind() == std::io::ErrorKind::StorageFull {
                     format!(
@@ -687,8 +699,24 @@ impl UnpackedFile {
         Ok(unpacked)
     }
 
-    fn fill(&self, format: Packed, packed: std::fs::File, out: std::fs::File) -> Result<()> {
-        let mut out = BufWriter::with_capacity(1 << 20, out);
+    fn fill(
+        &self,
+        format: Packed,
+        packed: std::fs::File,
+        out: std::fs::File,
+        progress: &mut dyn FnMut(&ImportStats),
+    ) -> Result<()> {
+        let started = Instant::now();
+        let mut out = BufWriter::with_capacity(
+            1 << 20,
+            Reporting {
+                inner: out,
+                written: 0,
+                reported: 0,
+                started,
+                progress,
+            },
+        );
         let mut input = BufReader::with_capacity(1 << 20, packed);
         match format {
             Packed::Gzip => {
@@ -722,3 +750,36 @@ impl Drop for UnpackedFile {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+
+/// A file being written whose progress is reported every so often.
+struct Reporting<'a, W> {
+    inner: W,
+    written: u64,
+    reported: u64,
+    started: Instant,
+    progress: &'a mut dyn FnMut(&ImportStats),
+}
+
+impl<W: Write> Write for Reporting<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        if self.written - self.reported >= UNPACK_REPORT_BYTES {
+            self.reported = self.written;
+            (self.progress)(&ImportStats {
+                bytes_done: self.written,
+                unpacking: true,
+                elapsed: self.started.elapsed(),
+                ..ImportStats::default()
+            });
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// How much is unpacked between reports of progress.
+const UNPACK_REPORT_BYTES: u64 = 32 << 20;

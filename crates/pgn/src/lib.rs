@@ -1,4 +1,4 @@
-//! PGN for 4 Knights: a streaming zero-copy reader driven by a visitor,
+//! PGN for 4Knights: a streaming zero-copy reader driven by a visitor,
 //! an editable game tree with variations, comments and NAGs, and a writer
 //! that produces standard export-format PGN.
 

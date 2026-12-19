@@ -575,7 +575,7 @@ mod tests {
         let port = start(QUICK);
         let (status, body) = exchange(port, &post(port, "info", "", "{}"));
         assert_eq!(status, 200, "{body}");
-        assert!(body.contains("\"name\":\"4 Knights\""), "{body}");
+        assert!(body.contains("\"name\":\"4Knights\""), "{body}");
         // No body at all is an empty argument list.
         let (status, _) = exchange(port, &post(port, "info", "", ""));
         assert_eq!(status, 200);

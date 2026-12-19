@@ -3,6 +3,8 @@
 
 import { useEffect, useRef } from 'react';
 import { BOARD_THEMES, type BoardPrefs } from '../boardTheme';
+import { PIECE_SETS } from '../pieceSets';
+import { GLYPH } from '../chess';
 import { Icon } from './Icon';
 
 export function BoardSettings({
@@ -72,6 +74,27 @@ export function BoardSettings({
                 })}
               </span>
               <span className="swatch-name">{t.name}</span>
+            </button>
+          ))}
+        </div>
+        <div className="piece-sets" role="radiogroup" aria-label="Piece style">
+          {PIECE_SETS.map((set) => (
+            <button
+              key={set.id}
+              role="radio"
+              aria-checked={prefs.pieces === set.id}
+              className={`piece-set ${prefs.pieces === set.id ? 'active' : ''}`}
+              onClick={() => onChange({ ...prefs, pieces: set.id })}
+            >
+              <span className="piece-preview" data-pieces={set.id} aria-hidden>
+                {['wk', 'bn', 'wq', 'bp'].map((code) => (
+                  <span key={code} className={`piece ${code[0] === 'w' ? 'white' : 'black'}`} data-piece={code}>
+                    {GLYPH[code[1]]}
+                    {'\ufe0e'}
+                  </span>
+                ))}
+              </span>
+              <span className="swatch-name">{set.name}</span>
             </button>
           ))}
         </div>

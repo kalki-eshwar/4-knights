@@ -874,7 +874,7 @@ async fn threefold_repetition_draws_online() {
     let pgn = a.expect("pgn").await["pgn"].as_str().unwrap().to_owned();
     assert!(pgn.contains("[Result \"1/2-1/2\"]"), "{pgn}");
     assert!(pgn.contains("[Termination \"normal\"]"), "{pgn}");
-    assert!(pgn.contains("[Site \"4 Knights\"]"), "{pgn}");
+    assert!(pgn.contains("[Site \"4Knights\"]"), "{pgn}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1201,7 +1201,7 @@ async fn sigterm_stops_the_server_once_games_are_saved() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // "4 Knights online play on ws://127.0.0.1:PORT/ws (database …)"
+    // "4Knights online play on ws://127.0.0.1:PORT/ws (database …)"
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)

@@ -3562,6 +3562,7 @@ dependencies = [
 name = "sq-app"
 version = "0.1.0"
 dependencies = [
+ "ruzstd",
  "serde",
  "serde_json",
  "sq-db",

@@ -1,6 +1,6 @@
 [package]
 name = "sq-client"
-description = "4 Knights app for desktop (macOS, Windows, Linux) and mobile (iOS, Android)"
+description = "4Knights app for desktop (macOS, Windows, Linux) and mobile (iOS, Android)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

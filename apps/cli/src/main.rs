@@ -1,4 +1,4 @@
-//! `sq`: command-line front end to the 4 Knights core.
+//! `sq`: command-line front end to the 4Knights core.
 
 mod bench;
 mod generate;
@@ -14,10 +14,10 @@ use sq_db::{Database, GameResult, ImportOptions, Material, Query, SearchMethod, 
 use sq_rules::{Position, perft, perft_divide};
 
 /// Product name, kept in one place while the name is still being decided.
-pub const PRODUCT_NAME: &str = "4 Knights";
+pub const PRODUCT_NAME: &str = "4Knights";
 
 const ABOUT: &str =
-    "4 Knights core tools: game databases, opening trees, search and move generation";
+    "4Knights core tools: game databases, opening trees, search and move generation";
 
 #[derive(Parser)]
 #[command(name = "sq", version, about = ABOUT)]

@@ -332,6 +332,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
             {piece && (
               <span
                 className={`piece ${piece.color === 'w' ? 'white' : 'black'}`}
+                data-piece={`${piece.color}${piece.role}`}
                 style={drag?.moved && drag.from === name ? { opacity: 0.25 } : undefined}
               >
                 {GLYPH[piece.role]}
@@ -378,6 +379,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
       {drag?.moved && pieces[parseIndex(drag.from)] && (
         <span
           className={`piece dragging ${pieces[parseIndex(drag.from)]!.color === 'w' ? 'white' : 'black'}`}
+          data-piece={`${pieces[parseIndex(drag.from)]!.color}${pieces[parseIndex(drag.from)]!.role}`}
           style={{ left: drag.x - sq / 2, top: drag.y - sq / 2 }}
         >
           {GLYPH[pieces[parseIndex(drag.from)]!.role]}
@@ -399,6 +401,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
               <button
                 key={role}
                 className={`promotion-choice piece ${promotionColor === 'w' ? 'white' : 'black'}`}
+                data-piece={`${promotionColor}${role}`}
                 onClick={() => {
                   if (!promotionReady()) return;
                   const m = (movesFrom.get(promotion.from) ?? []).find(

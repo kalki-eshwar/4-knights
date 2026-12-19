@@ -1,4 +1,4 @@
-//! Game database for 4 Knights.
+//! Game database for 4Knights.
 //!
 //! A database is a directory holding:
 //! - `games.sqlite`: headers (with interned player, event and site names),
