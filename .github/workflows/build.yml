@@ -24,6 +24,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug symbols and incremental data fill the runner's disk; CI needs neither.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
   NODE_VERSION: 22
   # The online server built into the apps, from the repository variable
   # ONLINE_SERVER (for example wss://play.example.com/ws). Unset, the apps
@@ -35,6 +39,10 @@ jobs:
     name: Tests and licences
     runs-on: ubuntu-24.04
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
