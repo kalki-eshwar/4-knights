@@ -1,7 +1,8 @@
 # Tests the core and builds 4 Knights for every platform:
 # Windows, Linux, macOS, Android and iOS (Simulator).
 #
-# Desktop and Android builds are uploaded as workflow artifacts. Store builds
+# Desktop and Android builds are uploaded as workflow artifacts. Pushing a tag
+# such as v0.1.0 also publishes them as a GitHub release. Store builds
 # need signing keys that only the owner has; see "Signing" in the README.
 
 name: Build
@@ -9,6 +10,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -208,3 +210,30 @@ jobs:
         with:
           name: 4-knights-iOS-Simulator
           path: 4-knights-ios-simulator.zip
+
+  # Pushing a tag like v0.1.0 gathers whatever the build jobs produced into a
+  # release, so installers can be downloaded from the Releases page.
+  release:
+    name: Release
+    needs: [desktop, android, ios]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -d '' files < <(find assets -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No builds to publish" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+            --repo "$GITHUB_REPOSITORY" --title "4 Knights $GITHUB_REF_NAME" \
+            --generate-notes
