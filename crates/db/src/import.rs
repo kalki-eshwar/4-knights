@@ -4,7 +4,9 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -366,7 +368,14 @@ impl Database {
         options: &ImportOptions,
         progress: &mut dyn FnMut(&ImportStats),
     ) -> Result<ImportStats> {
-        let file = std::fs::File::open(path)?;
+        let mut file = std::fs::File::open(path)?;
+        // A compressed file (the usual way large PGN collections are
+        // shared) is unpacked next to the database first, then imported
+        // like any other, so the import keeps reading it from disk.
+        if let Some(format) = Packed::sniff(&mut file)? {
+            let unpacked = UnpackedFile::new(self.dir(), format, file)?;
+            return self.import_pgn_file(unpacked.path(), options, progress);
+        }
         // SAFETY: the file is only read; if another process truncates it
         // while we import, reading may fault, which is the accepted risk of
         // memory-mapping input files (the same trade-off every PGN tool
@@ -607,5 +616,109 @@ mod tests {
         assert_eq!(format_date(20230517), "2023.05.17");
         assert_eq!(format_date(20230000), "2023.??.??");
         assert_eq!(format_date(0), "????.??.??");
+    }
+}
+
+/// Compression formats a PGN file may come in, told apart by the first
+/// bytes of the file, not by its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Packed {
+    Zstd,
+    Gzip,
+}
+
+impl Packed {
+    /// Looks at the start of `file` and leaves it read from the beginning.
+    fn sniff(file: &mut std::fs::File) -> std::io::Result<Option<Packed>> {
+        let mut magic = [0u8; 4];
+        let mut got = 0;
+        while got < magic.len() {
+            match file.read(&mut magic[got..])? {
+                0 => break,
+                n => got += n,
+            }
+        }
+        file.seek(SeekFrom::Start(0))?;
+        Ok(match magic[..got] {
+            [0x28, 0xB5, 0x2F, 0xFD] => Some(Packed::Zstd),
+            [0x1F, 0x8B, ..] => Some(Packed::Gzip),
+            _ => None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Packed::Zstd => "zstd",
+            Packed::Gzip => "gzip",
+        }
+    }
+}
+
+/// A compressed PGN file unpacked to a file in the database folder, which
+/// is deleted when this goes away, whether the import worked or not.
+struct UnpackedFile {
+    path: PathBuf,
+}
+
+impl UnpackedFile {
+    fn new(dir: &Path, format: Packed, packed: std::fs::File) -> Result<UnpackedFile> {
+        let path = dir.join(format!(".unpacking-{}.pgn.tmp", std::process::id()));
+        // Created first, so that anything that goes wrong removes it.
+        let out = std::fs::File::create(&path)?;
+        let unpacked = UnpackedFile { path };
+        unpacked.fill(format, packed, out).map_err(|e| match e {
+            Error::Io(e) => {
+                let room = if e.kind() == std::io::ErrorKind::StorageFull {
+                    format!(
+                        " Unpacking needs room for the whole PGN (usually 4 to 8 times the size \
+                         of the compressed file) in {}.",
+                        dir.display()
+                    )
+                } else {
+                    String::new()
+                };
+                Error::Invalid(format!(
+                    "could not unpack the {} file: {e}.{room}",
+                    format.name()
+                ))
+            }
+            other => other,
+        })?;
+        Ok(unpacked)
+    }
+
+    fn fill(&self, format: Packed, packed: std::fs::File, out: std::fs::File) -> Result<()> {
+        let mut out = BufWriter::with_capacity(1 << 20, out);
+        let mut input = BufReader::with_capacity(1 << 20, packed);
+        match format {
+            Packed::Gzip => {
+                // `MultiGzDecoder`: gzip files made by joining several are
+                // read to the end, not just the first part.
+                let mut decoder = flate2::bufread::MultiGzDecoder::new(input);
+                std::io::copy(&mut decoder, &mut out)?;
+            }
+            Packed::Zstd => loop {
+                let mut decoder = ruzstd::decoding::StreamingDecoder::new(&mut input)
+                    .map_err(|e| Error::Invalid(format!("not a valid zstd file: {e}")))?;
+                std::io::copy(&mut decoder, &mut out)?;
+                drop(decoder);
+                // Frames can follow each other in one file.
+                if input.fill_buf()?.is_empty() {
+                    break;
+                }
+            },
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for UnpackedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }

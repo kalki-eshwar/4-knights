@@ -292,6 +292,7 @@ Run one server process per database file.
 ```bash
 sq gen games.pgn --games 100000          # random legal games for testing
 sq import my.sqdb games.pgn              # create/append; skips duplicates
+sq import my.sqdb games.pgn.zst          # .zst and .gz files work too (see below)
 sq stats my.sqdb
 sq tree my.sqdb --moves "e4 c5 Nf3"      # opening tree from the index
 sq search my.sqdb --player Carlsen --min-elo 2600 --from 2020
@@ -313,6 +314,25 @@ Loosely written moves (`nf3`, figurines such as `♘f3`, `exd6 e.p.`,
 `show` and `export` give back its whole original text. Searches for
 players and events ignore case, accents included, and treat `%` and `_`
 as ordinary characters.
+
+Compressed PGN files (`.zst` and `.gz`, the usual way large collections are
+shared) import like plain ones, in the command line and in the desktop app's
+Import button. The format is recognised from the first bytes of the file, not
+its name. The file is first unpacked to a temporary file in the database
+folder (`.unpacking-<pid>.pgn.tmp`), which is deleted when the import ends,
+failed or not, so that folder needs room for the whole PGN: usually 4 to 8
+times the size of the compressed file. A 2 GB `.pgn.zst` of 12.8 million games
+unpacks to 9.4 GB in under a minute. `.parquet`, `.duckdb` and other
+databases' own formats are not read; export them as PGN first.
+
+Phones, tablets and the browser read the file in the interface and pass it to
+the app as text, which holds it about five times over at once. They check the
+size before reading and refuse a file over a limit set from the memory the
+device reports (`navigator.deviceMemory`): 32 MB for each GB, from 32 MB to
+256 MB. Devices that do not report it, such as iPhones, get 64 MB (roughly
+100,000 games). Compressed files are refused there; import big collections on
+a computer.
+
 
 ## Database format
 

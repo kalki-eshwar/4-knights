@@ -2,6 +2,8 @@
 // through Tauri's IPC; in a plain browser (development) it goes to
 // `sq serve` over HTTP via the Vite proxy.
 
+import { importLimitBytes, importRefusal } from './importLimit';
+
 /** Running inside the native app (desktop or mobile) rather than a browser. */
 export const inNativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -165,21 +167,32 @@ export async function pickFile(title: string, name: string, extensions: string[]
  * preview. Returns null when cancelled.
  */
 export function readPgnFile(): Promise<{ name: string; text: string } | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.pgn,application/x-chess-pgn,text/plain';
     input.style.display = 'none';
     let settled = false;
-    const finish = (value: { name: string; text: string } | null) => {
+    const finish = (value: { name: string; text: string } | null, error?: unknown) => {
       if (settled) return;
       settled = true;
       input.remove();
-      resolve(value);
+      if (error) reject(error instanceof Error ? error : new Error(String(error)));
+      else resolve(value);
     };
     input.addEventListener('change', async () => {
       const file = input.files?.[0];
-      finish(file ? { name: file.name, text: await file.text() } : null);
+      if (!file) return finish(null);
+      // Checked before reading, so a file too big for this device never
+      // gets as far as using up its memory.
+      const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+      const refusal = importRefusal(file, importLimitBytes(memory));
+      if (refusal) return finish(null, new Error(refusal));
+      try {
+        finish({ name: file.name, text: await file.text() });
+      } catch (e) {
+        finish(null, e);
+      }
     });
     input.addEventListener('cancel', () => finish(null));
     document.body.appendChild(input);

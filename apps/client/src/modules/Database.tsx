@@ -158,7 +158,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       // Choosing or reading the file can fail too (a dialog error, a file
       // that cannot be read): that is reported like a failed import.
       if (inDesktopApp) {
-        const path = await pickFile('Import games from a PGN file', 'PGN', ['pgn']);
+        const path = await pickFile('Import games from a PGN file', 'PGN (also .zst and .gz)', ['pgn', 'zst', 'gz']);
         if (!path) return;
         setImporting(path);
         request = call<ImportReport>('import_pgn', { path });
