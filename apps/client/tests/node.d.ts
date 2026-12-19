@@ -1,0 +1,21 @@
+// The little of Node's test API the unit tests use (@types/node is not a
+// dependency of the app).
+
+declare module 'node:test' {
+  type Fn = () => void | Promise<void>;
+  export function describe(name: string, fn: Fn): void;
+  export function test(name: string, fn: Fn): void;
+  export function beforeEach(fn: Fn): void;
+}
+
+declare module 'node:assert/strict' {
+  interface Assert {
+    (value: unknown, message?: string): asserts value;
+    equal(actual: unknown, expected: unknown, message?: string): void;
+    notEqual(actual: unknown, expected: unknown, message?: string): void;
+    deepEqual(actual: unknown, expected: unknown, message?: string): void;
+    ok(value: unknown, message?: string): asserts value;
+  }
+  const assert: Assert;
+  export default assert;
+}

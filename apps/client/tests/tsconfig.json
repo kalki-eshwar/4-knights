@@ -1,0 +1,20 @@
+{
+  // Unit tests for the interface's pure modules (no React rendering, no
+  // backend), run with Node's built-in test runner: `npm run test:unit`.
+  // tests/run.mjs compiles them to CommonJS in a temporary folder (passing
+  // --outDir), where Node resolves the sources' extension-less imports.
+  "compilerOptions": {
+    "target": "ES2021",
+    "lib": ["ES2021", "DOM"],
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "jsx": "react-jsx",
+    "types": [],
+    "rootDir": "..",
+    "noEmitOnError": true
+  },
+  "include": ["*.ts"]
+}

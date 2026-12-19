@@ -1,0 +1,188 @@
+// Bridge to the Rust application API. Inside the desktop app this goes
+// through Tauri's IPC; in a plain browser (development) it goes to
+// `sq serve` over HTTP via the Vite proxy.
+
+/** Running inside the native app (desktop or mobile) rather than a browser. */
+export const inNativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+/** Phone or tablet. iPadOS reports itself as a Mac, so touch decides. */
+export const isMobile =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+
+/** The desktop app, where native file and folder dialogs are available. */
+export const inDesktopApp = inNativeApp && !isMobile;
+
+/**
+ * The phone or tablet app. It keeps one database in its own storage and has
+ * no folders to choose, so folder actions (which would fall back to typing a
+ * path into `window.prompt`) are not offered there.
+ */
+export const inMobileApp = inNativeApp && isMobile;
+
+/** The words of whatever a failed call rejected with. Tauri passes the
+ *  command's error through as it is: usually a string, but it can be an
+ *  object, which `String` would turn into "[object Object]". */
+function errorText(e: unknown): string {
+  if (typeof e === 'string') return e;
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === 'object') {
+    const { message, error } = e as { message?: unknown; error?: unknown };
+    if (typeof message === 'string' && message) return message;
+    if (typeof error === 'string' && error) return error;
+    try {
+      return JSON.stringify(e);
+    } catch {
+      // Not serialisable either.
+    }
+  }
+  return String(e);
+}
+
+/**
+ * Commands that can take minutes on a big database: an import, opening or
+ * catching up with a database whose index needs repair, a search or a
+ * puzzle hunt through every game, and (on phones) waiting for the database
+ * to open at start-up. They have no time limit. Database commands that
+ * find another one running answer "busy" within seconds.
+ */
+const UNLIMITED = new Set([
+  'import_pgn',
+  'import_pgn_text',
+  'open_database',
+  'database_info',
+  'search_games',
+  'puzzles',
+  'startup_error',
+]);
+
+/** How long any other command may take. The slowest, an analysis, stops itself after 30 s. */
+const TIME_LIMIT_MS = 90_000;
+
+function noAnswer(cmd: string, ms: number): Error {
+  const where = inNativeApp ? '' : ' Is `sq serve` still running?';
+  return new Error(`The ${cmd} request got no answer in ${Math.round(ms / 1000)} s.${where}`);
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function call<T>(cmd: string, args: object = {}): Promise<T> {
+  const limit = UNLIMITED.has(cmd) ? null : TIME_LIMIT_MS;
+  if (inNativeApp) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const request = invoke<T>('api', { cmd, args });
+      if (limit === null) return await request;
+      // A command that never answers (a bug) would otherwise leave the
+      // screen waiting for ever. It may still finish in Rust; its answer
+      // is then dropped.
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(noAnswer(cmd, limit)), limit);
+      });
+      return await Promise.race([request, late]);
+    } catch (e) {
+      throw new Error(errorText(e));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const controller = new AbortController();
+  const timer = limit === null ? undefined : setTimeout(() => controller.abort(), limit);
+  try {
+    let response: Response | undefined;
+    // `sq serve` says 503 only when it is too busy to take the request at
+    // all, before reading it, so one more try cannot run a command twice.
+    for (const wait of [0, 1000]) {
+      if (wait) await pause(wait);
+      try {
+        response = await fetch(`/api/${encodeURIComponent(cmd)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args),
+          signal: controller.signal,
+        });
+      } catch {
+        if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
+        // The browser's own words ("Failed to fetch", "Load failed") say nothing.
+        throw new Error(`Could not reach the chess backend for ${cmd}. Is \`sq serve\` running?`);
+      }
+      if (response.status !== 503) break;
+    }
+    if (!response) throw new Error(`The ${cmd} request was not sent.`);
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
+      throw new Error(`The ${cmd} request failed (${response.status}). Is \`sq serve\` running?`);
+    }
+    if (!response.ok) {
+      const error = (data as { error?: unknown } | null)?.error;
+      throw new Error(
+        error !== undefined && error !== null ? errorText(error) : response.statusText || `HTTP ${response.status}`,
+      );
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Asks for an existing folder. Returns null when cancelled. */
+export async function pickFolder(title: string): Promise<string | null> {
+  if (inDesktopApp) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({ title, directory: true, multiple: false });
+    return typeof picked === 'string' ? picked : null;
+  }
+  return window.prompt(`${title}\n\nFolder path:`)?.trim() || null;
+}
+
+/** Asks where to create a new folder. Returns null when cancelled. */
+export async function pickNewFolder(title: string, defaultName: string): Promise<string | null> {
+  if (inDesktopApp) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    return (await save({ title, defaultPath: defaultName })) ?? null;
+  }
+  return window.prompt(`${title}\n\nPath of the new database folder:`)?.trim() || null;
+}
+
+/** Asks for a file to open. Returns null when cancelled. */
+export async function pickFile(title: string, name: string, extensions: string[]): Promise<string | null> {
+  if (inDesktopApp) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({ title, multiple: false, filters: [{ name, extensions }] });
+    return typeof picked === 'string' ? picked : null;
+  }
+  return window.prompt(`${title}\n\nFile path:`)?.trim() || null;
+}
+
+/**
+ * Lets the user choose a PGN file and reads it in the interface. Used where
+ * the backend cannot open the file by path: phones, tablets and the browser
+ * preview. Returns null when cancelled.
+ */
+export function readPgnFile(): Promise<{ name: string; text: string } | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pgn,application/x-chess-pgn,text/plain';
+    input.style.display = 'none';
+    let settled = false;
+    const finish = (value: { name: string; text: string } | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(value);
+    };
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      finish(file ? { name: file.name, text: await file.text() } : null);
+    });
+    input.addEventListener('cancel', () => finish(null));
+    document.body.appendChild(input);
+    input.click();
+  });
+}

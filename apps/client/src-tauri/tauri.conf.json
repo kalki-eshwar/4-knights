@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "4 Knights",
+  "version": "0.1.0",
+  "identifier": "com.sixtyfoursquares.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "4 Knights",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws: wss:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "BoardGame",
+    "publisher": "4 Knights",
+    "shortDescription": "Chess database, analysis, play and training",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    },
+    "windows": {
+      "wix": { "upgradeCode": "bfb3c9a4-3ef6-5748-ab1a-c2bb95ee1deb" }
+    },
+    "linux": {
+      "deb": { "depends": [] }
+    }
+  }
+}

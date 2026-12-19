@@ -1,0 +1,592 @@
+// Play: against the built-in engine at eight levels, or two people on one
+// board, with optional clocks. Games against people are on the Online
+// screen.
+//
+// How a game ends is decided in Rust: the position after each move says
+// whether the board has ended the game (mate, stalemate, repetition, the
+// fifty-move rule, dead material), and `end_game` turns a resignation, a
+// flag or an agreed draw into a result. This screen only asks.
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Shell } from '../App';
+import { call } from '../api';
+import { START_FEN, storageGet, storageSet } from '../chess';
+import { Board } from '../components/Board';
+import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
+import { Icon } from '../components/Icon';
+import { MoveList } from '../components/MoveList';
+import { afterMove, charge, type Clocks, newClocks, run, timeLeft } from '../game/clock';
+import { type EndEvent, type Ending, endGame, endingText, positionEnding } from '../game/ending';
+import { CLOCKS, type Mode, readSetup, type Setup, takebackKeep } from '../game/playSetup';
+import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
+
+interface Game {
+  id: number;
+  mode: Mode;
+  player: Color;
+  level: number;
+  clockId: string;
+  startFen: string;
+  moves: MoveJson[];
+  position: PositionJson;
+  ending: Ending | null;
+  increment: number;
+  hasClock: boolean;
+  /** Clocks after each move (index 0: the start), so Take back restores them. */
+  clockLog: { w: number; b: number }[];
+}
+
+let gameCounter = 0;
+
+const colorName = (c: Color) => (c === 'w' ? 'White' : 'Black');
+
+export function Play({ shell, active }: { shell: Shell; active: boolean }) {
+  // Checked field by field: a damaged or older entry must not start a game
+  // nobody can move in.
+  const [setup, setSetup] = useState<Setup>(() => readSetup(storageGet<unknown>('sq.play', null)));
+  const [game, setGame] = useState<Game | null>(null);
+  const [showSetup, setShowSetup] = useState(false);
+  /** Move shown on the board while looking back (null: the live position). */
+  const [viewPly, setViewPly] = useState<number | null>(null);
+  const [preview, setPreview] = useState<PositionJson | null>(null);
+  const [thinking, setThinking] = useState(false);
+  const [clocks, setClocks] = useState<{ w: number; b: number }>({ w: 0, b: 0 });
+  const clockRef = useRef<Clocks>(newClocks(0, 0));
+  const setClock = useCallback((c: Clocks) => {
+    clockRef.current = c;
+    setClocks({ w: c.w, b: c.b });
+  }, []);
+  // The app in the background (another app in front, the screen off) counts
+  // as another screen: the clocks stop.
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
+  useEffect(() => {
+    const onChange = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+  /** Whether clocks may run now (this screen shown, the app in front). */
+  const mayRun = useRef(false);
+  mayRun.current = active && visible;
+  /** The engine request in flight, as "game id:fen". */
+  const botRequest = useRef<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const gameRef = useRef<Game | null>(null);
+  gameRef.current = game;
+
+  useEffect(() => storageSet('sq.play', setup), [setup]);
+
+  // Asked again once the backend answers (`info` arrives), in case it was
+  // not up yet: without it no game can start.
+  useEffect(() => {
+    if (preview) return;
+    let live = true;
+    call<PositionJson>('position', { fen: START_FEN })
+      .then((p) => live && setPreview(p))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [shell.info, preview]);
+
+  /** Records a result for game `id` at `plies` moves; ignored if that game
+   *  has already ended, moved on, been taken back or replaced. */
+  const settle = useCallback((id: number, plies: number, ending: Ending) => {
+    setGame((g) => (g && g.id === id && !g.ending && g.moves.length === plies ? { ...g, ending } : g));
+  }, []);
+
+  /** The game whose end_game answer is awaited: until it comes, that game
+   *  takes no moves, engine replies or take-backs, so a resignation cannot
+   *  be dropped (or a flag undone) by something landing meanwhile. */
+  const closing = useRef<number | null>(null);
+  const isClosing = (g: Game) => closing.current === g.id;
+
+  /** Asks Rust for the result of a resignation, a flag or an agreed draw. */
+  const endBy = useCallback(
+    async (event: EndEvent, side: Color) => {
+      const g = gameRef.current;
+      if (!g || g.ending || closing.current === g.id) return;
+      closing.current = g.id;
+      try {
+        settle(g.id, g.moves.length, await endGame(g.position.fen, event, side));
+      } catch (e) {
+        shell.notify((e as Error).message, 'error');
+      } finally {
+        if (closing.current === g.id) closing.current = null;
+      }
+    },
+    [settle, shell],
+  );
+
+  /** Whether `side`'s time is up at this moment (not at the last tick). */
+  const outOfTime = (g: Game, side: Color) => g.hasClock && timeLeft(clockRef.current, side, performance.now()) <= 0;
+
+  // Clocks tick for the side to move once both sides have moved. They stop
+  // while another screen is open, or the app is in the background: nobody
+  // is waiting on the other side. Time is charged from timestamps, so a
+  // move costs exactly the time it took, and the flag falls within a tick
+  // of the time running out.
+  const ticking = !!game && game.hasClock && !game.ending && game.moves.length >= 2 && active && visible;
+  const turnNow = game?.position.turn;
+  useEffect(() => {
+    if (!ticking || !turnNow) {
+      if (clockRef.current.running) setClock(run(clockRef.current, null, performance.now()));
+      return;
+    }
+    const turn = turnNow;
+    setClock(run(clockRef.current, turn, performance.now()));
+    const timer = setInterval(() => {
+      const c = charge(clockRef.current, performance.now());
+      setClock(c);
+      if (c[turn] <= 0) {
+        clearInterval(timer);
+        endBy('flag', turn);
+      }
+    }, 100);
+    return () => {
+      clearInterval(timer);
+      setClock(run(clockRef.current, null, performance.now()));
+    };
+  }, [ticking, turnNow, game?.id, game?.position.fen, setClock]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyMove = useCallback(
+    (g: Game, move: MoveJson, position: PositionJson): Game => {
+      // positionEnding: `ending` from a backend that sends it, else `status`.
+      const ending = positionEnding(position);
+      if (g.hasClock) {
+        // The mover's clock stops now, and every move earns the increment,
+        // the first ones too (as online). The other clock starts at once
+        // if it should run.
+        const plies = g.moves.length + 1;
+        const next = !ending && plies >= 2 && mayRun.current ? position.turn : null;
+        setClock(afterMove(clockRef.current, g.position.turn, g.increment * 1000, next, performance.now()));
+      }
+      const clockLog = [...g.clockLog, { w: clockRef.current.w, b: clockRef.current.b }];
+      return { ...g, moves: [...g.moves, move], position, clockLog, ending };
+    },
+    [setClock],
+  );
+
+  // A new move brings the board back to the live position.
+  useEffect(() => setViewPly(null), [game?.id, game?.moves.length]);
+
+  // The engine replies when it is its turn. A reply still running from an
+  // earlier game (or an earlier position) is ignored when it arrives; it
+  // never stops the engine from answering in the current one.
+  useEffect(() => {
+    if (!game || game.mode !== 'bot' || game.ending || game.position.turn === game.player) return;
+    const key = `${game.id}:${game.position.fen}`;
+    if (botRequest.current === key) return;
+    botRequest.current = key;
+    const { id } = game;
+    const fen = game.position.fen;
+    setThinking(true);
+    call<PlayResult>('bot_move', {
+      start_fen: game.startFen,
+      moves: game.moves.map((m) => m.uci),
+      level: game.level,
+    })
+      .then((r) => {
+        const g = gameRef.current;
+        if (!g || g.id !== id || g.ending || isClosing(g) || g.position.fen !== fen || outOfTime(g, g.position.turn)) return;
+        setGame(applyMove(g, { uci: r.uci, san: r.san, fen: r.position.fen }, r.position));
+      })
+      .catch((e: Error) => {
+        if (botRequest.current === key) shell.notify(e.message, 'error');
+      })
+      .finally(() => {
+        if (botRequest.current === key) {
+          botRequest.current = null;
+          setThinking(false);
+        }
+      });
+  }, [game?.position.fen, game?.id, game?.ending]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function userMove(uci: string) {
+    const g = gameRef.current;
+    if (!g || g.ending || isClosing(g) || outOfTime(g, g.position.turn)) return;
+    try {
+      const r = await call<PlayResult>('play', { fen: g.position.fen, uci });
+      const moves = [...g.moves.map((m) => m.uci), r.uci];
+      const position = await call<PositionJson>('game_state', { start_fen: g.startFen, moves });
+      const latest = gameRef.current;
+      // The game may have ended (a flag fell) or moved on while we waited.
+      if (!latest || latest.ending || isClosing(latest) || latest.id !== g.id || latest.moves.length !== g.moves.length) return;
+      if (outOfTime(latest, latest.position.turn)) return;
+      setGame(applyMove(latest, { uci: r.uci, san: r.san, fen: position.fen }, position));
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  function start() {
+    if (!preview) return;
+    const player: Color =
+      setup.mode === 'local' ? 'w' : setup.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : setup.color;
+    const tc = CLOCKS.find((c) => c.id === setup.clock) ?? CLOCKS[0];
+    setClock(newClocks(tc.base * 1000, performance.now()));
+    // Forget any engine reply still coming for the last game.
+    botRequest.current = null;
+    setThinking(false);
+    setShowSetup(false);
+    // On phones Start sits below the board; bring the board into view.
+    rootRef.current?.closest('.module')?.scrollTo({ top: 0 });
+    setGame({
+      id: ++gameCounter,
+      mode: setup.mode,
+      player,
+      level: setup.level,
+      clockId: tc.id,
+      startFen: START_FEN,
+      moves: [],
+      position: preview,
+      ending: null,
+      increment: tc.inc,
+      hasClock: tc.base > 0,
+      clockLog: [{ w: tc.base * 1000, b: tc.base * 1000 }],
+    });
+  }
+
+  async function undo() {
+    const g = gameRef.current;
+    if (!g || g.ending || isClosing(g) || thinking) return;
+    const keep = takebackKeep({ mode: g.mode, player: g.player, turn: g.position.turn, plies: g.moves.length });
+    if (keep >= g.moves.length) return;
+    const moves = g.moves.slice(0, keep);
+    try {
+      const position = await call<PositionJson>('game_state', {
+        start_fen: g.startFen,
+        moves: moves.map((m) => m.uci),
+      });
+      const latest = gameRef.current;
+      if (!latest || latest.id !== g.id || latest.moves.length !== g.moves.length || latest.ending || isClosing(latest)) return;
+      const restored = g.clockLog[keep] ?? g.clockLog[0];
+      setClock({ ...newClocks(0, performance.now()), w: restored.w, b: restored.b });
+      setGame({
+        ...g,
+        id: ++gameCounter,
+        moves,
+        position,
+        ending: positionEnding(position),
+        clockLog: g.clockLog.slice(0, keep + 1),
+      });
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  const total = game?.moves.length ?? 0;
+  const shownPly = viewPly ?? total;
+  const goTo = useCallback(
+    (ply: number) => {
+      const n = gameRef.current?.moves.length ?? 0;
+      const p = Math.max(0, Math.min(n, ply));
+      setViewPly(p === n ? null : p);
+    },
+    [],
+  );
+
+  // Arrow keys step through the moves, as on the analysis board: not
+  // before a game (they would stop the setup from scrolling), while typing,
+  // or in a dialog such as the board picker.
+  const hasGame = game !== null;
+  useEffect(() => {
+    if (!active || !hasGame) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || t.closest('[role="dialog"]'))) return;
+      const n = gameRef.current?.moves.length ?? 0;
+      const at = viewPly ?? n;
+      if (e.key === 'ArrowLeft') goTo(at - 1);
+      else if (e.key === 'ArrowRight') goTo(at + 1);
+      else if (e.key === 'ArrowUp' || e.key === 'Home') goTo(0);
+      else if (e.key === 'ArrowDown' || e.key === 'End') goTo(n);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, hasGame, viewPly, goTo]);
+
+  const levels = shell.info?.bot_levels ?? [];
+  const levelName = (n: number) => levels.find((l) => l.level === n)?.name ?? `Level ${n}`;
+  const orientation: Color = game ? (game.mode === 'bot' ? game.player : 'w') : setup.color === 'b' ? 'b' : 'w';
+  const live = viewPly === null;
+  const myTurn = !!game && !game.ending && live && (game.mode === 'local' || game.position.turn === game.player);
+  const position = game?.position ?? preview;
+  const shownMove = game && shownPly > 0 ? game.moves[shownPly - 1] : null;
+  const shownFen = game ? (shownPly === 0 ? game.startFen : game.moves[shownPly - 1].fen) : (position?.fen ?? START_FEN);
+  const tc = CLOCKS.find((c) => c.id === (game?.clockId ?? setup.clock)) ?? CLOCKS[0];
+
+  const side = (c: Color): PlayerSide => {
+    const engineName = `${shell.info?.engine ?? 'Engine'} · ${levelName(game?.level ?? setup.level)}`;
+    const name = !game || game.mode === 'local' ? colorName(c) : c === game.player ? 'You' : engineName;
+    return {
+      color: c,
+      name,
+      you: false,
+      note: thinking && game?.mode === 'bot' && game.position.turn === c ? 'thinking…' : undefined,
+      clock: game?.hasClock
+        ? { ms: clocks[c], running: !game.ending && game.position.turn === c && game.moves.length >= 2 }
+        : null,
+    };
+  };
+
+  const top: Color = orientation === 'w' ? 'b' : 'w';
+  const bottom: Color = orientation;
+
+  const analyse = () =>
+    game &&
+    shell.openInAnalysis({
+      orientation,
+      startFen: game.startFen,
+      moves: game.moves,
+      title:
+        game.mode === 'bot'
+          ? `Your game against ${levelName(game.level)} (${game.ending?.result ?? '*'})`
+          : `Two-player game (${game.ending?.result ?? '*'})`,
+    });
+
+  const boardStyle: GameAction = {
+    id: 'board-style',
+    label: 'Board style',
+    icon: 'palette',
+    onClick: shell.openBoardSettings,
+  };
+
+  let actions: GameAction[] = [];
+  if (game && !game.ending) {
+    actions = [
+      {
+        id: 'takeback',
+        label: 'Take back',
+        icon: 'undo',
+        // Also when there is nothing to take back (only the engine's first
+        // move, when the player has Black).
+        disabled:
+          thinking ||
+          takebackKeep({ mode: game.mode, player: game.player, turn: game.position.turn, plies: game.moves.length }) >=
+            game.moves.length,
+        onClick: undo,
+      },
+    ];
+    if (game.mode === 'local') {
+      actions.push(
+        {
+          id: 'draw',
+          label: 'Agree a draw',
+          glyph: '½',
+          confirm: {
+            question: 'Agree a draw?',
+            choices: [{ label: 'Yes, draw', onPick: () => endBy('agree', game.position.turn) }],
+          },
+        },
+        {
+          // On one board either player may resign, whoever is to move.
+          id: 'resign',
+          label: 'Resign',
+          icon: 'flag',
+          danger: true,
+          confirm: {
+            question: 'Who resigns?',
+            cancelLabel: 'Nobody',
+            choices: [
+              { label: 'White resigns', danger: true, onPick: () => endBy('resign', 'w') },
+              { label: 'Black resigns', danger: true, onPick: () => endBy('resign', 'b') },
+            ],
+          },
+        },
+      );
+    } else {
+      actions.push({
+        id: 'resign',
+        label: 'Resign',
+        icon: 'flag',
+        danger: true,
+        confirm: {
+          question: 'Resign this game?',
+          choices: [{ label: 'Yes, resign', danger: true, onPick: () => endBy('resign', game.player) }],
+        },
+      });
+    }
+    actions.push(boardStyle);
+  } else if (game) {
+    actions = [
+      { id: 'again', label: 'Play again', text: true, primary: true, onClick: start },
+      { id: 'new', label: 'New game', text: true, onClick: () => setShowSetup(true) },
+      { id: 'analyse', label: 'Analyse', icon: 'board', text: true, disabled: game.moves.length === 0, onClick: analyse },
+      boardStyle,
+    ];
+  }
+
+  const status = !game ? null : game.ending ? (
+    <div className="game-result" role="status">
+      <strong>{game.ending.result}</strong>
+      <span>{endingText(game.ending)}</span>
+    </div>
+  ) : !live ? (
+    <button className="link small" onClick={() => goTo(total)}>
+      You are looking at an earlier move. Back to the game
+    </button>
+  ) : (
+    <span className="muted small">
+      {game.mode === 'local'
+        ? `${colorName(game.position.turn)} to move`
+        : game.position.turn === game.player
+          ? 'Your move'
+          : 'The engine is thinking'}
+    </span>
+  );
+
+  const setupPanel = (
+    <div className="panel setup-panel">
+      <div className="panel-head">
+        <strong>New game</strong>
+        {game && (
+          <button className="link small" onClick={() => setShowSetup(false)}>
+            Back to the game
+          </button>
+        )}
+      </div>
+      <div className="segmented" role="radiogroup" aria-label="Opponent">
+        <button className={setup.mode === 'bot' ? 'active' : ''} onClick={() => setSetup({ ...setup, mode: 'bot' })}>
+          <Icon name="cpu" /> Engine
+        </button>
+        <button
+          className={setup.mode === 'local' ? 'active' : ''}
+          onClick={() => setSetup({ ...setup, mode: 'local' })}
+        >
+          <Icon name="users" /> Two players
+        </button>
+      </div>
+
+      {setup.mode === 'bot' && (
+        <>
+          <div className="setting">
+            <span className="setting-label">Strength</span>
+            <div className="levels">
+              {levels.map((l) => (
+                <button
+                  key={l.level}
+                  className={`level ${setup.level === l.level ? 'active' : ''}`}
+                  onClick={() => setSetup({ ...setup, level: l.level })}
+                  title={l.name}
+                >
+                  {l.level}
+                </button>
+              ))}
+            </div>
+            <span className="muted small">{levelName(setup.level)}</span>
+          </div>
+          <div className="setting">
+            <span className="setting-label">Your colour</span>
+            <div className="segmented small">
+              {(['w', 'random', 'b'] as const).map((c) => (
+                <button
+                  key={c}
+                  className={setup.color === c ? 'active' : ''}
+                  onClick={() => setSetup({ ...setup, color: c })}
+                >
+                  {c === 'w' ? 'White' : c === 'b' ? 'Black' : 'Random'}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="setting">
+        <span className="setting-label">Clock</span>
+        <div className="chips">
+          {CLOCKS.map((c) => (
+            <button
+              key={c.id}
+              className={`chip ${setup.clock === c.id ? 'active' : ''}`}
+              onClick={() => setSetup({ ...setup, clock: c.id })}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="panel-actions">
+        <button className="button primary" onClick={start} disabled={!preview}>
+          Start game
+        </button>
+        <button className="button" onClick={shell.openBoardSettings}>
+          <Icon name="palette" /> Board style
+        </button>
+      </div>
+    </div>
+  );
+
+  const aside = (
+    <>
+      {game && (
+        <div className="panel game-info">
+          <div className="game-info-head">
+            <Icon name={game.mode === 'bot' ? 'cpu' : 'users'} size={22} />
+            <span>
+              <strong>{game.mode === 'bot' ? `Against ${levelName(game.level)}` : 'Two players, one board'}</strong>
+              <span className="muted small">
+                {tc.base > 0 ? tc.label : 'No clock'} · Casual
+                {game.mode === 'bot' && ` · You play ${colorName(game.player).toLowerCase()}`}
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
+      <div className="panel muted-panel">
+        <div className="panel-head">
+          <strong>
+            <Icon name="globe" /> Online play
+          </strong>
+        </div>
+        <p className="muted small">
+          Play people, rated or casual, from the{' '}
+          <button className="link" onClick={() => shell.go('online')}>
+            Online
+          </button>{' '}
+          screen.
+        </p>
+      </div>
+    </>
+  );
+
+  return (
+    <div ref={rootRef} className="game-host">
+      <GameLayout
+        fen={shownFen}
+        gameKey={game?.id}
+        board={
+          <Board
+            fen={shownFen}
+            orientation={orientation}
+            legal={myTurn && position ? position.legal : []}
+            onMove={userMove}
+            lastMove={shownMove ? { from: shownMove.uci.slice(0, 2), to: shownMove.uci.slice(2, 4) } : null}
+            checkSquare={live ? position?.check_square : null}
+          />
+        }
+        top={game ? side(top) : undefined}
+        bottom={game ? side(bottom) : undefined}
+        moves={
+          <MoveList
+            startFen={game?.startFen ?? START_FEN}
+            moves={game?.moves ?? []}
+            current={shownPly}
+            onSelect={game ? goTo : undefined}
+            result={game?.ending?.result}
+            empty="White to play."
+          />
+        }
+        nav={game ? { ply: shownPly, total, go: goTo } : undefined}
+        actions={actions}
+        status={status}
+        aside={aside}
+        setup={!game || showSetup ? setupPanel : undefined}
+      />
+    </div>
+  );
+}

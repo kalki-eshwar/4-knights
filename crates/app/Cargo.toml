@@ -1,0 +1,15 @@
+[package]
+name = "sq-app"
+description = "Application API shared by the desktop app and the local HTTP bridge: one set of JSON commands over the core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sq-rules = { path = "../rules" }
+sq-pgn = { path = "../pgn" }
+sq-db = { path = "../db" }
+sq-engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

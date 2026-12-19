@@ -1,0 +1,411 @@
+# 4 Knights
+
+**4 Knights**, previously "BKR" and before that "64 Squares". The name appears
+only in `PRODUCT_NAME` (in `apps/cli/src/main.rs` and
+`crates/app/src/lib.rs`), the server's name constant,
+`apps/client/src-tauri/tauri.conf.json`, the generated iOS and Android
+projects' display names, interface text, crate doc comments, CI artifact
+names and this file; crates and binaries use neutral names (`sq-*`, `sq`)
+so a rename touches no code paths.
+
+Proprietary. All rights reserved. See `deny.toml` for the licence policy on
+dependencies (no GPL/AGPL/LGPL code linked into the product).
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `crates/rules` | Chess rules written in-house: bitboards, legal move generation (standard chess and Chess960), FEN/X-FEN/Shredder-FEN, SAN, UCI, Zobrist hashing, and how games end (`ending.rs`). No dependencies. |
+| `crates/pgn` | Streaming zero-copy PGN reader (visitor API), game tree with variations/comments/NAGs, PGN writer. |
+| `crates/db` | Game database: SQLite headers with interned names, ~1 byte per move, position index, opening tree, header/position/material search, duplicate detection. |
+| `crates/engine` | Built-in engine: alpha-beta search with quiescence, evaluation, eight bot levels, and an exact mate solver for puzzles. |
+| `crates/app` | The application API every interface uses: named JSON commands for databases, the board, analysis, play and tactics. |
+| `apps/cli` | `sq` command-line tool over the core, including `sq serve` (the API over HTTP on localhost). |
+| `apps/client` | The app for every platform: Tauri 2 (`src-tauri`) around a React + TypeScript interface (`src`). One code base builds the Windows, macOS, Linux, iOS and Android apps. |
+| `apps/server` | `sq-server`, the online play server: accounts, seeks and challenges, server-checked moves and clocks, Glicko-2 ratings, chat, spectators. One WebSocket per client; SQLite storage. |
+| `.github/workflows/build.yml` | CI: tests, lints and licence checks, then builds for every platform. |
+
+Planned next: cloud sync and external UCI engines.
+
+## Build and test
+
+Needs Rust 1.85 or newer (edition 2024) and a C compiler (SQLite is
+compiled in).
+
+```bash
+cargo test --workspace
+cargo build --release
+```
+
+`cargo test --workspace` includes the app crate, which needs the
+platform web view libraries (WebKitGTK on Linux); add
+`--exclude sq-client` to test only the core. The rules crate checks its
+move generator against an independent, slow model of the rules over
+random games, and deeper move counts run with
+`cargo test -p sq-rules --release -- --ignored`.
+
+The interface's game logic (clocks, endings, material, stored settings,
+the tap guard) has unit tests on Node's own test runner, with no extra
+packages: `npm --prefix apps/client run test:unit`.
+
+## The app
+
+One app runs everywhere. The interface calls Rust through one Tauri
+command, `api(cmd, args)`, which runs `sq_app::App::call` off the UI
+thread. On phones (narrow screens) the sidebar becomes a bottom tab bar,
+and the app keeps its games in a "My games" database in its own storage.
+
+Games (Play and Online) share one layout, `components/GameLayout.tsx`. On
+wide screens: game details and chat on the left, the board in the middle,
+and on the right one panel exactly as tall as the board with the
+opponent's clock and name, the moves, notices, the game buttons, then your
+name and clock. Notices take room from the moves, so nothing moves under
+the pointer when a draw offer or the result appears. On phones the moves
+become a strip above the board, with a name and clock bar above and below
+it and the buttons underneath. Resign, abort, draw and agreement ask first:
+"Keep playing" takes the whole button row, so a second tap on the button
+that asked lands on it, and the question with its answers takes a row of
+its own. The question goes away after 5 seconds or when the board is
+touched, and the answers ignore a tap for half a second after they
+appear. The arrow keys and the ⏮ ◀ ▶ ⏭ buttons look back through a game
+while it goes on. On a phone held sideways the Analysis and Tactics boards
+keep a usable size and the page scrolls instead.
+
+The board picker (sidebar **Board**, the palette button by any game, or
+Home on phones) has twelve boards, two of them with a drawn grain, and a
+coordinates switch. Themes are in `src/boardTheme.ts`; every board in the
+app follows the choice.
+
+| Platform | Build here | Output | Verified |
+| --- | --- | --- | --- |
+| macOS | `npm run tauri build` | `.app`, `.dmg` | Built and run on Apple silicon |
+| Windows | CI (`windows-latest`) | `.msi`, `.exe` (NSIS) | CI only |
+| Linux | `npm run tauri build` | `.deb`, `.rpm`, AppImage | Tests pass; `.deb` (arm64) installed and run on a clean Debian 12; x86-64 in CI |
+| iOS | `scripts/ios-simulator.sh` | Simulator `.app` | Run in the iPhone 16 Simulator |
+| Android | `npx tauri android build` | `.apk`, `.aab` | Run in the Android 16 emulator |
+
+Everything needs Node 20+ and the Rust toolchain; run commands from
+`apps/client` after `npm install`.
+
+```bash
+npm run tauri dev              # live-reloading desktop window
+npm run tauri build            # installer/bundle for this platform
+```
+
+The apps need macOS 12, iOS 15 or Android 7 (API 24) or later. Without a
+screen session (over SSH, say), run `CI=true npm run tauri build` on
+macOS: otherwise the `.dmg` step tries to arrange the window in Finder
+and waits. The desktop program is called `sq-desktop`.
+
+**Linux.** Install WebKitGTK first (Debian/Ubuntu:
+`sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev
+libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf`).
+
+**Windows.** Needs the Visual Studio C++ build tools and WebView2 (built
+into Windows 10 and 11). CI builds it on every push.
+
+**iOS** (macOS with Xcode, `rustup target add aarch64-apple-ios
+aarch64-apple-ios-sim`). `npm run tauri ios dev` runs it on a simulator
+or device. `tauri ios build` refuses to run unless a Simulator runtime
+matching the Xcode SDK is installed, so `scripts/ios-simulator.sh
+[--install]` builds the Rust library and calls `xcodebuild` itself.
+
+**Android** (JDK 17, Android SDK and NDK, `rustup target add
+aarch64-linux-android armv7-linux-androideabi i686-linux-android
+x86_64-linux-android`):
+
+```bash
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17   # macOS + Homebrew
+export ANDROID_HOME=$HOME/Library/Android/sdk
+export NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+npx tauri android dev                               # emulator or USB device
+npx tauri android build --debug --apk --target aarch64   # installable test build
+```
+
+The Xcode and Android Studio projects are generated into
+`src-tauri/gen/apple` and `src-tauri/gen/android`; keep them in version
+control.
+
+### Signing and stores
+
+Builds are unsigned until keys are added:
+
+- **Android**: put `keystore.properties` (`storeFile`, `storePassword`,
+  `keyAlias`, `keyPassword`) in `src-tauri/gen/android`; it is
+  git-ignored. In CI, set the secrets `ANDROID_KEYSTORE` (the keystore,
+  base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+  `ANDROID_KEY_PASSWORD`.
+- **iOS and macOS**: need an Apple Developer account. Set
+  `bundle.iOS.developmentTeam` in `tauri.conf.json` to the team ID for
+  device and App Store builds; notarising the macOS app needs a
+  Developer ID certificate.
+- **Windows**: an Authenticode certificate removes the SmartScreen
+  warning.
+
+The bundle identifier is still `com.sixtyfoursquares.desktop` on every
+platform. Change it, to a reverse domain name you own, before the first
+store upload, as stores do not allow changing it later. Changing it also
+moves where the desktop app keeps its data, and the Android package
+(`src-tauri/gen/android/app/src/main/java/...`) has to move with it.
+
+### Working in a browser
+
+To work on the interface in an ordinary browser, run the API over HTTP
+and the Vite dev server (it proxies `/api` to port 8164):
+
+```bash
+cargo run --release -p sq-cli -- serve --db my.sqdb
+npm --prefix apps/client run dev    # then open http://localhost:5173
+```
+
+`sq serve` is for development. It listens on 127.0.0.1 only and refuses
+requests from web pages on other sites (it checks `Host` and `Origin`),
+but any program on the same computer can use it, and through it read and
+write files as you: don't run it on a shared machine. It takes at most 64
+connections at once, with time limits on slow requests and size limits
+on bodies (128 MiB for a pasted PGN, 1 MiB otherwise). Paths given to the
+API must be absolute (a leading `~` is expanded), a new database goes in
+a missing or empty folder, and imports read regular files only.
+
+While an import or a puzzle hunt holds the database, other database
+commands answer that it is busy after 2 seconds rather than freeze the
+interface; behind a search or a game being loaded they wait their turn
+(up to a minute). Commands that do not use the database, such as moves
+and analysis, never wait.
+
+## How games end
+
+Every ending is decided in one place, `crates/rules/src/ending.rs`, and
+the app API, the online server and the interface all use it:
+
+- `Game` follows a game move by move and ends it on the board: checkmate,
+  then stalemate, insufficient material, threefold repetition and the
+  fifty-move rule, in that order when one move brings several (so mate on
+  the hundredth half-move wins). Draws are automatic, as on most online
+  servers; nobody has to claim them. Repetition compares the positions
+  themselves (pieces, side to move, castling rights, a usable en passant
+  capture), not just their hashes, and ignores the move counters.
+- `Ending::resignation`, `agreement`, `aborted` and `timeout` are the only
+  ways to make any other ending. A flag falls as a draw when the other
+  side has no way to mate (`can_checkmate`), by these rules: any pawn,
+  rook or queen can mate; a knight with another minor piece can mate, and
+  a lone knight can if the other side has a pawn, knight, bishop or rook
+  to block with; bishops all on one colour can mate only if the other
+  side has a pawn, a knight or a bishop on the other colour. These were
+  checked by brute force over every placement of four and five pieces.
+  Insufficient material (an automatic draw) is the case where neither
+  side can mate.
+- Positions are read from FEN only if they could arise in a game (one
+  king each, the side not to move not in check, no pawns on the back
+  ranks, castling rights that match the pieces, no more promoted pieces
+  than missing pawns), so no position can overflow the move generator.
+- Results travel as `{ result, termination, winner }` with stable codes
+  (`checkmate`, `stalemate`, `insufficient_material`,
+  `threefold_repetition`, `fifty_moves`, `resignation`, `timeout`,
+  `timeout_vs_insufficient_material`, `agreement`, `aborted`). Older
+  spellings stored by earlier servers still read.
+- Local games ask the app API: `game_state` returns the ending with each
+  position, and `end_game` (`resign`, `flag`, `agree`, `abort`) turns
+  anything else into a result. The interface writes no results itself;
+  `apps/client/src/game/ending.ts` only puts them into words.
+- Online, the server applies the clocks before acting on a resignation,
+  abort or draw, so a message arriving after a flag fell cannot change the
+  result, and a draw cannot be agreed before both sides have moved (abort
+  instead).
+
+## Online play server
+
+`sq-server` runs online play. The app's Online screen connects to it.
+
+```bash
+cargo run --release -p sq-server -- --db online.sqlite          # ws://127.0.0.1:8165/ws
+cargo run --release -p sq-server -- --bind 0.0.0.0 --port 8165  # accept other machines
+```
+
+- The server decides everything: it checks each move, runs the clocks
+  (the increment is added on every move), ends games on checkmate,
+  stalemate, repetition, the 50-move rule, insufficient material, time,
+  resignation, agreement or abort, and rates games with Glicko-2.
+- Accounts, ratings and finished games are kept in the SQLite file.
+  Sign-ins last 60 days. Guests can play casual games without an account.
+  Finished games are saved and rated on a thread of their own, so the
+  database never holds up live games; the server finishes pending saves
+  before it exits.
+- A game where a side does not move within 30 seconds of the start is
+  aborted, and so is a resignation before both sides have moved.
+- Limits: 10,000 connections, and 50 from one address (an IPv4 address
+  or an IPv6 /64; `--max-per-address` changes it); 10 new accounts per
+  address an hour. Each client may send 8 messages a second (bursts of
+  40; WebSocket pings count too), messages and frames are limited to
+  64 KiB, and a client is disconnected if it floods or stops reading.
+  Five wrong passwords pause sign-in to that account for 10 minutes.
+- The lobby lists the newest 100 games and 200 seeks (a player whose own
+  seeks are older sees those too; the server holds at most 1,000 open
+  seeks). It goes to everyone signed in who is not at the board, at most
+  twice a second (less often when thousands are connected: everything
+  sent stays within 64 MiB/s, so about every 5 seconds with 6,500
+  connections), at once to a client that signs in (unless it is in a
+  game, when it goes back to the board), and to both players right after
+  the result of their game (and to a player the server lets go after a
+  result that never came, 60 to 90 seconds later). The cap of 1,000 open
+  seeks is shared by everyone, so a few addresses holding many seeks can
+  keep others from seeking until those players leave. A slow client never has more than its newest
+  lobby waiting, behind its moves and results.
+- Finished games stay in memory for 15 minutes (for rematches), guests
+  who have gone for an hour (longer while a game of theirs is still in
+  memory); a sweep every 30 seconds clears the rest, including seeks and
+  challenges of players no longer online, so memory goes back down after
+  a busy spell.
+- Ctrl-C or SIGTERM (systemd, Docker) stops the server after the pending
+  saves are written. Games still being played are not kept.
+- `GET /games/<id>` returns a game's PGN; `GET /health` answers `ok`.
+
+**Protocol.** JSON text messages over the WebSocket at `/ws`, each with a
+`t` field naming its kind (for example `{"t":"move","game":"…","uci":"e2e4","ply":0}`).
+The full list is in `apps/server/src/protocol.rs`. The server sends
+`welcome` first; the client signs in with `register`, `login`, `guest` or
+`resume` (with the token from an earlier `session`). `ply` on a move is
+the number of moves already played, so a repeated or late move is
+refused rather than played twice.
+
+**Connecting the app.** The app connects to `ws://localhost:8165/ws`
+unless built with `VITE_ONLINE_SERVER` set (CI passes the repository
+variable `ONLINE_SERVER`), and the Online screen lets the player type
+another address. Sign-ins are kept per server address, so switching
+servers never sends one server's session to another. From the Android
+emulator the computer is `ws://10.0.2.2:8165/ws`; from the iOS simulator
+it is `localhost`. Release builds for phones need `wss://`: Android
+release builds refuse plain `ws://`, and iOS allows it only for
+localhost and IP addresses.
+
+**Deploying.** The server speaks plain `ws://`. On the internet put it
+behind a reverse proxy that terminates TLS (Caddy, nginx) and forwards
+WebSocket upgrades to `127.0.0.1:8165`, and point the app at the
+`wss://` address. Start the server with `--trust-proxy` so the limits per
+address use the address the proxy reports (`X-Forwarded-For` or
+`X-Real-IP`); without it every player looks like the proxy. Do not use
+`--trust-proxy` without a proxy, as clients could then claim any address.
+Run one server process per database file.
+
+## Command line
+
+```bash
+sq gen games.pgn --games 100000          # random legal games for testing
+sq import my.sqdb games.pgn              # create/append; skips duplicates
+sq stats my.sqdb
+sq tree my.sqdb --moves "e4 c5 Nf3"      # opening tree from the index
+sq search my.sqdb --player Carlsen --min-elo 2600 --from 2020
+sq search my.sqdb --fen "<FEN>"          # exact position (index, else scan)
+sq search my.sqdb --material "RPvR"      # material balance (scan)
+sq show my.sqdb 42                       # one game as PGN
+sq export my.sqdb out.pgn --result 1-0
+sq reindex my.sqdb
+sq perft 6
+sq bench --games 1000000
+sq serve --db my.sqdb --port 8164        # application API for the interface
+```
+
+Only `import` creates a database; the other commands stop with an error
+if the path is not one, rather than making an empty database at a typo.
+PGN files may be UTF-8 or Latin-1 (Windows-1252), with any line endings.
+Loosely written moves (`nf3`, figurines such as `♘f3`, `exd6 e.p.`,
+`0-0`) are read; a game with an illegal move is kept up to that move, and
+`show` and `export` give back its whole original text. Searches for
+players and events ignore case, accents included, and treat `%` and `_`
+as ordinary characters.
+
+## Database format
+
+A database is a directory:
+
+- `games.sqlite` — `games` (headers, `moves` blob, flags, duplicate key),
+  `players` / `events` / `sites` name tables, `annotations` (original PGN
+  of games with comments or variations), `info` (format versions).
+- `meta.bin` — 8 bytes per game (result, both Elos, year), loaded into
+  memory for tree statistics. A cache: rebuilt from SQLite if it is out of
+  step.
+- `positions/NNNNNN.idx` — immutable, memory-mapped index segments mapping
+  the Zobrist hash of each position in a game's first 40 plies to the games
+  reaching it and the move played next. Single-game positions are stored
+  inline; others as delta-encoded posting lists. The index can always be
+  rebuilt from the games, so on opening, segments that are damaged or
+  missing are dropped and their games indexed again; a crash between
+  writing games and writing a segment is repaired the same way.
+- `positions/current` lists the current segments. It is replaced whole
+  (written beside it and renamed) after each change and before any old
+  segment is deleted, so a crash at any point leaves a whole index, and a
+  segment file not on the list (left by a crash, or one Windows would not
+  delete while another program had it open) is never loaded. `sq reindex`
+  builds the new index before the old one stops being current.
+- Each import adds a segment. When four or more small segments pile up at
+  the end they are merged into one (up to about 585,000 games), so many
+  small imports leave a handful of segments rather than one each.
+- Imports look up duplicates and player names through SQLite's indexes
+  instead of loading them, so adding 100 games to a database of a million
+  usually takes about 10 ms (now and then a few seconds, when the import
+  also merges small segments).
+- `positions/lock` lets programs share a database (the app and `sq`, say):
+  each takes it in turn to read or change `meta.bin` and the segments, so
+  none sees another's change half done. Searches need no lock. A program
+  that finds the index changed by another takes it as it is and indexes
+  what it lacks. Opening or catching up waits up to 10 seconds for
+  another program's import or rebuild, then answers that the database is
+  busy. Two imports cannot add games at the same time: whichever finds the
+  other's games first stops, saying how many games it had stored (they
+  stay), and importing the file again adds the rest (with duplicates
+  skipped, as by default). On a drive that cannot lock files (some network
+  drives) there is no lock, and only one program at a time should use the
+  database.
+
+Moves are stored as their index in a canonical list of pseudo-legal moves
+(pieces in square order, then destinations in square order), so replaying a
+game needs no legality checks or sorting. Escapes cover the theoretical
+case of more than 254 pseudo-legal moves. Castling and escaped moves are
+checked in full when replayed, so damaged move data stops the replay
+instead of producing an impossible position.
+
+## Benchmarks
+
+`sq bench --games 1000000` on an Apple M4 Pro (12 threads), synthetic games
+averaging 83 plies:
+
+| Measure | Result | Plan target (10M games) |
+| --- | --- | --- |
+| Move generation (perft, 1 thread) | 230-390 M nodes/s | — |
+| Import | 80k games/s | ≥ 50k games/s |
+| Header search | 7 ms | < 200 ms |
+| Opening tree, start position (1M games) | 10 ms (~100 ms at 10M) | < 100 ms |
+| Exact position search | < 1 ms | < 200 ms |
+| Material scan, every ply of every game | 0.76 s (~7.6 s at 10M) | < 10 s |
+| Storage | ~200 bytes/game + ~420 bytes/game index | — |
+
+**At scale** (release builds on the same Mac while other work was
+running, 1 million synthetic games, 618 MB on disk; 2 million, 1.2 GB):
+
+| Measure | 1M games | 2M games |
+| --- | --- | --- |
+| Import into an empty database | 17 s (59k games/s), 1.4 GB peak | — |
+| Import a second million on top | — | 30 s, 1.3 GB peak |
+| Open and `stats` | 0.01 s, 17 MB | 0.01 s, 32 MB |
+| Position search through the index | 1.2 ms | 2.2 ms |
+| Full scan (deep position, material) | 1.1 s, 29 MB | 2.1 s, 44 MB |
+| Header search on Elo and years | 3 ms | — |
+| Header search on a name nearly everyone matches | 0.2 s | — |
+| Export every game | 44 s | — |
+| Reindex | 1.6 s, 0.9 GB peak | 3.9 s, 0.9 GB peak |
+
+An open database keeps 8 bytes per game in memory; import and reindex
+memory depend on the segment size, not on the size of the database. Games
+of 65,000+ plies and comments of several megabytes import and export
+exactly.
+
+`apps/server/examples/loadtest.rs` drives `sq-server` with simulated
+players (`cargo run --release -p sq-server --example loadtest -- --help`;
+the top of the file shows a full run). With 6,500 connections (measured before the latest lobby changes; 5,000 idle guests in the lobby, 500 games
+with watchers and chat, 40 password sign-ins at once) every game finished
+and every move arrived: move delay 0.16 ms typical, 39 ms at the 99th
+percentile; sign-in 98 ms typical; 584 MB peak memory.
+
+Synthetic games diverge from move two, so the index holds more distinct
+positions than real collections do; numbers on real data (for example the
+Lichess database) still need measuring.

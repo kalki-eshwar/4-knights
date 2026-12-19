@@ -1,0 +1,3078 @@
+//! The live part of the server: who is connected, open seeks and
+//! challenges, and games in progress.
+//!
+//! All of it sits behind one mutex that is never held across an `await`,
+//! so each message is handled start to finish before the next. Clocks are
+//! enforced by timers that wake when a flag would fall.
+//!
+//! The database is never used while that mutex is held: finished games are
+//! saved (and rated) one at a time on a thread of their own, and reads
+//! happen before the mutex is taken.
+//!
+//! Handling one message does not go through every connection, seek,
+//! challenge or game: connections are indexed by account and by the game
+//! they watch, seeks, challenges and games held by the accounts in them,
+//! and live games by when they started. Building the lobby reads only the
+//! newest `LOBBY_SEEKS` seeks and `LOBBY_GAMES` games. What still goes
+//! through everything is rare or bounded: the sweep, sending the lobby
+//! (once per connection), and the caps on guests, sign-in failures and
+//! new-account records, which clear out old entries in one pass once they
+//! are passed.
+//!
+//! The lobby lists the newest open seeks and live games and is sent to
+//! everyone signed in and not playing, so changes to it are gathered and
+//! sent at most every `LOBBY_EVERY` by a thread of its own, which also
+//! forgets finished games and idle guests (see `Hub::sweep`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::Utf8Bytes;
+use rand::Rng;
+use rand::distr::Alphanumeric;
+use sq_rules::{Color, Ending};
+use tokio::sync::mpsc::Sender;
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::AbortHandle;
+
+use crate::game::{LiveGame, Player};
+use crate::glicko;
+use crate::limits::IpKey;
+use crate::protocol::{
+    Category, ChallengeInfo, ChatLine, ClientMsg, ColorChoice, PROTOCOL_VERSION, Profile,
+    RatingChange, RatingInfo, SeekInfo, ServerMsg, TimeControl, UserInfo,
+};
+use crate::store::{self, GameRecord, RatedResult, Store, StoreError, UserId};
+
+pub type ConnId = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AccountId {
+    User(UserId),
+    /// Guests exist only while the server runs.
+    Guest(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub id: AccountId,
+    pub name: String,
+}
+
+impl Account {
+    pub fn is_guest(&self) -> bool {
+        matches!(self.id, AccountId::Guest(_))
+    }
+
+    pub fn user_id(&self) -> Option<UserId> {
+        match self.id {
+            AccountId::User(id) => Some(id),
+            AccountId::Guest(_) => None,
+        }
+    }
+}
+
+pub struct Config {
+    /// Shown to clients and written as the PGN `Site`.
+    pub name: String,
+    /// Time each side has for their first move before the game is aborted.
+    pub first_move: Duration,
+    /// How long finished games stay in memory for rematches and late
+    /// viewers. They are in the database either way.
+    pub keep_finished: Duration,
+    /// Connections beyond this are turned away.
+    pub max_connections: usize,
+    /// Connections from one address (an IPv4 address or an IPv6 /64).
+    /// Generous, as many phones can share one address behind a carrier's
+    /// NAT.
+    pub max_per_address: usize,
+    /// New accounts from one address in an hour.
+    pub accounts_per_hour: usize,
+    /// Take the client's address from `X-Forwarded-For` / `X-Real-IP`.
+    /// Only for a server behind a reverse proxy that sets them.
+    pub trust_proxy: bool,
+    /// Guests who are neither online nor in a game still held in memory
+    /// (see `keep_finished`) are forgotten once they have been away this
+    /// long; their session then ends.
+    pub guest_idle: Duration,
+    /// How often finished games, idle guests and other leftovers are
+    /// cleared out.
+    pub sweep_every: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            name: crate::PRODUCT_NAME.into(),
+            first_move: Duration::from_secs(30),
+            keep_finished: Duration::from_secs(15 * 60),
+            max_connections: 10_000,
+            max_per_address: 50,
+            accounts_per_hour: 10,
+            trust_proxy: false,
+            guest_idle: Duration::from_secs(3600),
+            sweep_every: Duration::from_secs(30),
+        }
+    }
+}
+
+const MAX_SEEKS: usize = 3;
+/// Open seeks the server holds, in all. Only the newest `LOBBY_SEEKS` are
+/// listed to everyone; each player with older ones is sent a lobby of
+/// their own (see `State::lobby_for`), so this bounds how many such copies
+/// go out with each update.
+const MAX_OPEN_SEEKS: usize = 1_000;
+/// How long after a game ends its players may still be waiting for the
+/// result (see `State::at_board`) before the sweep gives up on it.
+const RESULT_WAIT: Duration = Duration::from_secs(60);
+const MAX_CHALLENGES: usize = 5;
+const MAX_CHAT: usize = 300;
+const RECENT_GAMES: u32 = 20;
+/// Guests are forgotten (oldest first, never while online or in a game
+/// held in memory) once there are more than this, even before they have
+/// been idle for `Config::guest_idle`.
+const MAX_GUESTS: usize = 50_000;
+/// The lobby goes out at most this often. Every connection signed in gets
+/// it whole, so sending it on every change would cost connections x
+/// changes; a burst of sign-ins or game starts is sent as one update
+/// instead.
+pub const LOBBY_EVERY: Duration = Duration::from_millis(500);
+/// Lobby updates sent per second, in bytes summed over every connection,
+/// at most: with many players online the lobby goes out less often than
+/// `LOBBY_EVERY`. A full lobby (`LOBBY_SEEKS` seeks and `LOBBY_GAMES`
+/// games) is about 50 KB, so sent to 6,500 connections (signed in and not
+/// playing) it is 6,500 x 50 KB = 325 MB a time, and goes out about every
+/// 325 MB / 64 MiB/s = 4.8 s.
+const LOBBY_BYTES_PER_SEC: f64 = 64.0 * 1024.0 * 1024.0;
+/// Live games listed in the lobby: the ones started last. A list of every
+/// game would make each update (to every connection) grow with the number
+/// of games. Players are not sent the lobby during their own game, so
+/// none needs to find their game in it.
+pub const LOBBY_GAMES: usize = 100;
+/// Open seeks listed in the lobby: the newest. A player whose own seeks
+/// are older is sent a lobby of their own, with those added, so they can
+/// still see and cancel them; `MAX_OPEN_SEEKS` bounds how many such
+/// players there are.
+pub const LOBBY_SEEKS: usize = 200;
+/// Wrong passwords allowed per name before sign-in for it pauses.
+const LOGIN_TRIES: u32 = 5;
+const LOGIN_PAUSE: Duration = Duration::from_secs(10 * 60);
+/// Password hashes computed at once; each takes about 19 MiB.
+const HASHING_AT_ONCE: usize = 4;
+
+/// The newest lobby not yet written to one connection. Lobbies are not
+/// queued with the connection's other messages: a newer one replaces one
+/// still waiting, so a client on a slow link has at most one lobby
+/// waiting and its moves never queue behind old ones. The writer sends
+/// it once everything queued before has gone (see `next_out` in `lib.rs`).
+#[derive(Default)]
+pub struct LatestLobby {
+    text: Mutex<Option<Utf8Bytes>>,
+    ready: Notify,
+}
+
+impl LatestLobby {
+    pub(crate) fn put(&self, text: Utf8Bytes) {
+        *self.slot() = Some(text);
+        self.ready.notify_one();
+    }
+
+    fn clear(&self) {
+        self.slot().take();
+    }
+
+    /// Takes the lobby waiting, if there is one.
+    pub fn take(&self) -> Option<Utf8Bytes> {
+        self.slot().take()
+    }
+
+    /// Completes when a lobby may be waiting (one put since the last
+    /// time this completed). Check with [`take`](LatestLobby::take).
+    pub async fn ready(&self) {
+        self.ready.notified().await;
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<Utf8Bytes>> {
+        self.text.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct Conn {
+    /// Bounded: a client that stops reading is dropped (see `kick`) rather
+    /// than queueing messages forever.
+    tx: Sender<Utf8Bytes>,
+    kick: Arc<Notify>,
+    /// The lobby, apart from the queue. Text shared by many connections
+    /// (the lobby) is one buffer, not a copy each.
+    lobby: Arc<LatestLobby>,
+    from: IpKey,
+    account: Option<Account>,
+    token: Option<String>,
+    watching: HashSet<String>,
+}
+
+impl Conn {
+    fn push(&self, text: Utf8Bytes) {
+        if self.tx.try_send(text).is_err() {
+            self.kick.notify_one();
+        }
+    }
+}
+
+/// An account with at least one connection signed in.
+struct Online {
+    account: Account,
+    conns: Vec<ConnId>,
+}
+
+struct Guest {
+    account: Account,
+    /// Last sign-in or sign-out.
+    seen: Instant,
+}
+
+/// The lobby as sent to everyone.
+struct Lobby {
+    text: Utf8Bytes,
+    /// Seeks with a smaller id are not listed (there are more than
+    /// `LOBBY_SEEKS`).
+    listed_from: u64,
+}
+
+/// How every lobby message starts, up to the first seek listed. A player
+/// with seeks too old to be listed gets the shared text with theirs put
+/// in here (see `State::lobby_for`).
+const LOBBY_HEAD: &str = r#"{"t":"lobby","seeks":["#;
+
+struct Seek {
+    id: u64,
+    by: Account,
+    rating: Option<i32>,
+    time: TimeControl,
+    rated: bool,
+    color: ColorChoice,
+}
+
+impl Seek {
+    fn info(&self) -> SeekInfo {
+        SeekInfo {
+            id: self.id,
+            by: self.by.name.clone(),
+            rating: self.rating,
+            time: self.time,
+            category: self.time.category(),
+            rated: self.rated,
+            color: self.color,
+        }
+    }
+}
+
+struct Challenge {
+    id: u64,
+    from: Account,
+    to: Account,
+    time: TimeControl,
+    rated: bool,
+    color: ColorChoice,
+    rematch_of: Option<String>,
+}
+
+impl Challenge {
+    fn info(&self) -> ChallengeInfo {
+        ChallengeInfo {
+            id: self.id,
+            from: self.from.name.clone(),
+            to: self.to.name.clone(),
+            time: self.time,
+            category: self.time.category(),
+            rated: self.rated,
+            color: self.color,
+            rematch_of: self.rematch_of.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    conns: HashMap<ConnId, Conn>,
+    /// Accounts signed in, with their connections.
+    online: HashMap<AccountId, Online>,
+    /// The same accounts by lower-case name.
+    online_names: HashMap<String, AccountId>,
+    /// Connections watching each game.
+    watchers: HashMap<String, HashSet<ConnId>>,
+    /// Guest session tokens.
+    guests: HashMap<String, Guest>,
+    /// Names of the guests in `guests`.
+    guest_names: HashSet<String>,
+    /// By id, which grows: oldest first.
+    seeks: BTreeMap<u64, Seek>,
+    /// The ids of each account's seeks, oldest first (at most
+    /// `MAX_SEEKS`).
+    seek_ids: HashMap<AccountId, Vec<u64>>,
+    challenges: BTreeMap<u64, Challenge>,
+    /// The ids of the challenges to or from each account.
+    challenge_ids: HashMap<AccountId, Vec<u64>>,
+    games: HashMap<String, LiveGame>,
+    /// The games in `games` each account plays in.
+    game_ids: HashMap<AccountId, Vec<String>>,
+    /// The games in `games` not over yet, by when they started.
+    live: BTreeSet<(Instant, String)>,
+    /// The game each player is in, from its start until its result has
+    /// been sent (see `Hub::announce_end`): the player is at the board, and
+    /// is not sent the lobby. The game may have ended; see `in_game`.
+    playing: HashMap<AccountId, String>,
+    /// The one pending clock or first-move timer of each game.
+    timers: HashMap<String, AbortHandle>,
+    /// Wrong passwords per lower-cased name: how many, and the last.
+    login_failures: HashMap<String, (u32, Instant)>,
+    /// Ratings of users who are online or in a game held in memory, so
+    /// seeks and new games can show them without asking the database.
+    ratings: HashMap<(UserId, Category), glicko::Rating>,
+    /// When accounts were made, per address, within the last hour.
+    new_accounts: HashMap<IpKey, VecDeque<Instant>>,
+    next_id: u64,
+    /// The lobby has changed since it was last sent.
+    lobby_dirty: bool,
+    /// Wakes the thread that sends the lobby.
+    lobby_wake: Option<mpsc::SyncSender<()>>,
+}
+
+/// How much the server holds, for tests and monitoring.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub connections: usize,
+    pub online: usize,
+    pub guests: usize,
+    pub games: usize,
+    pub live_games: usize,
+    pub timers: usize,
+    pub seeks: usize,
+    pub challenges: usize,
+    pub watched_games: usize,
+    pub ratings: usize,
+}
+
+/// Connections let in: in all, and per address.
+#[derive(Default)]
+struct Admitted {
+    total: usize,
+    per_address: HashMap<IpKey, usize>,
+}
+
+/// Why a connection was turned away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Full,
+    TooManyFromAddress,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::Full => "The server is full. Try again soon.\n",
+            Refusal::TooManyFromAddress => {
+                "Too many connections from your network. Close some and try again.\n"
+            }
+        }
+    }
+}
+
+/// A connection's place on the server, held for as long as it is open.
+pub struct Slot {
+    hub: Arc<Hub>,
+    from: IpKey,
+}
+
+impl Slot {
+    pub fn from(&self) -> IpKey {
+        self.from
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut admitted = self.hub.admitted();
+        admitted.total = admitted.total.saturating_sub(1);
+        if let Some(n) = admitted.per_address.get_mut(&self.from) {
+            *n -= 1;
+            if *n == 0 {
+                admitted.per_address.remove(&self.from);
+            }
+        }
+    }
+}
+
+const ACCOUNT_WINDOW: Duration = Duration::from_secs(3600);
+
+fn to_json(msg: &ServerMsg) -> Utf8Bytes {
+    serde_json::to_string(msg)
+        .expect("server messages always serialise")
+        .into()
+}
+
+/// The lobby message `shared` with `own` put before the seeks it lists:
+/// a copy rather than encoding the whole lobby again. None if `shared`
+/// does not start with `LOBBY_HEAD`.
+fn with_seeks(shared: &str, own: &[&Seek]) -> Option<String> {
+    let rest = shared.strip_prefix(LOBBY_HEAD)?;
+    let mut text = String::with_capacity(shared.len() + 160 * own.len());
+    text.push_str(LOBBY_HEAD);
+    for seek in own {
+        text.push_str(&serde_json::to_string(&seek.info()).ok()?);
+        text.push(',');
+    }
+    if rest.starts_with(']') {
+        text.pop();
+    }
+    text.push_str(rest);
+    Some(text)
+}
+
+const NOT_SIGNED_IN: &str = "Sign in or play as a guest first.";
+
+impl State {
+    fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn send(&self, conn: ConnId, msg: &ServerMsg) {
+        if let Some(c) = self.conns.get(&conn) {
+            c.push(to_json(msg));
+        }
+    }
+
+    fn conns_of(&self, id: &AccountId) -> &[ConnId] {
+        self.online.get(id).map_or(&[], |o| o.conns.as_slice())
+    }
+
+    fn send_account(&self, id: &AccountId, msg: &ServerMsg) {
+        let conns = self.conns_of(id);
+        if conns.is_empty() {
+            return;
+        }
+        let text = to_json(msg);
+        for conn in conns {
+            if let Some(c) = self.conns.get(conn) {
+                c.push(text.clone());
+            }
+        }
+    }
+
+    /// Sends to both players, and to spectators unless `players_only`.
+    fn send_game(&self, game_id: &str, msg: &ServerMsg, players_only: bool) {
+        let Some(game) = self.games.get(game_id) else {
+            return;
+        };
+        let mut to: Vec<ConnId> = game
+            .players
+            .iter()
+            .flat_map(|p| self.conns_of(&p.account.id).iter().copied())
+            .collect();
+        if !players_only && let Some(watchers) = self.watchers.get(game_id) {
+            to.extend(watchers.iter().copied());
+            // A player may watch their own game too: one copy each.
+            to.sort_unstable();
+            to.dedup();
+        }
+        if to.is_empty() {
+            return;
+        }
+        let text = to_json(msg);
+        for conn in to {
+            if let Some(c) = self.conns.get(&conn) {
+                c.push(text.clone());
+            }
+        }
+    }
+
+    fn is_online(&self, id: &AccountId) -> bool {
+        self.online.contains_key(id)
+    }
+
+    fn find_online(&self, name: &str) -> Option<Account> {
+        let id = self.online_names.get(&name.to_ascii_lowercase())?;
+        self.online.get(id).map(|o| o.account.clone())
+    }
+
+    /// Attaches `account` to a connection, keeping the indexes by account
+    /// and name in step. Returns the account it had before.
+    fn attach(&mut self, conn: ConnId, account: Account) -> Option<Account> {
+        let c = self.conns.get_mut(&conn)?;
+        let previous = c.account.replace(account.clone());
+        if let Some(previous) = &previous {
+            self.unlist(conn, &previous.id);
+        }
+        self.online_names
+            .insert(account.name.to_ascii_lowercase(), account.id.clone());
+        let online = self.online.entry(account.id.clone()).or_insert(Online {
+            account,
+            conns: Vec::new(),
+        });
+        if !online.conns.contains(&conn) {
+            online.conns.push(conn);
+        }
+        previous
+    }
+
+    /// Takes the account off a connection (signing it out).
+    fn detach(&mut self, conn: ConnId) -> Option<Account> {
+        let c = self.conns.get_mut(&conn)?;
+        let account = c.account.take()?;
+        // A lobby still waiting is not for a connection signed out.
+        c.lobby.clear();
+        self.unlist(conn, &account.id);
+        Some(account)
+    }
+
+    /// Whether `conn` is still signed in as `id`. A message is read, and
+    /// who sent it looked up, before the lock is taken to act on it;
+    /// another connection with the same session may sign out in between.
+    fn signed_in_as(&self, conn: ConnId, id: &AccountId) -> bool {
+        self.conns
+            .get(&conn)
+            .and_then(|c| c.account.as_ref())
+            .is_some_and(|a| &a.id == id)
+    }
+
+    fn unlist(&mut self, conn: ConnId, id: &AccountId) {
+        let Some(online) = self.online.get_mut(id) else {
+            return;
+        };
+        online.conns.retain(|&c| c != conn);
+        if online.conns.is_empty() {
+            let name = online.account.name.to_ascii_lowercase();
+            self.online.remove(id);
+            if self.online_names.get(&name) == Some(id) {
+                self.online_names.remove(&name);
+            }
+        }
+    }
+
+    /// Whether the account is playing a game that has not ended.
+    fn in_game(&self, id: &AccountId) -> bool {
+        self.playing
+            .get(id)
+            .and_then(|game| self.games.get(game))
+            .is_some_and(|g| !g.is_over() && g.side_of(id).is_some())
+    }
+
+    /// Whether the account is at the board: in a game, or one whose result
+    /// has not been sent yet. The app shows only the board then, and the
+    /// lobby (50 KB) would hold up their moves or result on a slow link, so
+    /// they are not sent it until the result has gone (see
+    /// `Hub::announce_end`).
+    fn at_board(&self, id: &AccountId) -> bool {
+        self.playing.contains_key(id)
+    }
+
+    /// Drops the lobby waiting for each connection of `id`.
+    fn clear_lobby_of(&self, id: &AccountId) {
+        for conn in self.conns_of(id) {
+            if let Some(c) = self.conns.get(conn) {
+                c.lobby.clear();
+            }
+        }
+    }
+
+    fn unwatch(&mut self, conn: ConnId, game: &str) {
+        if let Some(c) = self.conns.get_mut(&conn) {
+            c.watching.remove(game);
+        }
+        if let Some(set) = self.watchers.get_mut(game) {
+            set.remove(&conn);
+            if set.is_empty() {
+                self.watchers.remove(game);
+            }
+        }
+    }
+
+    fn insert_guest(&mut self, token: String, guest: Guest) {
+        self.guest_names.insert(guest.account.name.clone());
+        if let Some(old) = self.guests.insert(token, guest) {
+            self.guest_names.remove(&old.account.name);
+        }
+    }
+
+    fn remove_guest(&mut self, token: &str) {
+        if let Some(g) = self.guests.remove(token) {
+            self.guest_names.remove(&g.account.name);
+        }
+    }
+
+    // ---- Indexes: every change to seeks, challenges and games held goes
+    // through these, so the lists by account stay in step. ----
+
+    fn add_seek(&mut self, seek: Seek) {
+        self.seek_ids
+            .entry(seek.by.id.clone())
+            .or_default()
+            .push(seek.id);
+        self.seeks.insert(seek.id, seek);
+    }
+
+    fn remove_seek(&mut self, id: u64) -> Option<Seek> {
+        let seek = self.seeks.remove(&id)?;
+        if let Some(ids) = self.seek_ids.get_mut(&seek.by.id) {
+            ids.retain(|&s| s != id);
+            if ids.is_empty() {
+                self.seek_ids.remove(&seek.by.id);
+            }
+        }
+        Some(seek)
+    }
+
+    /// Withdraws every seek of `id`. Returns whether there were any.
+    fn remove_seeks_of(&mut self, id: &AccountId) -> bool {
+        let Some(ids) = self.seek_ids.remove(id) else {
+            return false;
+        };
+        for seek in ids {
+            self.seeks.remove(&seek);
+        }
+        true
+    }
+
+    fn add_challenge(&mut self, challenge: Challenge) {
+        let (from, to) = (&challenge.from.id, &challenge.to.id);
+        self.challenge_ids
+            .entry(from.clone())
+            .or_default()
+            .push(challenge.id);
+        if to != from {
+            self.challenge_ids
+                .entry(to.clone())
+                .or_default()
+                .push(challenge.id);
+        }
+        self.challenges.insert(challenge.id, challenge);
+    }
+
+    fn remove_challenge(&mut self, id: u64) -> Option<Challenge> {
+        let challenge = self.challenges.remove(&id)?;
+        for account in [&challenge.from.id, &challenge.to.id] {
+            if let Some(ids) = self.challenge_ids.get_mut(account) {
+                ids.retain(|&c| c != id);
+                if ids.is_empty() {
+                    self.challenge_ids.remove(account);
+                }
+            }
+        }
+        Some(challenge)
+    }
+
+    /// The challenges to or from `id`.
+    fn challenges_of(&self, id: &AccountId) -> impl Iterator<Item = &Challenge> {
+        self.challenge_ids
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| self.challenges.get(c))
+    }
+
+    fn add_game(&mut self, game: LiveGame) {
+        for p in &game.players {
+            let ids = self.game_ids.entry(p.account.id.clone()).or_default();
+            if !ids.contains(&game.id) {
+                ids.push(game.id.clone());
+            }
+        }
+        if !game.is_over() {
+            self.live.insert((game.started, game.id.clone()));
+        }
+        self.games.insert(game.id.clone(), game);
+    }
+
+    /// Takes a game that has ended off the list of live games.
+    fn game_over(&mut self, id: &str) {
+        if let Some(game) = self.games.get(id) {
+            self.live.remove(&(game.started, id.to_owned()));
+        }
+    }
+
+    fn remove_game(&mut self, id: &str) -> Option<LiveGame> {
+        let game = self.games.remove(id)?;
+        self.live.remove(&(game.started, id.to_owned()));
+        for p in &game.players {
+            if let Some(ids) = self.game_ids.get_mut(&p.account.id) {
+                ids.retain(|g| g != id);
+                if ids.is_empty() {
+                    self.game_ids.remove(&p.account.id);
+                }
+            }
+        }
+        Some(game)
+    }
+
+    /// Checks that the indexes match what they index. Goes through
+    /// everything: for tests (see `Hub::counts`).
+    #[cfg(debug_assertions)]
+    fn check_indexes(&self) {
+        let mut n = 0;
+        for (account, ids) in &self.seek_ids {
+            assert!(!ids.is_empty() && ids.is_sorted(), "{account:?}: {ids:?}");
+            for id in ids {
+                assert_eq!(&self.seeks[id].by.id, account);
+                n += 1;
+            }
+        }
+        assert_eq!(n, self.seeks.len(), "seeks missing from seek_ids");
+        let mut n = 0;
+        for (account, ids) in &self.challenge_ids {
+            assert!(!ids.is_empty());
+            for id in ids {
+                let c = &self.challenges[id];
+                assert!(&c.from.id == account || &c.to.id == account);
+                n += 1;
+            }
+        }
+        let listed: usize = self
+            .challenges
+            .values()
+            .map(|c| if c.from.id == c.to.id { 1 } else { 2 })
+            .sum();
+        assert_eq!(n, listed, "challenges missing from challenge_ids");
+        let mut n = 0;
+        for (account, ids) in &self.game_ids {
+            assert!(!ids.is_empty());
+            for id in ids {
+                assert!(self.games[id].side_of(account).is_some());
+                n += 1;
+            }
+        }
+        let listed: usize = self
+            .games
+            .values()
+            .map(|g| {
+                if g.players[0].account.id == g.players[1].account.id {
+                    1
+                } else {
+                    2
+                }
+            })
+            .sum();
+        assert_eq!(n, listed, "games missing from game_ids");
+        let live: BTreeSet<(Instant, String)> = self
+            .games
+            .values()
+            .filter(|g| !g.is_over())
+            .map(|g| (g.started, g.id.clone()))
+            .collect();
+        assert_eq!(live, self.live, "live games");
+    }
+
+    // ---- The lobby ----
+
+    /// The lobby with `own` (seeks too old to be listed) added before the
+    /// seeks everyone sees: the newest `LOBBY_SEEKS` seeks, oldest first,
+    /// and the `LOBBY_GAMES` games started last, by id.
+    fn lobby_msg(&self, own: &[&Seek]) -> ServerMsg {
+        let mut seeks: Vec<SeekInfo> = self
+            .seeks
+            .values()
+            .rev()
+            .take(LOBBY_SEEKS)
+            .map(Seek::info)
+            .collect();
+        seeks.extend(own.iter().rev().map(|s| s.info()));
+        seeks.reverse();
+        let mut games: Vec<_> = self
+            .live
+            .iter()
+            .rev()
+            .take(LOBBY_GAMES)
+            .filter_map(|(_, id)| self.games.get(id))
+            .map(LiveGame::info)
+            .collect();
+        games.sort_by(|a, b| a.id.cmp(&b.id));
+        ServerMsg::Lobby {
+            seeks,
+            games,
+            online: self.online.len(),
+        }
+    }
+
+    /// The lobby as sent to everyone, encoded once.
+    fn lobby(&self) -> Lobby {
+        // With fewer seeks than that, every one is listed.
+        let listed_from = self
+            .seeks
+            .keys()
+            .rev()
+            .nth(LOBBY_SEEKS - 1)
+            .copied()
+            .unwrap_or(0);
+        Lobby {
+            text: to_json(&self.lobby_msg(&[])),
+            listed_from,
+        }
+    }
+
+    /// The lobby for the account `id`: the shared one, with the account's
+    /// own seeks added if they are too old to be listed in it.
+    fn lobby_for(&self, lobby: &Lobby, id: &AccountId) -> Utf8Bytes {
+        let own: Vec<&Seek> = self
+            .seek_ids
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|&&s| s < lobby.listed_from)
+            .filter_map(|s| self.seeks.get(s))
+            .collect();
+        if own.is_empty() {
+            return lobby.text.clone();
+        }
+        match with_seeks(lobby.text.as_str(), &own) {
+            Some(text) => text.into(),
+            None => to_json(&self.lobby_msg(&own)),
+        }
+    }
+
+    /// Hands the lobby to each connection of `id` to send (see
+    /// `LatestLobby`). Returns the bytes, summed over the connections.
+    fn put_lobby(&self, id: &AccountId, lobby: &Lobby) -> usize {
+        let conns = self.conns_of(id);
+        if conns.is_empty() {
+            return 0;
+        }
+        let text = self.lobby_for(lobby, id);
+        let mut sent = 0;
+        for conn in conns {
+            if let Some(c) = self.conns.get(conn) {
+                c.lobby.put(text.clone());
+                sent += text.len();
+            }
+        }
+        sent
+    }
+
+    /// Notes that the lobby changed. It goes out to everyone signed in
+    /// within `LOBBY_EVERY`, together with any other change made by then
+    /// (see `Hub::housekeeping`). Without the sending thread (no hub), it
+    /// goes out at once.
+    fn broadcast_lobby(&mut self) {
+        self.lobby_dirty = true;
+        match &self.lobby_wake {
+            // Full means a wake-up is already on its way.
+            Some(wake) => {
+                let _ = wake.try_send(());
+            }
+            None => {
+                self.send_lobby();
+            }
+        }
+    }
+
+    /// Sends the lobby to every connection signed in, except players at
+    /// the board (see `at_board`): written once and shared, apart from
+    /// players with seeks too old to be listed. Returns the bytes sent,
+    /// summed over the connections.
+    fn send_lobby(&mut self) -> usize {
+        self.lobby_dirty = false;
+        let lobby = self.lobby();
+        let mut sent = 0;
+        for id in self.online.keys() {
+            if !self.at_board(id) {
+                sent += self.put_lobby(id, &lobby);
+            }
+        }
+        sent
+    }
+
+    /// Withdraws every challenge to or from `id`, telling the other side.
+    fn drop_challenges_of(&mut self, id: &AccountId, reason: &str) {
+        let Some(gone) = self.challenge_ids.get(id).cloned() else {
+            return;
+        };
+        for cid in gone {
+            if let Some(ch) = self.remove_challenge(cid) {
+                let msg = ServerMsg::ChallengeGone {
+                    id: cid,
+                    reason: reason.to_owned(),
+                };
+                self.send_account(&ch.from.id, &msg);
+                self.send_account(&ch.to.id, &msg);
+            }
+        }
+    }
+
+    fn account_online(&self, id: &AccountId) -> Option<Account> {
+        self.online.get(id).map(|o| o.account.clone())
+    }
+
+    /// Forgets guests who have been away for `idle`, and if there are
+    /// still more than `MAX_GUESTS`, the ones away longest. Guests online
+    /// are kept, and so are guests in a game still held in memory, playing
+    /// or finished: one away through a long game can come back to learn
+    /// the result, as they could from a short one.
+    fn purge_guests(&mut self, now: Instant, idle: Duration) {
+        let kept = |st: &State, g: &Guest| {
+            st.is_online(&g.account.id) || st.game_ids.contains_key(&g.account.id)
+        };
+        let gone: Vec<String> = self
+            .guests
+            .iter()
+            .filter(|(_, g)| now.duration_since(g.seen) >= idle && !kept(self, g))
+            .map(|(t, _)| t.clone())
+            .collect();
+        for token in gone {
+            self.remove_guest(&token);
+        }
+        let excess = self.guests.len().saturating_sub(MAX_GUESTS * 9 / 10);
+        if self.guests.len() > MAX_GUESTS && excess > 0 {
+            let mut old: Vec<(Instant, String)> = self
+                .guests
+                .iter()
+                .filter(|(_, g)| !kept(self, g))
+                .map(|(t, g)| (g.seen, t.clone()))
+                .collect();
+            old.sort();
+            for (_, token) in old.into_iter().take(excess) {
+                self.remove_guest(&token);
+            }
+        }
+    }
+
+    /// Clears what an account leaves behind once its last connection is
+    /// gone: seeks and challenges. Games carry on; the clock decides them.
+    fn after_leave(&mut self, account: &Account) {
+        if self.is_online(&account.id) {
+            return;
+        }
+        self.remove_seeks_of(&account.id);
+        self.drop_challenges_of(&account.id, &format!("{} went offline", account.name));
+        self.forget_ratings_if_idle(&account.id);
+    }
+
+    /// Clears up after accounts that left but still have seeks or
+    /// challenges, as `after_leave` does. The messages that make them
+    /// check that the sender is still signed in, so this is only a safety
+    /// net.
+    fn drop_offline_leftovers(&mut self) {
+        let mut gone: HashMap<AccountId, Account> = HashMap::new();
+        for (id, seeks) in &self.seek_ids {
+            if !self.is_online(id)
+                && let Some(seek) = seeks.first().and_then(|s| self.seeks.get(s))
+            {
+                gone.insert(id.clone(), seek.by.clone());
+            }
+        }
+        for (id, challenges) in &self.challenge_ids {
+            if !self.is_online(id)
+                && let Some(c) = challenges.first().and_then(|c| self.challenges.get(c))
+            {
+                let account = if &c.from.id == id { &c.from } else { &c.to };
+                gone.insert(id.clone(), account.clone());
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for account in gone.values() {
+            self.after_leave(account);
+        }
+        self.broadcast_lobby();
+    }
+
+    /// A user's rating in a category, as last loaded or changed.
+    fn rating(&self, user: UserId, category: Category) -> glicko::Rating {
+        self.ratings
+            .get(&(user, category))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Drops the cached ratings of a user who is neither online nor in a
+    /// game still held in memory.
+    fn forget_ratings_if_idle(&mut self, id: &AccountId) {
+        let AccountId::User(user) = *id else {
+            return;
+        };
+        if self.is_online(id) || self.game_ids.contains_key(id) {
+            return;
+        }
+        for category in Category::ALL {
+            self.ratings.remove(&(user, category));
+        }
+    }
+}
+
+type Reply = Result<(), String>;
+
+fn internal(e: StoreError) -> String {
+    eprintln!("store error: {e}");
+    "Something went wrong on the server. Try again.".into()
+}
+
+fn new_token() -> String {
+    let bytes: [u8; 32] = rand::rng().random();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn random_id(len: usize) -> String {
+    rand::rng()
+        .sample_iter(&Alphanumeric)
+        .take(len)
+        .map(char::from)
+        .collect()
+}
+
+fn check_name(name: &str) -> Reply {
+    let ok_chars = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !(3..=20).contains(&name.len())
+        || !ok_chars
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        return Err("Names are 3 to 20 letters, digits, - or _, starting with a letter.".into());
+    }
+    if name.to_ascii_lowercase().starts_with("guest") {
+        return Err("Names starting with \"Guest\" are kept for guests.".into());
+    }
+    Ok(())
+}
+
+/// A password hash to check against when the name does not exist, so the
+/// reply takes as long as for a real account.
+/// Computed on a blocking thread, like every hash.
+fn dummy_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| store::hash_password("not a real password").unwrap_or_default())
+}
+
+/// Work for the saving thread.
+type SaveJob = Box<dyn FnOnce() + Send>;
+
+pub struct Hub {
+    state: Mutex<State>,
+    store: Store,
+    config: Config,
+    hashing: Semaphore,
+    /// Finished games to save, in order.
+    saves: mpsc::Sender<SaveJob>,
+    admitted: Mutex<Admitted>,
+}
+
+impl Hub {
+    pub fn new(store: Store, config: Config) -> Arc<Hub> {
+        let (saves, jobs) = mpsc::channel::<SaveJob>();
+        // Ends when the hub is dropped and the queue is empty.
+        std::thread::Builder::new()
+            .name("sq-save".into())
+            .spawn(move || {
+                for job in jobs {
+                    if std::panic::catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        eprintln!("saving a game failed unexpectedly");
+                    }
+                }
+            })
+            .expect("start the thread that saves games");
+        let (wake, woken) = mpsc::sync_channel::<()>(1);
+        let hub = Arc::new(Hub {
+            state: Mutex::new(State {
+                lobby_wake: Some(wake),
+                ..State::default()
+            }),
+            store,
+            config,
+            hashing: Semaphore::new(HASHING_AT_ONCE),
+            saves,
+            admitted: Mutex::new(Admitted::default()),
+        });
+        let weak = Arc::downgrade(&hub);
+        let every = hub.config.sweep_every;
+        // Ends when the hub is dropped (the wake-up sender goes with it).
+        std::thread::Builder::new()
+            .name("sq-lobby".into())
+            .spawn(move || Hub::housekeeping(&weak, &woken, every))
+            .expect("start the thread that sends the lobby");
+        hub
+    }
+
+    /// Sends the lobby when it has changed, at most every `LOBBY_EVERY` (or
+    /// less often, to keep within `LOBBY_BYTES_PER_SEC`), and runs `sweep`
+    /// every `sweep_every`.
+    fn housekeeping(hub: &Weak<Hub>, woken: &mpsc::Receiver<()>, sweep_every: Duration) {
+        let mut next_send = Instant::now();
+        let mut last_sweep = Instant::now();
+        loop {
+            let next_sweep = last_sweep + sweep_every;
+            let wait = next_sweep.saturating_duration_since(Instant::now());
+            match woken.recv_timeout(wait) {
+                Ok(()) => {
+                    std::thread::sleep(next_send.saturating_duration_since(Instant::now()));
+                    let Some(hub) = hub.upgrade() else {
+                        return;
+                    };
+                    let mut st = hub.lock();
+                    if st.lobby_dirty {
+                        let bytes = st.send_lobby();
+                        drop(st);
+                        let pause = Duration::from_secs_f64(bytes as f64 / LOBBY_BYTES_PER_SEC);
+                        next_send = Instant::now() + pause.max(LOBBY_EVERY);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            if Instant::now() >= next_sweep {
+                let Some(hub) = hub.upgrade() else {
+                    return;
+                };
+                hub.sweep(Instant::now());
+                last_sweep = Instant::now();
+            }
+        }
+    }
+
+    /// Clears out what is no longer needed, so memory goes back down once
+    /// players leave: games that ended `keep_finished` ago, guests away for
+    /// `guest_idle`, and old records of sign-in failures and new accounts.
+    /// Also withdraws any seek or challenge left by an account that is no
+    /// longer online, as its last connection leaving would have.
+    pub fn sweep(&self, now: Instant) {
+        let mut st = self.lock();
+        self.purge_finished(&mut st, now);
+        st.drop_offline_leftovers();
+        st.purge_guests(now, self.config.guest_idle);
+        st.login_failures
+            .retain(|_, (_, at)| now.duration_since(*at) < LOGIN_PAUSE);
+        st.new_accounts.retain(|_, times| {
+            times
+                .back()
+                .is_some_and(|t| now.duration_since(*t) < ACCOUNT_WINDOW)
+        });
+        let State {
+            conns,
+            online,
+            online_names,
+            watchers,
+            guests,
+            guest_names,
+            seek_ids,
+            challenge_ids,
+            game_ids,
+            games,
+            timers,
+            playing,
+            login_failures,
+            new_accounts,
+            ratings,
+            ..
+        } = &mut *st;
+        // A result is sent within moments of the end, but if saving a
+        // rated game failed unexpectedly it never is: its players get the
+        // lobby again after a while all the same.
+        let at_board = playing.len();
+        playing.retain(|_, game| {
+            games.get(game).is_some_and(|g| {
+                g.ended_at
+                    .is_none_or(|t| now.duration_since(t) < RESULT_WAIT)
+            })
+        });
+        // Give back the room a crowd needed, once it has gone.
+        fn shrink<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>) {
+            if map.capacity() > 64 && map.len() < map.capacity() / 4 {
+                map.shrink_to_fit();
+            }
+        }
+        shrink(conns);
+        shrink(online);
+        shrink(online_names);
+        shrink(watchers);
+        shrink(guests);
+        shrink(seek_ids);
+        shrink(challenge_ids);
+        shrink(game_ids);
+        shrink(games);
+        shrink(timers);
+        shrink(playing);
+        shrink(login_failures);
+        shrink(new_accounts);
+        shrink(ratings);
+        if guest_names.capacity() > 64 && guest_names.len() < guest_names.capacity() / 4 {
+            guest_names.shrink_to_fit();
+        }
+        let released = st.playing.len() < at_board;
+        if released {
+            st.broadcast_lobby();
+        }
+        drop(st);
+        self.debug_check();
+    }
+
+    /// How much the server holds now. Debug builds (tests) also check that
+    /// the indexes match what they index.
+    pub fn counts(&self) -> Counts {
+        let st = self.lock();
+        #[cfg(debug_assertions)]
+        {
+            // A check that failed on another thread poisons the lock.
+            assert!(
+                !self.state.is_poisoned(),
+                "an earlier index check or handler panicked"
+            );
+            st.check_indexes();
+        }
+        Counts {
+            connections: st.conns.len(),
+            online: st.online.len(),
+            guests: st.guests.len(),
+            games: st.games.len(),
+            live_games: st.live.len(),
+            timers: st.timers.len(),
+            seeks: st.seeks.len(),
+            challenges: st.challenges.len(),
+            watched_games: st.watchers.len(),
+            ratings: st.ratings.len(),
+        }
+    }
+
+    /// Waits until every game that has ended so far is saved. Blocks; for
+    /// shutting down.
+    pub fn wait_for_saves(&self) {
+        let (done, wait) = mpsc::channel();
+        let marker: SaveJob = Box::new(move || {
+            let _ = done.send(());
+        });
+        if self.saves.send(marker).is_ok() {
+            let _ = wait.recv();
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn admitted(&self) -> MutexGuard<'_, Admitted> {
+        self.admitted.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Lets a connection from `ip` in, if there is room for it on the
+    /// server and for its address. The place is given back when the
+    /// returned slot is dropped.
+    pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Result<Slot, Refusal> {
+        let from = IpKey::from(ip);
+        let mut admitted = self.admitted();
+        if admitted.total >= self.config.max_connections {
+            return Err(Refusal::Full);
+        }
+        let n = admitted.per_address.entry(from).or_insert(0);
+        if *n >= self.config.max_per_address {
+            return Err(Refusal::TooManyFromAddress);
+        }
+        *n += 1;
+        admitted.total += 1;
+        Ok(Slot {
+            hub: Arc::clone(self),
+            from,
+        })
+    }
+
+    /// Adds a connection. Messages for it go into `tx` in order, apart
+    /// from the lobby, which goes into `lobby`; if `tx` is full, `kick` is
+    /// notified.
+    pub fn connect(
+        &self,
+        tx: Sender<Utf8Bytes>,
+        kick: Arc<Notify>,
+        lobby: Arc<LatestLobby>,
+        from: IpKey,
+    ) -> ConnId {
+        let mut st = self.lock();
+        let id = st.next_id();
+        st.conns.insert(
+            id,
+            Conn {
+                tx,
+                kick,
+                lobby,
+                from,
+                account: None,
+                token: None,
+                watching: HashSet::new(),
+            },
+        );
+        st.send(
+            id,
+            &ServerMsg::Welcome {
+                server: self.config.name.clone(),
+                protocol: PROTOCOL_VERSION,
+            },
+        );
+        id
+    }
+
+    pub fn disconnect(&self, conn: ConnId) {
+        let mut st = self.lock();
+        let account = st.detach(conn);
+        let Some(c) = st.conns.remove(&conn) else {
+            return;
+        };
+        for game in &c.watching {
+            if let Some(set) = st.watchers.get_mut(game) {
+                set.remove(&conn);
+                if set.is_empty() {
+                    st.watchers.remove(game);
+                }
+            }
+        }
+        if let Some(token) = &c.token
+            && let Some(g) = st.guests.get_mut(token)
+        {
+            g.seen = Instant::now();
+        }
+        if let Some(account) = account {
+            st.after_leave(&account);
+            st.broadcast_lobby();
+        }
+        drop(st);
+        self.debug_check();
+    }
+
+    /// Replies with an error, for messages that could not be read.
+    pub fn reject(&self, conn: ConnId, message: String) {
+        self.lock().send(conn, &ServerMsg::Error { message });
+    }
+
+    pub async fn handle(self: &Arc<Self>, conn: ConnId, msg: ClientMsg) {
+        let result = match msg {
+            ClientMsg::Register { name, password } => self.register(conn, name, password).await,
+            ClientMsg::Login { name, password } => self.login(conn, name, password).await,
+            ClientMsg::Guest => self.guest(conn),
+            ClientMsg::Resume { token } => self.resume(conn, token),
+            ClientMsg::Logout => self.logout(conn),
+            ClientMsg::Ping => {
+                self.lock().send(conn, &ServerMsg::Pong);
+                Ok(())
+            }
+            ClientMsg::Profile { name } => self.profile(conn, &name),
+            ClientMsg::Pgn { game } => self.send_pgn(conn, &game),
+            ClientMsg::Watch { game } => self.watch(conn, game),
+            ClientMsg::Unwatch { game } => {
+                self.lock().unwatch(conn, &game);
+                Ok(())
+            }
+            other => {
+                // The lock is let go before acting on the message, so
+                // handlers that leave something behind for the account
+                // (a seek, a challenge, a game) check again that it is
+                // still signed in here (`State::signed_in_as`).
+                let account = self.lock().conns.get(&conn).and_then(|c| c.account.clone());
+                match account {
+                    Some(account) => self.handle_signed_in(conn, account, other),
+                    None => Err(NOT_SIGNED_IN.into()),
+                }
+            }
+        };
+        if let Err(message) = result {
+            self.reject(conn, message);
+        }
+        self.debug_check();
+    }
+
+    /// In debug builds (tests), checks that the indexes match what they
+    /// index (see `State::check_indexes`). Run after everything that
+    /// changes the state from outside: a message, a disconnection, a
+    /// timer, a sweep and a save.
+    fn debug_check(&self) {
+        #[cfg(debug_assertions)]
+        self.lock().check_indexes();
+    }
+
+    fn handle_signed_in(self: &Arc<Self>, conn: ConnId, me: Account, msg: ClientMsg) -> Reply {
+        match msg {
+            ClientMsg::Seek { time, rated, color } => self.seek(conn, me, time, rated, color),
+            ClientMsg::CancelSeek { id } => {
+                let mut st = self.lock();
+                if st.seeks.get(&id).is_some_and(|s| s.by.id == me.id) {
+                    st.remove_seek(id);
+                    st.broadcast_lobby();
+                }
+                Ok(())
+            }
+            ClientMsg::AcceptSeek { id } => self.accept_seek(conn, me, id),
+            ClientMsg::Challenge {
+                to,
+                time,
+                rated,
+                color,
+            } => self.challenge(conn, me, &to, time, rated, color),
+            ClientMsg::AcceptChallenge { id } => self.accept_challenge(conn, &me, id),
+            ClientMsg::DeclineChallenge { id } => self.drop_challenge(&me, id, true),
+            ClientMsg::CancelChallenge { id } => self.drop_challenge(&me, id, false),
+            ClientMsg::Move { game, uci, ply } => self.play(&me, &game, &uci, ply),
+            ClientMsg::Resign { game } => self.resign(&me, &game),
+            ClientMsg::Abort { game } => self.abort(&me, &game),
+            ClientMsg::OfferDraw { game } => self.offer_draw(&me, &game),
+            ClientMsg::DeclineDraw { game } => self.decline_draw(&me, &game),
+            ClientMsg::Rematch { game } => self.rematch(conn, me, &game),
+            ClientMsg::Chat { game, text } => self.chat(&me, &game, &text),
+            // Handled before sign-in is checked.
+            ClientMsg::Register { .. }
+            | ClientMsg::Login { .. }
+            | ClientMsg::Guest
+            | ClientMsg::Resume { .. }
+            | ClientMsg::Logout
+            | ClientMsg::Ping
+            | ClientMsg::Profile { .. }
+            | ClientMsg::Pgn { .. }
+            | ClientMsg::Watch { .. }
+            | ClientMsg::Unwatch { .. } => Ok(()),
+        }
+    }
+
+    // ---- Accounts ----
+
+    async fn register(self: &Arc<Self>, conn: ConnId, name: String, password: String) -> Reply {
+        let name = name.trim().to_owned();
+        check_name(&name)?;
+        if password.chars().count() < 8 {
+            return Err("Use a password of at least 8 characters.".into());
+        }
+        if password.len() > 256 {
+            return Err("That password is too long.".into());
+        }
+        let from = self.lock().conns.get(&conn).map(|c| c.from);
+        // The place is taken now, not once the account exists: hashing
+        // takes a while, and registrations sent at once from many
+        // connections would otherwise all pass the check.
+        let reserved = match from {
+            Some(from) => match self.reserve_account(from) {
+                Some(at) => Some((from, at)),
+                None => {
+                    return Err("Too many new accounts from your network. Try again later.".into());
+                }
+            },
+            None => None,
+        };
+        let created = self.create_account(&name, password).await;
+        let id = match created {
+            Ok(id) => id,
+            Err(message) => {
+                if let Some((from, at)) = reserved {
+                    self.release_account(from, at);
+                }
+                return Err(message);
+            }
+        };
+        let token = new_token();
+        self.store.create_session(&token, id).map_err(internal)?;
+        self.sign_in(
+            conn,
+            Account {
+                id: AccountId::User(id),
+                name,
+            },
+            token,
+        );
+        Ok(())
+    }
+
+    /// Hashes the password and adds the user.
+    async fn create_account(&self, name: &str, password: String) -> Result<UserId, String> {
+        let hash = {
+            let _permit = self.hashing.acquire().await.map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || store::hash_password(&password))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(internal)?
+        };
+        match self.store.create_user(name, &hash) {
+            Ok(id) => Ok(id),
+            Err(StoreError::NameTaken) => Err("That name is taken.".into()),
+            Err(e) => Err(internal(e)),
+        }
+    }
+
+    /// Takes one of the address's places for a new account this hour, if
+    /// one is free. Returns when it was taken, to give it back with
+    /// [`release_account`](Hub::release_account) if no account is made.
+    fn reserve_account(&self, from: IpKey) -> Option<Instant> {
+        let mut st = self.lock();
+        let now = Instant::now();
+        if st.new_accounts.len() > 10_000 {
+            st.new_accounts.retain(|_, times| {
+                times
+                    .back()
+                    .is_some_and(|t| now.duration_since(*t) < ACCOUNT_WINDOW)
+            });
+        }
+        let times = st.new_accounts.entry(from).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= ACCOUNT_WINDOW)
+        {
+            times.pop_front();
+        }
+        if times.len() >= self.config.accounts_per_hour {
+            return None;
+        }
+        times.push_back(now);
+        Some(now)
+    }
+
+    fn release_account(&self, from: IpKey, at: Instant) {
+        let mut st = self.lock();
+        if let Some(times) = st.new_accounts.get_mut(&from)
+            && let Some(i) = times.iter().position(|t| *t == at)
+        {
+            times.remove(i);
+        }
+    }
+
+    async fn login(self: &Arc<Self>, conn: ConnId, name: String, password: String) -> Reply {
+        if password.len() > 256 {
+            return Err("Wrong name or password.".into());
+        }
+        let key = name.trim().to_ascii_lowercase();
+        {
+            let mut st = self.lock();
+            let now = Instant::now();
+            if st.login_failures.len() > 10_000 {
+                st.login_failures
+                    .retain(|_, (_, at)| now.duration_since(*at) < LOGIN_PAUSE);
+            }
+            let entry = st.login_failures.entry(key.clone()).or_insert((0, now));
+            if now.duration_since(entry.1) >= LOGIN_PAUSE {
+                *entry = (0, now);
+            }
+            if entry.0 >= LOGIN_TRIES {
+                return Err(
+                    "Too many wrong passwords for that name. Try again in a few minutes.".into(),
+                );
+            }
+            // Counted as wrong until it proves right. Checking takes a
+            // while, and attempts sent at once from many connections must
+            // not all get through before the first one has failed.
+            *entry = (entry.0 + 1, now);
+        }
+        let user = self.store.user_by_name(name.trim()).map_err(internal)?;
+        let hash = user.as_ref().map(|(_, _, h)| h.clone());
+        let ok = {
+            let _permit = self.hashing.acquire().await.map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let hash = hash.unwrap_or_else(|| dummy_hash().to_owned());
+                store::verify_password(&password, &hash)
+            })
+            .await
+            .unwrap_or(false)
+        };
+        let Some((id, name, _)) = user.filter(|_| ok) else {
+            // Already counted.
+            return Err("Wrong name or password.".into());
+        };
+        self.lock().login_failures.remove(&key);
+        let token = new_token();
+        self.store.create_session(&token, id).map_err(internal)?;
+        self.sign_in(
+            conn,
+            Account {
+                id: AccountId::User(id),
+                name,
+            },
+            token,
+        );
+        Ok(())
+    }
+
+    fn guest(&self, conn: ConnId) -> Reply {
+        let token = new_token();
+        // The name is picked and taken under one lock, so two guests
+        // arriving at once cannot be given the same name.
+        let account = {
+            let mut st = self.lock();
+            let id = st.next_id();
+            let now = Instant::now();
+            if st.guests.len() > MAX_GUESTS {
+                st.purge_guests(now, self.config.guest_idle);
+            }
+            // A few random tries; then a name from the unique id, outside
+            // the random range so it cannot clash.
+            let name = (0..20)
+                .map(|_| format!("Guest{}", rand::rng().random_range(1000..1_000_000)))
+                .find(|n| !st.guest_names.contains(n) && st.find_online(n).is_none())
+                .unwrap_or_else(|| format!("Guest{}", 1_000_000 + id));
+            let account = Account {
+                id: AccountId::Guest(id),
+                name,
+            };
+            st.insert_guest(
+                token.clone(),
+                Guest {
+                    account: account.clone(),
+                    seen: now,
+                },
+            );
+            account
+        };
+        self.sign_in(conn, account, token);
+        Ok(())
+    }
+
+    fn resume(&self, conn: ConnId, token: String) -> Reply {
+        let guest = self.lock().guests.get_mut(&token).map(|g| {
+            g.seen = Instant::now();
+            g.account.clone()
+        });
+        let account = match guest {
+            Some(account) => account,
+            None => match self.store.session_user(&token).map_err(internal)? {
+                Some((id, name)) => Account {
+                    id: AccountId::User(id),
+                    name,
+                },
+                None => return Err("Your session has ended. Sign in again.".into()),
+            },
+        };
+        self.sign_in(conn, account, token);
+        Ok(())
+    }
+
+    fn logout(&self, conn: ConnId) -> Reply {
+        let ended = self.sign_out(conn);
+        // The session row goes after the lock is released.
+        if let Some(token) = ended
+            && let Err(e) = self.store.delete_session(&token)
+        {
+            eprintln!("store error: {e}");
+        }
+        Ok(())
+    }
+
+    /// Signs a connection out, with every other connection that used the
+    /// same session. Returns an account's session token to delete.
+    fn sign_out(&self, conn: ConnId) -> Option<String> {
+        let mut st = self.lock();
+        let token = st.conns.get_mut(&conn)?.token.take();
+        let account = st.detach(conn);
+        let mut ended = None;
+        if let (Some(account), Some(token)) = (account, token) {
+            if account.is_guest() {
+                st.remove_guest(&token);
+            } else {
+                ended = Some(token.clone());
+            }
+            // Other connections that resumed with the same token end too.
+            // They are signed in to the same account.
+            let others: Vec<ConnId> = st
+                .conns_of(&account.id)
+                .iter()
+                .copied()
+                .filter(|other| {
+                    st.conns
+                        .get(other)
+                        .is_some_and(|c| c.token.as_deref() == Some(token.as_str()))
+                })
+                .collect();
+            for other in others {
+                st.detach(other);
+                if let Some(c) = st.conns.get_mut(&other) {
+                    c.token = None;
+                }
+                st.send(other, &ServerMsg::LoggedOut);
+            }
+            st.after_leave(&account);
+            st.broadcast_lobby();
+        }
+        st.send(conn, &ServerMsg::LoggedOut);
+        ended
+    }
+
+    /// A user's ratings in every category, from the database.
+    fn load_ratings(&self, user: UserId) -> Vec<(Category, glicko::Rating, u32)> {
+        self.store.ratings(user).unwrap_or_else(|e| {
+            eprintln!("store error: {e}");
+            Vec::new()
+        })
+    }
+
+    fn rating_infos(list: &[(Category, glicko::Rating, u32)]) -> Vec<RatingInfo> {
+        list.iter()
+            .map(|&(category, r, games)| RatingInfo {
+                category,
+                rating: r.shown(),
+                provisional: r.provisional(),
+                games,
+            })
+            .collect()
+    }
+
+    /// Attaches an account to a connection and brings it up to date: the
+    /// lobby, games it is playing, and challenges to or from it.
+    fn sign_in(&self, conn: ConnId, account: Account, token: String) {
+        let ratings = account.user_id().map(|id| (id, self.load_ratings(id)));
+        let user = UserInfo {
+            name: account.name.clone(),
+            guest: account.is_guest(),
+            ratings: ratings
+                .as_ref()
+                .map(|(_, list)| Self::rating_infos(list))
+                .unwrap_or_default(),
+        };
+        let mut st = self.lock();
+        if !st.conns.contains_key(&conn) {
+            return;
+        }
+        // A rating already held is as new as the database's or newer (a
+        // game of theirs may be saving right now).
+        if let Some((id, list)) = &ratings {
+            for &(category, r, _) in list {
+                st.ratings.entry((*id, category)).or_insert(r);
+            }
+        }
+        let previous = st.attach(conn, account.clone());
+        if let Some(c) = st.conns.get_mut(&conn) {
+            c.token = Some(token.clone());
+        }
+        if let Some(previous) = previous
+            && previous.id != account.id
+        {
+            st.after_leave(&previous);
+        }
+        st.send(conn, &ServerMsg::Session { user, token });
+        // The lobby as it is now for this connection, queued right after
+        // the session (a lobby still waiting is older, so it goes); the
+        // others hear of the change (one more online) with the next lobby
+        // update. Not for a player at the board: they come back to their
+        // game (below), and get the lobby once its result has gone.
+        if let Some(c) = st.conns.get(&conn) {
+            c.lobby.clear();
+        }
+        if !st.at_board(&account.id) {
+            let lobby = st.lobby();
+            let text = st.lobby_for(&lobby, &account.id);
+            if let Some(c) = st.conns.get(&conn) {
+                c.push(text);
+            }
+        }
+        st.broadcast_lobby();
+        // Games in progress, and games that ended while this player was
+        // away, so they learn the result.
+        let now = Instant::now();
+        let mine: Vec<(String, Color)> = st
+            .game_ids
+            .get(&account.id)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                let g = st.games.get(id)?;
+                let side = g.side_of(&account.id)?;
+                (!g.is_over() || !g.end_seen[side.index()]).then(|| (g.id.clone(), side))
+            })
+            .collect();
+        for (id, side) in mine {
+            let Some(game) = st.games.get_mut(&id) else {
+                continue;
+            };
+            if game.is_over() {
+                game.end_seen[side.index()] = true;
+            }
+            let state = game.state(now, Some(side), self.config.first_move);
+            st.send(
+                conn,
+                &ServerMsg::Game {
+                    game: Box::new(state),
+                },
+            );
+        }
+        for ch in st.challenges_of(&account.id) {
+            st.send(
+                conn,
+                &ServerMsg::Challenge {
+                    challenge: ch.info(),
+                },
+            );
+        }
+    }
+
+    fn profile(&self, conn: ConnId, name: &str) -> Reply {
+        let online = self.lock().find_online(name);
+        let profile = match self.store.user_by_name(name).map_err(internal)? {
+            Some((id, name, _)) => Profile {
+                online: online.is_some(),
+                ratings: Self::rating_infos(&self.load_ratings(id)),
+                games: self
+                    .store
+                    .recent_games(id, RECENT_GAMES)
+                    .map_err(internal)?,
+                name,
+            },
+            None => match online {
+                Some(guest) => Profile {
+                    name: guest.name,
+                    online: true,
+                    ratings: Vec::new(),
+                    games: Vec::new(),
+                },
+                None => return Err(format!("There is no player called {name}.")),
+            },
+        };
+        self.lock().send(conn, &ServerMsg::Profile { profile });
+        Ok(())
+    }
+
+    // ---- Lobby: seeks and challenges ----
+
+    fn seek(
+        self: &Arc<Self>,
+        conn: ConnId,
+        me: Account,
+        time: TimeControl,
+        rated: bool,
+        color: ColorChoice,
+    ) -> Reply {
+        time.validate()?;
+        if rated && me.is_guest() {
+            return Err("Sign in to play rated games.".into());
+        }
+        let mut st = self.lock();
+        // Signed out since the message was read: the seek would outlive
+        // the account's last connection, which takes its seeks with it.
+        if !st.signed_in_as(conn, &me.id) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let rating = me
+            .user_id()
+            .map(|id| st.rating(id, time.category()).shown());
+        if st.in_game(&me.id) {
+            return Err("Finish your current game first.".into());
+        }
+        if st.seek_ids.get(&me.id).map_or(0, Vec::len) >= MAX_SEEKS {
+            return Err(format!("You can have at most {MAX_SEEKS} open seeks."));
+        }
+        if st.seeks.len() >= MAX_OPEN_SEEKS {
+            return Err(
+                "There are too many open seeks right now. Accept one, or try again soon.".into(),
+            );
+        }
+        let id = st.next_id();
+        st.add_seek(Seek {
+            id,
+            by: me,
+            rating,
+            time,
+            rated,
+            color,
+        });
+        st.broadcast_lobby();
+        Ok(())
+    }
+
+    fn accept_seek(self: &Arc<Self>, conn: ConnId, me: Account, id: u64) -> Reply {
+        let game_id = self.new_game_id();
+        let mut st = self.lock();
+        // A game would start for someone no longer here.
+        if !st.signed_in_as(conn, &me.id) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let Some(seek) = st.seeks.get(&id) else {
+            return Err("That seek has gone.".into());
+        };
+        if seek.by.id == me.id {
+            return Err("That is your own seek.".into());
+        }
+        if seek.rated && me.is_guest() {
+            return Err("Sign in to play rated games.".into());
+        }
+        if st.in_game(&me.id) {
+            return Err("Finish your current game first.".into());
+        }
+        let seek = st.remove_seek(id).expect("seek checked above");
+        let game = (seek.by, seek.color, me, seek.time, seek.rated);
+        self.start_game(&mut st, game_id, game);
+        Ok(())
+    }
+
+    fn challenge(
+        self: &Arc<Self>,
+        conn: ConnId,
+        me: Account,
+        to: &str,
+        time: TimeControl,
+        rated: bool,
+        color: ColorChoice,
+    ) -> Reply {
+        let mut st = self.lock();
+        if !st.signed_in_as(conn, &me.id) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let Some(to) = st.find_online(to.trim()) else {
+            return Err(format!("{} is not online.", to.trim()));
+        };
+        Self::challenge_account(&mut st, me, to, time, rated, color, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn challenge_account(
+        st: &mut State,
+        me: Account,
+        to: Account,
+        time: TimeControl,
+        rated: bool,
+        color: ColorChoice,
+        rematch_of: Option<String>,
+    ) -> Reply {
+        time.validate()?;
+        if rated && me.is_guest() {
+            return Err("Sign in to play rated games.".into());
+        }
+        if st.in_game(&me.id) {
+            return Err("Finish your current game first.".into());
+        }
+        if to.id == me.id {
+            return Err("You cannot challenge yourself.".into());
+        }
+        if rated && to.is_guest() {
+            return Err(format!(
+                "{} is a guest, so the game cannot be rated.",
+                to.name
+            ));
+        }
+        if st
+            .challenges_of(&me.id)
+            .filter(|c| c.from.id == me.id)
+            .count()
+            >= MAX_CHALLENGES
+        {
+            return Err("You have too many open challenges.".into());
+        }
+        let id = st.next_id();
+        let challenge = Challenge {
+            id,
+            from: me,
+            to,
+            time,
+            rated,
+            color,
+            rematch_of,
+        };
+        let msg = ServerMsg::Challenge {
+            challenge: challenge.info(),
+        };
+        st.send_account(&challenge.from.id, &msg);
+        st.send_account(&challenge.to.id, &msg);
+        st.add_challenge(challenge);
+        Ok(())
+    }
+
+    fn accept_challenge(self: &Arc<Self>, conn: ConnId, me: &Account, id: u64) -> Reply {
+        let game_id = self.new_game_id();
+        let mut st = self.lock();
+        if !st.signed_in_as(conn, &me.id) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let Some(ch) = st.challenges.get(&id) else {
+            return Err("That challenge has gone.".into());
+        };
+        if ch.to.id != me.id {
+            return Err("That challenge is not for you.".into());
+        }
+        if st.in_game(&ch.from.id) || st.in_game(&me.id) {
+            return Err("Finish the game in progress first.".into());
+        }
+        let ch = st.remove_challenge(id).expect("challenge checked above");
+        let gone = ServerMsg::ChallengeGone {
+            id,
+            reason: "accepted".into(),
+        };
+        st.send_account(&ch.from.id, &gone);
+        st.send_account(&ch.to.id, &gone);
+        let game = (ch.from, ch.color, ch.to, ch.time, ch.rated);
+        self.start_game(&mut st, game_id, game);
+        Ok(())
+    }
+
+    fn drop_challenge(&self, me: &Account, id: u64, decline: bool) -> Reply {
+        let mut st = self.lock();
+        let Some(ch) = st.challenges.get(&id) else {
+            return Ok(());
+        };
+        let allowed = if decline { &ch.to.id } else { &ch.from.id };
+        if allowed != &me.id {
+            return Err("That challenge is not yours to change.".into());
+        }
+        let ch = st.remove_challenge(id).expect("challenge checked above");
+        let gone = ServerMsg::ChallengeGone {
+            id,
+            reason: if decline { "declined" } else { "cancelled" }.into(),
+        };
+        st.send_account(&ch.from.id, &gone);
+        st.send_account(&ch.to.id, &gone);
+        Ok(())
+    }
+
+    /// A new game id: random, and not used by any saved game. Asks the
+    /// database, so call it before taking the lock.
+    fn new_game_id(&self) -> String {
+        loop {
+            let id = random_id(8);
+            // If the database cannot be asked, the check when the game
+            // starts (against games in memory) has to do.
+            if !self.store.game_exists(&id).unwrap_or(false) {
+                return id;
+            }
+        }
+    }
+
+    /// Starts a game between `a`, who asked for `a_color`, and `b`.
+    fn start_game(
+        self: &Arc<Self>,
+        st: &mut State,
+        id: String,
+        (a, a_color, b, time, rated): (Account, ColorChoice, Account, TimeControl, bool),
+    ) {
+        let a_white = match a_color {
+            ColorChoice::White => true,
+            ColorChoice::Black => false,
+            ColorChoice::Random => rand::rng().random_bool(0.5),
+        };
+        let (white, black) = if a_white { (a, b) } else { (b, a) };
+        let player = |account: Account| Player {
+            rating: account.user_id().map(|id| st.rating(id, time.category())),
+            account,
+        };
+        let (white, black) = (player(white), player(black));
+        // Ids are random over 62^8, so this almost never loops.
+        let mut id = id;
+        while st.games.contains_key(&id) {
+            id = random_id(8);
+        }
+        // Finished games are cleared out by the sweep, not here: that
+        // would go through every game held each time one starts.
+        let now = Instant::now();
+        let players = [white.account.id.clone(), black.account.id.clone()];
+        for p in &players {
+            st.remove_seeks_of(p);
+            st.drop_challenges_of(p, "started another game");
+        }
+        st.add_game(LiveGame::new(id.clone(), white, black, time, rated, now));
+        for p in &players {
+            st.playing.insert(p.clone(), id.clone());
+            // A lobby still waiting would go out after the game's first
+            // messages, during play.
+            st.clear_lobby_of(p);
+        }
+        let game = &st.games[&id];
+        for color in Color::ALL {
+            let state = game.state(now, Some(color), self.config.first_move);
+            st.send_account(
+                &players[color.index()],
+                &ServerMsg::Game {
+                    game: Box::new(state),
+                },
+            );
+        }
+        st.broadcast_lobby();
+        self.schedule(st, &id, 0, now + self.config.first_move);
+    }
+
+    fn purge_finished(&self, st: &mut State, now: Instant) {
+        let keep = self.config.keep_finished;
+        let gone: Vec<String> = st
+            .games
+            .values()
+            .filter(|g| g.ended_at.is_some_and(|t| now.duration_since(t) >= keep))
+            .map(|g| g.id.clone())
+            .collect();
+        let mut players = Vec::new();
+        for id in gone {
+            if let Some(game) = st.remove_game(&id) {
+                players.extend(game.players.map(|p| p.account.id));
+            }
+        }
+        let State {
+            games,
+            timers,
+            watchers,
+            conns,
+            ..
+        } = st;
+        timers.retain(|id, _| games.contains_key(id));
+        watchers.retain(|game, set| {
+            let kept = games.contains_key(game);
+            if !kept {
+                for conn in set.iter() {
+                    if let Some(c) = conns.get_mut(conn) {
+                        c.watching.remove(game);
+                    }
+                }
+            }
+            kept
+        });
+        for id in players {
+            st.forget_ratings_if_idle(&id);
+        }
+    }
+
+    // ---- Games ----
+
+    /// Wakes up when a flag could fall or a first move is overdue. Each
+    /// game has one timer; scheduling again replaces it.
+    fn schedule(self: &Arc<Self>, st: &mut State, game: &str, ply: u32, at: Instant) {
+        let hub = Arc::clone(self);
+        let id = game.to_owned();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            hub.on_timer(&id, ply);
+        });
+        if let Some(old) = st.timers.insert(game.to_owned(), task.abort_handle()) {
+            old.abort();
+        }
+    }
+
+    fn cancel_timer(st: &mut State, game: &str) {
+        if let Some(old) = st.timers.remove(game) {
+            old.abort();
+        }
+    }
+
+    fn on_timer(self: &Arc<Self>, game_id: &str, ply: u32) {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let Some(game) = st.games.get_mut(game_id) else {
+            return;
+        };
+        if game.is_over() || game.ply() != ply {
+            return;
+        }
+        if game.check_time(now, self.config.first_move) {
+            self.after_end(&mut st, game_id);
+        } else if let Some(at) = game.next_deadline(self.config.first_move) {
+            self.schedule(&mut st, game_id, ply, at);
+        }
+        drop(st);
+        self.debug_check();
+    }
+
+    /// The game `me` is playing, and their colour in it.
+    fn my_game<'a>(
+        st: &'a mut State,
+        me: &Account,
+        game_id: &str,
+    ) -> Result<(&'a mut LiveGame, Color), String> {
+        let game = st.games.get_mut(game_id).ok_or("There is no such game.")?;
+        let side = game
+            .side_of(&me.id)
+            .ok_or("You are not playing in that game.")?;
+        Ok((game, side))
+    }
+
+    /// The game `me` is playing and their colour in it, to act on: refused
+    /// once the game is over. The clocks are applied first, so a flag that
+    /// has fallen (or a first move that is overdue) ends the game before
+    /// anything a later message asks for; the timers would end it a moment
+    /// later anyway.
+    fn live_game<'a>(
+        self: &Arc<Self>,
+        st: &'a mut State,
+        me: &Account,
+        game_id: &str,
+        now: Instant,
+    ) -> Result<(&'a mut LiveGame, Color), String> {
+        let (game, _) = Self::my_game(st, me, game_id)?;
+        if !game.is_over() && game.check_time(now, self.config.first_move) {
+            self.after_end(st, game_id);
+        }
+        let (game, side) = Self::my_game(st, me, game_id)?;
+        if game.is_over() {
+            return Err("That game is over.".into());
+        }
+        Ok((game, side))
+    }
+
+    fn play(self: &Arc<Self>, me: &Account, game_id: &str, uci: &str, ply: u32) -> Reply {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let (game, side) = Self::my_game(&mut st, me, game_id)?;
+        if game.is_over() {
+            return Err("That game is over.".into());
+        }
+        // The timers end these games, but a move can arrive first.
+        let to_move = game.pos().turn();
+        if game.check_time(now, self.config.first_move) {
+            let aborted = game.ending().is_some_and(Ending::is_aborted);
+            self.after_end(&mut st, game_id);
+            return if aborted {
+                Err("The game was aborted: the first move took too long.".into())
+            } else if to_move == side {
+                Err("Your time ran out.".into())
+            } else {
+                Ok(())
+            };
+        }
+        game.play(side, uci, ply, now)
+            .map_err(|e| e.message().to_string())?;
+        let msg = ServerMsg::Moved {
+            game: game_id.to_owned(),
+            uci: game.moves.last().cloned().unwrap_or_default(),
+            san: game.sans.last().cloned().unwrap_or_default(),
+            ply: game.ply(),
+            fen: game.fens.last().cloned().unwrap_or_default(),
+            clock: game.clock.state(now),
+            draw_offer: game.draw_offer.map(Into::into),
+        };
+        let over = game.is_over();
+        let next_ply = game.ply();
+        let wake = game.next_deadline(self.config.first_move);
+        st.send_game(game_id, &msg, false);
+        if over {
+            self.after_end(&mut st, game_id);
+        } else if let Some(at) = wake {
+            self.schedule(&mut st, game_id, next_ply, at);
+        }
+        Ok(())
+    }
+
+    /// `me` resigns. Only ever for themselves: the side comes from who
+    /// sent it, never from the message.
+    fn resign(self: &Arc<Self>, me: &Account, game_id: &str) -> Reply {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let (game, side) = self.live_game(&mut st, me, game_id, now)?;
+        // Before both sides have moved there is nothing to rate: resigning
+        // aborts, so zero-move games cannot be used to farm rating.
+        let ending = if game.ply() < 2 {
+            Ending::aborted()
+        } else {
+            Ending::resignation(side)
+        };
+        game.finish(ending, now);
+        self.after_end(&mut st, game_id);
+        Ok(())
+    }
+
+    fn abort(self: &Arc<Self>, me: &Account, game_id: &str) -> Reply {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let (game, _) = self.live_game(&mut st, me, game_id, now)?;
+        if game.ply() >= 2 {
+            return Err("Too late to abort once both sides have moved; resign instead.".into());
+        }
+        game.finish(Ending::aborted(), now);
+        self.after_end(&mut st, game_id);
+        Ok(())
+    }
+
+    fn offer_draw(self: &Arc<Self>, me: &Account, game_id: &str) -> Reply {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let (game, side) = self.live_game(&mut st, me, game_id, now)?;
+        // As with resigning: a draw agreed before both sides have moved
+        // would be rated, so until then the way out is to abort.
+        if game.ply() < 2 {
+            return Err("Make your first moves before offering a draw; abort instead.".into());
+        }
+        match game.draw_offer {
+            Some(by) if by == side.other() => {
+                game.finish(Ending::agreement(), now);
+                self.after_end(&mut st, game_id);
+            }
+            // Already offered: only the opponent can accept.
+            Some(_) => {}
+            None => {
+                game.draw_offer = Some(side);
+                let msg = ServerMsg::DrawOffer {
+                    game: game_id.to_owned(),
+                    by: side.into(),
+                };
+                st.send_game(game_id, &msg, false);
+            }
+        }
+        Ok(())
+    }
+
+    fn decline_draw(&self, me: &Account, game_id: &str) -> Reply {
+        let mut st = self.lock();
+        let (game, side) = Self::my_game(&mut st, me, game_id)?;
+        if game.draw_offer == Some(side.other()) {
+            game.draw_offer = None;
+            let msg = ServerMsg::DrawDeclined {
+                game: game_id.to_owned(),
+            };
+            st.send_game(game_id, &msg, false);
+        }
+        Ok(())
+    }
+
+    fn rematch(self: &Arc<Self>, conn: ConnId, me: Account, game_id: &str) -> Reply {
+        let mut st = self.lock();
+        if !st.signed_in_as(conn, &me.id) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let (opponent, time, rated, my_side) = {
+            let (game, side) = Self::my_game(&mut st, &me, game_id)?;
+            if !game.is_over() {
+                return Err("The game is still going.".into());
+            }
+            let opponent = game.player(side.other()).account.clone();
+            let (time, rated) = (game.time, game.rated);
+            // Accept theirs if they asked first.
+            let theirs = st
+                .challenges_of(&me.id)
+                .find(|c| {
+                    c.from.id == opponent.id
+                        && c.to.id == me.id
+                        && c.rematch_of.as_deref() == Some(game_id)
+                })
+                .map(|c| c.id);
+            if let Some(id) = theirs {
+                drop(st);
+                return self.accept_challenge(conn, &me, id);
+            }
+            if st.in_game(&me.id) || st.in_game(&opponent.id) {
+                return Err("A new game has already started.".into());
+            }
+            let mine = st
+                .challenges_of(&me.id)
+                .any(|c| c.from.id == me.id && c.rematch_of.as_deref() == Some(game_id));
+            if mine {
+                return Ok(());
+            }
+            (opponent, time, rated, side)
+        };
+        let color = match my_side {
+            Color::White => ColorChoice::Black,
+            Color::Black => ColorChoice::White,
+        };
+        // By account, not name: a guest's name can belong to someone else
+        // by now.
+        let Some(opponent) = st.account_online(&opponent.id) else {
+            return Err(format!("{} is not online.", opponent.name));
+        };
+        Self::challenge_account(
+            &mut st,
+            me,
+            opponent,
+            time,
+            rated,
+            color,
+            Some(game_id.to_owned()),
+        )
+    }
+
+    fn chat(&self, me: &Account, game_id: &str, text: &str) -> Reply {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.chars().count() > MAX_CHAT {
+            return Err(format!("Keep messages under {MAX_CHAT} characters."));
+        }
+        let mut st = self.lock();
+        let (game, _) = Self::my_game(&mut st, me, game_id)?;
+        let line = ChatLine {
+            from: me.name.clone(),
+            text: text.to_owned(),
+        };
+        game.add_chat(line.clone());
+        let msg = ServerMsg::Chat {
+            game: game_id.to_owned(),
+            line,
+        };
+        st.send_game(game_id, &msg, true);
+        Ok(())
+    }
+
+    fn watch(&self, conn: ConnId, game_id: String) -> Reply {
+        let mut st = self.lock();
+        let Some(game) = st.games.get(&game_id) else {
+            return Err("That game is not being played now.".into());
+        };
+        let you = st
+            .conns
+            .get(&conn)
+            .and_then(|c| c.account.as_ref())
+            .and_then(|a| game.side_of(&a.id));
+        let state = game.state(Instant::now(), you, self.config.first_move);
+        st.send(
+            conn,
+            &ServerMsg::Game {
+                game: Box::new(state),
+            },
+        );
+        if let Some(c) = st.conns.get_mut(&conn) {
+            c.watching.insert(game_id.clone());
+            st.watchers.entry(game_id).or_default().insert(conn);
+        }
+        Ok(())
+    }
+
+    /// A game's PGN: from memory while it is recent, else from the database.
+    pub fn pgn(&self, game_id: &str) -> Option<String> {
+        if let Some(game) = self.lock().games.get(game_id) {
+            return Some(game.pgn(&self.config.name));
+        }
+        self.store.game_pgn(game_id).ok().flatten()
+    }
+
+    fn send_pgn(&self, conn: ConnId, game_id: &str) -> Reply {
+        let pgn = self
+            .pgn(game_id)
+            .ok_or_else(|| "There is no such game.".to_string())?;
+        self.lock().send(
+            conn,
+            &ServerMsg::Pgn {
+                game: game_id.to_owned(),
+                pgn,
+            },
+        );
+        Ok(())
+    }
+
+    /// Announces, saves and (for a rated game) rates a game that has just
+    /// ended. Saving happens on the saving thread; a rated game's result
+    /// goes out once its new ratings are known.
+    fn after_end(self: &Arc<Self>, st: &mut State, game_id: &str) {
+        Self::cancel_timer(st, game_id);
+        st.game_over(game_id);
+        st.broadcast_lobby();
+        let Some(game) = st.games.get(game_id) else {
+            return;
+        };
+        let Some(ending) = game.ending() else {
+            return;
+        };
+        if ending.is_aborted() {
+            Self::announce_end(st, game_id);
+            return;
+        }
+        let rated = match (
+            game.rated,
+            ending.white_score(),
+            game.players[0].account.user_id(),
+            game.players[1].account.user_id(),
+        ) {
+            (true, Some(white_score), Some(white), Some(black)) => Some(RatedResult {
+                white,
+                black,
+                category: game.time.category(),
+                white_score,
+            }),
+            _ => None,
+        };
+        let record = SavedGame {
+            id: game.id.clone(),
+            white: game.players[0].account.name.clone(),
+            black: game.players[1].account.name.clone(),
+            white_user: game.players[0].account.user_id(),
+            black_user: game.players[1].account.user_id(),
+            rated: game.rated,
+            time: game.time,
+            ending,
+            moves: game.moves.join(" "),
+            pgn: game.pgn(&self.config.name),
+        };
+        if rated.is_none() {
+            Self::announce_end(st, game_id);
+        }
+        let hub = Arc::clone(self);
+        let job: SaveJob = Box::new(move || {
+            let saved = hub.store.save_finished(&record.as_record(), rated.as_ref());
+            let new = saved.unwrap_or_else(|e| {
+                eprintln!("could not save game {}: {e}", record.id);
+                None
+            });
+            let Some(rated) = rated else {
+                return;
+            };
+            let mut st = hub.lock();
+            if let Some(new) = new {
+                let category = rated.category;
+                st.ratings.insert((rated.white, category), new.white.1);
+                st.ratings.insert((rated.black, category), new.black.1);
+                if let Some(game) = st.games.get_mut(&record.id) {
+                    game.ratings = Some(RatingChange {
+                        white: new.white.1.shown(),
+                        black: new.black.1.shown(),
+                        white_diff: new.white.1.shown() - new.white.0.shown(),
+                        black_diff: new.black.1.shown() - new.black.0.shown(),
+                    });
+                }
+                // Keep the cache to users who are around.
+                st.forget_ratings_if_idle(&AccountId::User(rated.white));
+                st.forget_ratings_if_idle(&AccountId::User(rated.black));
+            }
+            Self::announce_end(&mut st, &record.id);
+            drop(st);
+            hub.debug_check();
+        });
+        if self.saves.send(job).is_err() {
+            eprintln!("could not save game {game_id}: the saving thread has stopped");
+            if rated.is_some() {
+                Self::announce_end(st, game_id);
+            }
+        }
+    }
+
+    /// Sends the result of a finished game to its players and watchers.
+    /// Players who are online now see it; others get it when they come
+    /// back (see `sign_in`).
+    fn announce_end(st: &mut State, game_id: &str) {
+        let Some(game) = st.games.get(game_id) else {
+            return;
+        };
+        let Some(ending) = game.ending() else {
+            return;
+        };
+        let seen = game.players.each_ref().map(|p| st.is_online(&p.account.id));
+        let msg = ServerMsg::Ended {
+            game: game.id.clone(),
+            result: ending.result_str().into(),
+            reason: ending.termination().code().into(),
+            clock: game.clock.state(Instant::now()),
+            ratings: game.ratings,
+        };
+        let players = game.players.each_ref().map(|p| p.account.id.clone());
+        if let Some(game) = st.games.get_mut(game_id) {
+            game.end_seen = seen;
+        }
+        st.send_game(game_id, &msg, false);
+        // The players leave the board (unless a new game has started), and
+        // get the lobby they were not sent during the game, after the
+        // result: the writer sends what is queued before a lobby.
+        let mut back = Vec::new();
+        for p in players {
+            if st.playing.get(&p).map(String::as_str) == Some(game_id) {
+                st.playing.remove(&p);
+                if st.is_online(&p) {
+                    back.push(p);
+                }
+            }
+        }
+        if !back.is_empty() {
+            let lobby = st.lobby();
+            for p in &back {
+                st.put_lobby(p, &lobby);
+            }
+        }
+    }
+}
+
+/// A finished game, owned, on its way to the saving thread.
+struct SavedGame {
+    id: String,
+    white: String,
+    black: String,
+    white_user: Option<UserId>,
+    black_user: Option<UserId>,
+    rated: bool,
+    time: TimeControl,
+    ending: Ending,
+    moves: String,
+    pgn: String,
+}
+
+impl SavedGame {
+    fn as_record(&self) -> GameRecord<'_> {
+        GameRecord {
+            id: &self.id,
+            white: &self.white,
+            black: &self.black,
+            white_user: self.white_user,
+            black_user: self.black_user,
+            rated: self.rated,
+            time: self.time,
+            ending: self.ending,
+            moves: &self.moves,
+            pgn: &self.pgn,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guest(id: u64) -> Account {
+        Account {
+            id: AccountId::Guest(id),
+            name: format!("Guest{id}"),
+        }
+    }
+
+    #[test]
+    fn the_lobby_lists_the_newest_games_and_seeks() {
+        let mut st = State::default();
+        let t0 = Instant::now();
+        let time = TimeControl {
+            initial: 60,
+            increment: 0,
+        };
+        for i in 0..150u64 {
+            let player = |id| Player {
+                account: guest(id),
+                rating: None,
+            };
+            let id = format!("g{i:03}");
+            let started = t0 + Duration::from_secs(i);
+            let game = LiveGame::new(id, player(2 * i), player(2 * i + 1), time, false, started);
+            st.add_game(game);
+        }
+        for i in 0..250u64 {
+            st.add_seek(Seek {
+                id: i,
+                by: guest(1000 + i),
+                rating: None,
+                time,
+                rated: false,
+                color: ColorChoice::Random,
+            });
+        }
+        let ServerMsg::Lobby { seeks, games, .. } = st.lobby_msg(&[]) else {
+            unreachable!()
+        };
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        let newest: Vec<String> = (50..150).map(|i| format!("g{i:03}")).collect();
+        assert_eq!(ids, newest);
+        assert_eq!(
+            seeks.iter().map(|s| s.id).collect::<Vec<_>>(),
+            (50..250).collect::<Vec<u64>>()
+        );
+    }
+
+    const BLITZ: TimeControl = TimeControl {
+        initial: 180,
+        increment: 0,
+    };
+
+    /// A hub whose lobby goes out only when a test sends it (and with no
+    /// sweeps): the thread that would do it stops once its wake-up sender
+    /// is replaced.
+    fn quiet_hub() -> Arc<Hub> {
+        let hub = Hub::new(Store::open_in_memory().unwrap(), Config::default());
+        hub.lock().lobby_wake = Some(mpsc::sync_channel(1).0);
+        hub
+    }
+
+    /// A connection without a socket: what the hub queues for it, and
+    /// its lobby slot.
+    struct Fake {
+        conn: ConnId,
+        rx: tokio::sync::mpsc::Receiver<Utf8Bytes>,
+        lobby: Arc<LatestLobby>,
+        kick: Arc<Notify>,
+    }
+
+    impl Fake {
+        fn new(hub: &Hub) -> Fake {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let lobby = Arc::new(LatestLobby::default());
+            let kick = Arc::new(Notify::new());
+            let from = IpKey::from(IpAddr::from([127, 0, 0, 1]));
+            let conn = hub.connect(tx, Arc::clone(&kick), Arc::clone(&lobby), from);
+            Fake {
+                conn,
+                rx,
+                lobby,
+                kick,
+            }
+        }
+
+        fn guest(hub: &Hub) -> (Fake, Account) {
+            let fake = Fake::new(hub);
+            hub.guest(fake.conn).unwrap();
+            let account = hub.lock().conns[&fake.conn].account.clone().unwrap();
+            (fake, account)
+        }
+
+        /// The messages queued so far.
+        fn queued(&mut self) -> Vec<serde_json::Value> {
+            let mut out = Vec::new();
+            while let Ok(text) = self.rx.try_recv() {
+                out.push(serde_json::from_str(text.as_str()).unwrap());
+            }
+            out
+        }
+
+        /// The lobby waiting in the slot, taken.
+        fn lobby(&self) -> Option<serde_json::Value> {
+            self.lobby
+                .take()
+                .map(|text| serde_json::from_str(text.as_str()).unwrap())
+        }
+
+        /// Whether the hub asked for the connection to be dropped.
+        fn kicked(&self) -> bool {
+            let notified = self.kick.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable()
+        }
+    }
+
+    fn seek_ids(lobby: &serde_json::Value) -> Vec<u64> {
+        lobby["seeks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_player_with_seeks_too_old_to_list_gets_them_added() {
+        let mut st = State::default();
+        for i in 1..=LOBBY_SEEKS as u64 + 5 {
+            // Guest 1 has the oldest seek and one listed; guest 2 two of
+            // the oldest.
+            let by = match i {
+                1 | 210 => guest(1),
+                2 | 3 => guest(2),
+                _ => guest(100 + i),
+            };
+            st.add_seek(Seek {
+                id: i,
+                by,
+                rating: None,
+                time: BLITZ,
+                rated: false,
+                color: ColorChoice::Random,
+            });
+        }
+        st.check_indexes();
+        let lobby = st.lobby();
+        assert!(lobby.text.as_str().starts_with(LOBBY_HEAD));
+        assert_eq!(lobby.listed_from, 6);
+        // Everyone else gets the shared text itself.
+        let other = st.lobby_for(&lobby, &guest(150).id);
+        assert_eq!(other.as_str().as_ptr(), lobby.text.as_str().as_ptr());
+        for (who, own) in [(1, vec![1]), (2, vec![2, 3])] {
+            let text = st.lobby_for(&lobby, &guest(who).id);
+            let got: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+            // The same as encoding the whole lobby with them added.
+            let own_seeks: Vec<&Seek> = own.iter().map(|id| &st.seeks[id]).collect();
+            let whole = serde_json::to_value(st.lobby_msg(&own_seeks)).unwrap();
+            assert_eq!(got, whole);
+            let mut want = own.clone();
+            want.extend(6..=LOBBY_SEEKS as u64 + 5);
+            assert_eq!(seek_ids(&got), want);
+        }
+        // With no seeks listed at all, the seek is added alone.
+        let empty = Lobby {
+            text: to_json(&ServerMsg::Lobby {
+                seeks: Vec::new(),
+                games: Vec::new(),
+                online: 3,
+            }),
+            listed_from: 4,
+        };
+        let text = st.lobby_for(&empty, &guest(2).id);
+        let got: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(seek_ids(&got), vec![2, 3]);
+        assert_eq!(got["online"], 3);
+    }
+
+    #[test]
+    fn only_the_newest_lobby_waits_and_other_messages_keep_their_place() {
+        let hub = quiet_hub();
+        let (mut a, _) = Fake::guest(&hub);
+        let queued = a.queued();
+        let kinds: Vec<&str> = queued.iter().map(|m| m["t"].as_str().unwrap()).collect();
+        // The lobby on sign-in is queued right after the session.
+        assert_eq!(kinds, ["welcome", "session", "lobby"]);
+        let (_b, b) = Fake::guest(&hub);
+        // Many more lobby updates than the queue holds, while `a` reads
+        // nothing.
+        for i in 0..40 {
+            let mut st = hub.lock();
+            let id = st.next_id();
+            st.remove_seeks_of(&b.id);
+            st.add_seek(Seek {
+                id,
+                by: b.clone(),
+                rating: None,
+                time: BLITZ,
+                rated: false,
+                color: ColorChoice::Random,
+            });
+            st.send_lobby();
+            if i == 20 {
+                st.send(a.conn, &ServerMsg::Pong);
+            }
+        }
+        assert!(!a.kicked(), "lobbies filled the queue");
+        let queued = a.queued();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert_eq!(queued[0]["t"], "pong");
+        let newest = hub.lock().seeks.keys().copied().collect::<Vec<_>>();
+        assert_eq!(seek_ids(&a.lobby().unwrap()), newest);
+        assert!(a.lobby().is_none());
+        // Signing out drops a lobby still waiting.
+        hub.lock().send_lobby();
+        hub.logout(a.conn).unwrap();
+        assert!(a.lobby().is_none());
+        assert_eq!(a.queued()[0]["t"], "logged_out");
+    }
+
+    #[tokio::test]
+    async fn players_get_the_lobby_when_their_game_ends_not_during_it() {
+        let hub = quiet_hub();
+        let (mut a, a_acc) = Fake::guest(&hub);
+        let (mut b, b_acc) = Fake::guest(&hub);
+        let (c, c_acc) = Fake::guest(&hub);
+        hub.seek(a.conn, a_acc.clone(), BLITZ, false, ColorChoice::White)
+            .unwrap();
+        let seek = *hub.lock().seeks.keys().next().unwrap();
+        hub.accept_seek(b.conn, b_acc, seek).unwrap();
+        let game = a.queued().into_iter().find(|m| m["t"] == "game").unwrap()["game"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        b.queued();
+        for f in [&a, &b, &c] {
+            f.lobby.clear();
+        }
+        hub.seek(c.conn, c_acc, BLITZ, false, ColorChoice::Random)
+            .unwrap();
+        hub.lock().send_lobby();
+        assert!(a.lobby().is_none() && b.lobby().is_none());
+        let seen = c.lobby().unwrap();
+        assert_eq!(seen["games"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["seeks"].as_array().unwrap().len(), 1);
+        // White resigns (before both have moved, so it aborts): both get
+        // the lobby at once, without waiting for the next update.
+        hub.resign(&a_acc, &game).unwrap();
+        for f in [&a, &b] {
+            let lobby = f.lobby().expect("no lobby when the game ended");
+            assert_eq!(lobby["games"].as_array().unwrap().len(), 0);
+            assert_eq!(seek_ids(&lobby), seek_ids(&seen));
+        }
+        assert!(a.queued().iter().any(|m| m["t"] == "ended"));
+        hub.counts();
+    }
+
+    #[test]
+    fn seeks_and_challenges_need_the_sender_still_signed_in() {
+        let hub = quiet_hub();
+        let (a, me) = Fake::guest(&hub);
+        let (mut d, d_acc) = Fake::guest(&hub);
+        hub.seek(d.conn, d_acc.clone(), BLITZ, false, ColorChoice::Random)
+            .unwrap();
+        let theirs = *hub.lock().seeks.keys().next().unwrap();
+        // `a`'s message was read while signed in; then another connection
+        // with the same session signed out.
+        hub.lock().detach(a.conn);
+        let refused = Err(NOT_SIGNED_IN.to_owned());
+        assert_eq!(
+            hub.seek(a.conn, me.clone(), BLITZ, false, ColorChoice::Random),
+            refused
+        );
+        assert_eq!(hub.accept_seek(a.conn, me.clone(), theirs), refused);
+        assert_eq!(
+            hub.challenge(
+                a.conn,
+                me.clone(),
+                &d_acc.name,
+                BLITZ,
+                false,
+                ColorChoice::Random
+            ),
+            refused
+        );
+        assert_eq!(hub.counts().seeks, 1);
+        assert_eq!(hub.counts().challenges, 0);
+        assert_eq!(hub.counts().live_games, 0);
+
+        // Leftovers of an account gone (as the race used to leave) are
+        // cleared by the sweep, as leaving would have.
+        {
+            let mut st = hub.lock();
+            let id = st.next_id();
+            st.add_seek(Seek {
+                id,
+                by: me.clone(),
+                rating: None,
+                time: BLITZ,
+                rated: false,
+                color: ColorChoice::Random,
+            });
+            let id = st.next_id();
+            st.add_challenge(Challenge {
+                id,
+                from: me.clone(),
+                to: d_acc.clone(),
+                time: BLITZ,
+                rated: false,
+                color: ColorChoice::Random,
+                rematch_of: None,
+            });
+        }
+        d.queued();
+        hub.lock().lobby_dirty = false;
+        hub.sweep(Instant::now());
+        let counts = hub.counts();
+        assert_eq!((counts.seeks, counts.challenges), (1, 0));
+        assert!(hub.lock().seeks.contains_key(&theirs));
+        let gone = d.queued();
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert_eq!(gone[0]["t"], "challenge_gone");
+        assert!(hub.lock().lobby_dirty);
+    }
+
+    /// The first queued message of type `t`.
+    fn find(msgs: &[serde_json::Value], t: &str) -> Option<serde_json::Value> {
+        msgs.iter().find(|m| m["t"] == t).cloned()
+    }
+
+    #[tokio::test]
+    async fn rated_results_go_out_before_the_lobby() {
+        let hub = quiet_hub();
+        let mut players = Vec::new();
+        for name in ["alice", "bob"] {
+            let id = hub.store.create_user(name, "x").unwrap();
+            let fake = Fake::new(&hub);
+            let account = Account {
+                id: AccountId::User(id),
+                name: name.into(),
+            };
+            hub.sign_in(fake.conn, account.clone(), format!("token-{name}"));
+            players.push((fake, account));
+        }
+        let [(mut a, alice), (mut b, bob)] = <[_; 2]>::try_from(players).ok().unwrap();
+        hub.seek(a.conn, alice.clone(), BLITZ, true, ColorChoice::White)
+            .unwrap();
+        let seek = *hub.lock().seeks.keys().next().unwrap();
+        hub.accept_seek(b.conn, bob.clone(), seek).unwrap();
+        let game = find(&a.queued(), "game").unwrap()["game"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        hub.play(&alice, &game, "e2e4", 0).unwrap();
+        hub.play(&bob, &game, "e7e5", 1).unwrap();
+        // Hold up the saving thread: the result waits for the new ratings.
+        let (release, held) = mpsc::channel::<()>();
+        hub.saves
+            .send(Box::new(move || {
+                let _ = held.recv();
+            }))
+            .unwrap();
+        hub.resign(&bob, &game).unwrap();
+        hub.lock().send_lobby();
+        for f in [&mut a, &mut b] {
+            assert!(find(&f.queued(), "ended").is_none());
+            assert!(f.lobby().is_none(), "the lobby came before the result");
+        }
+        release.send(()).unwrap();
+        hub.wait_for_saves();
+        for f in [&mut a, &mut b] {
+            let ended = find(&f.queued(), "ended").expect("no result");
+            assert!(ended["ratings"].is_object(), "{ended}");
+            assert!(f.lobby().is_some(), "no lobby after the result");
+        }
+        hub.counts();
+    }
+
+    #[tokio::test]
+    async fn a_player_at_the_board_is_not_sent_the_lobby_on_starting_or_coming_back() {
+        let hub = quiet_hub();
+        let (mut a, a_acc) = Fake::guest(&hub);
+        let token = find(&a.queued(), "session").unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (mut b, b_acc) = Fake::guest(&hub);
+        hub.seek(a.conn, a_acc.clone(), BLITZ, false, ColorChoice::White)
+            .unwrap();
+        // A lobby waits for both when the game starts; it is dropped.
+        hub.lock().send_lobby();
+        let seek = *hub.lock().seeks.keys().next().unwrap();
+        hub.accept_seek(b.conn, b_acc, seek).unwrap();
+        assert!(a.lobby().is_none() && b.lobby().is_none());
+        b.queued();
+        // White's app reconnects mid-game: the board, and no lobby before
+        // it or waiting.
+        let mut back = Fake::new(&hub);
+        hub.resume(back.conn, token.clone()).unwrap();
+        let kinds: Vec<String> = back
+            .queued()
+            .iter()
+            .map(|m| m["t"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(kinds, ["welcome", "session", "game"]);
+        hub.lock().send_lobby();
+        assert!(back.lobby().is_none());
+        // Once the result has gone, a sign-in gets the lobby again.
+        let game = find(&a.queued(), "game").unwrap()["game"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        hub.resign(&a_acc, &game).unwrap();
+        assert!(find(&back.queued(), "ended").is_some());
+        assert!(back.lobby().is_some());
+        let again = Fake::new(&hub);
+        let mut again = again;
+        hub.resume(again.conn, token).unwrap();
+        let kinds: Vec<String> = again
+            .queued()
+            .iter()
+            .map(|m| m["t"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(kinds, ["welcome", "session", "lobby"]);
+    }
+
+    #[tokio::test]
+    async fn open_seeks_are_capped_in_all() {
+        let hub = quiet_hub();
+        let (a, a_acc) = Fake::guest(&hub);
+        let (b, b_acc) = Fake::guest(&hub);
+        hub.seek(a.conn, a_acc.clone(), BLITZ, false, ColorChoice::Random)
+            .unwrap();
+        {
+            let mut st = hub.lock();
+            for i in 0..MAX_OPEN_SEEKS as u64 - 1 {
+                let id = st.next_id();
+                st.add_seek(Seek {
+                    id,
+                    by: guest(10_000 + i),
+                    rating: None,
+                    time: BLITZ,
+                    rated: false,
+                    color: ColorChoice::Random,
+                });
+            }
+        }
+        let refused = hub.seek(b.conn, b_acc.clone(), BLITZ, false, ColorChoice::Random);
+        assert!(refused.unwrap_err().contains("too many open seeks"));
+        assert_eq!(hub.lock().seeks.len(), MAX_OPEN_SEEKS);
+        // The oldest seek is far too old to be listed, but its owner still
+        // sees it, and cancelling it makes room.
+        let own = hub.lock().seek_ids[&a_acc.id][0];
+        let lobby = hub.lock().lobby();
+        let everyone: serde_json::Value = serde_json::from_str(lobby.text.as_str()).unwrap();
+        assert!(!seek_ids(&everyone).contains(&own));
+        let text = hub.lock().lobby_for(&lobby, &a_acc.id);
+        let mine: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert!(seek_ids(&mine).contains(&own));
+        hub.handle(a.conn, ClientMsg::CancelSeek { id: own }).await;
+        hub.seek(b.conn, b_acc, BLITZ, false, ColorChoice::Random)
+            .unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "seeks missing from seek_ids")]
+    fn a_broken_index_is_caught_after_a_sweep() {
+        let hub = quiet_hub();
+        hub.lock().seeks.insert(
+            1,
+            Seek {
+                id: 1,
+                by: guest(1),
+                rating: None,
+                time: BLITZ,
+                rated: false,
+                color: ColorChoice::Random,
+            },
+        );
+        hub.sweep(Instant::now());
+    }
+}

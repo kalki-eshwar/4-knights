@@ -1,0 +1,10 @@
+[package]
+name = "sq-engine"
+description = "Built-in engine: evaluation, alpha-beta search, bot levels and an exact mate solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sq-rules = { path = "../rules" }

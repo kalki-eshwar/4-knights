@@ -1,0 +1,446 @@
+// Database: open or create a database, import PGN, search games and open
+// them on the analysis board.
+
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
+import type { Shell } from '../App';
+import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
+import { Icon } from '../components/Icon';
+import type { GameHeader, GameJson, ImportReport, SearchReport } from '../types';
+
+interface Filters {
+  player: string;
+  white: string;
+  black: string;
+  event: string;
+  result: string;
+  min_elo: string;
+  year_from: string;
+  year_to: string;
+  eco: string;
+  material: string;
+}
+
+const EMPTY: Filters = {
+  player: '',
+  white: '',
+  black: '',
+  event: '',
+  result: '',
+  min_elo: '',
+  year_from: '',
+  year_to: '',
+  eco: '',
+  material: '',
+};
+
+const PAGE = 100;
+
+/** The width at which the app switches to its phone layout (see styles.css). */
+const NARROW = '(max-width: 760px)';
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW);
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return narrow;
+}
+
+/** A whole number for a numeric filter (they are 16-bit in the backend), or undefined when empty. */
+function wholeNumber(text: string, label: string, example: string): number | undefined {
+  const s = text.trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  if (!/^\d+$/.test(s) || n > 65535) throw new Error(`${label} must be a whole number, such as ${example}.`);
+  return n;
+}
+
+function args(f: Filters, offset: number) {
+  const from = wholeNumber(f.year_from, 'From', '1990');
+  const to = wholeNumber(f.year_to, 'To', '2024');
+  if (from !== undefined && to !== undefined && from > to) {
+    throw new Error('The From year must not be after the To year.');
+  }
+  return {
+    player: f.player,
+    white: f.white,
+    black: f.black,
+    event: f.event,
+    result: f.result,
+    eco: f.eco,
+    material: f.material,
+    min_elo: wholeNumber(f.min_elo, 'Min Elo', '2200'),
+    year_from: from,
+    year_to: to,
+    offset,
+    limit: PAGE,
+  };
+}
+
+export function DatabaseView({ shell }: { shell: Shell }) {
+  const { db } = shell;
+  const [filters, setFilters] = useState<Filters>(EMPTY);
+  const [report, setReport] = useState<SearchReport | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [importing, setImporting] = useState<string | null>(null);
+  // Why the last search failed, shown in place of the list.
+  const [searchError, setSearchError] = useState<string | null>(null);
+  // On phones only the player filter shows until more are asked for.
+  const [moreFilters, setMoreFilters] = useState(false);
+  const narrow = useNarrow();
+  // The filters behind the games shown: "Show more" pages with these, not
+  // with whatever has been typed into the form since.
+  const searched = useRef<Filters>(EMPTY);
+  // Only the latest search may change the list.
+  const requestSeq = useRef(0);
+  // Only the game clicked last may open, however the loads finish.
+  const openSeq = useRef(0);
+
+  // Show the first games whenever a database is opened, with the form
+  // cleared so it matches the list.
+  useEffect(() => {
+    setFilters(EMPTY);
+    searched.current = EMPTY;
+    setReport(null);
+    setSearchError(null);
+    if (db) {
+      search(EMPTY, 0);
+    } else {
+      requestSeq.current++;
+      setSearching(false);
+    }
+  }, [db?.path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function search(f: Filters, offset: number) {
+    let query: ReturnType<typeof args>;
+    try {
+      query = args(f, offset);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+      return;
+    }
+    const id = ++requestSeq.current;
+    setSearching(true);
+    try {
+      const r = await call<SearchReport>('search_games', query);
+      if (id !== requestSeq.current) return;
+      if (offset === 0) searched.current = f;
+      setSearchError(null);
+      setReport((prev) => {
+        if (offset === 0) return r;
+        // A page only extends the list it continues.
+        return prev && prev.games.length === offset ? { ...r, games: [...prev.games, ...r.games] } : prev;
+      });
+    } catch (e) {
+      if (id !== requestSeq.current) return;
+      const message = (e as Error).message;
+      if (offset === 0) {
+        // The list no longer answers what was asked: say why instead.
+        setReport(null);
+        setSearchError(message);
+      } else {
+        shell.notify(message, 'error');
+      }
+    } finally {
+      if (id === requestSeq.current) setSearching(false);
+    }
+  }
+
+  async function importPgn() {
+    if (importing) return;
+    try {
+      let request: Promise<ImportReport>;
+      // Choosing or reading the file can fail too (a dialog error, a file
+      // that cannot be read): that is reported like a failed import.
+      if (inDesktopApp) {
+        const path = await pickFile('Import games from a PGN file', 'PGN', ['pgn']);
+        if (!path) return;
+        setImporting(path);
+        request = call<ImportReport>('import_pgn', { path });
+      } else {
+        const file = await readPgnFile();
+        if (!file) return;
+        setImporting(file.name);
+        request = call<ImportReport>('import_pgn_text', file);
+      }
+      const r = await request;
+      shell.setDb(r.database);
+      shell.notify(
+        `Imported ${r.games.toLocaleString()} games in ${r.seconds.toFixed(1)} s` +
+          (r.duplicates ? `, skipped ${r.duplicates.toLocaleString()} duplicates` : '') +
+          (r.errors ? `, ${r.errors} with errors` : ''),
+        'success',
+      );
+      search(searched.current, 0);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    } finally {
+      setImporting(null);
+    }
+  }
+
+  async function openGame(id: number) {
+    const seq = ++openSeq.current;
+    try {
+      const g = await call<GameJson>('load_game', { id });
+      // Another game was clicked while this one loaded.
+      if (seq !== openSeq.current) return;
+      shell.openInAnalysis({ startFen: g.start_fen, moves: g.moves, header: g.header });
+      if (g.truncated) {
+        shell.notify(
+          `Game ${id} has an unreadable or illegal move after move ${Math.floor(g.moves.length / 2) + 1}; ` +
+            'it opens up to there.',
+          'info',
+        );
+      }
+    } catch (e) {
+      if (seq === openSeq.current) shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  function rowKey(e: KeyboardEvent<HTMLTableRowElement>, id: number) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openGame(id);
+    }
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    search(filters, 0);
+  }
+
+  if (!db && inMobileApp) {
+    // Phones and tablets keep one database in the app's own storage; there
+    // are no folders to choose, so only say what went wrong.
+    return (
+      <div className="page narrow">
+        <h1>Database</h1>
+        <p className="lead">Your games database could not be opened.</p>
+        {shell.dbError && <p className="banner error">{shell.dbError}</p>}
+        <p className="muted small">Restart the app to try again.</p>
+      </div>
+    );
+  }
+
+  if (!db) {
+    return (
+      <div className="page narrow">
+        <h1>Database</h1>
+        <p className="lead">
+          A database is a folder that holds your games, their headers and a position index for fast searching and
+          opening trees.
+        </p>
+        <div className="card-row">
+          <button className="card action" onClick={shell.openDatabase}>
+            <Icon name="folder" size={22} />
+            <strong>Open a database</strong>
+            <span className="muted small">Choose an existing database folder.</span>
+          </button>
+          <button className="card action" onClick={shell.newDatabase}>
+            <Icon name="plus" size={22} />
+            <strong>Create a database</strong>
+            <span className="muted small">Start empty, then import PGN files.</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const field = (key: keyof Filters, label: string, props: Record<string, unknown> = {}) => (
+    <label className="field">
+      <span>{label}</span>
+      <input value={filters[key]} onChange={(e) => setFilters({ ...filters, [key]: e.target.value })} {...props} />
+    </label>
+  );
+
+  const decided = db.white_wins + db.draws + db.black_wins || 1;
+  const filtersShown = !narrow || moreFilters;
+  // Filters set while folded away still apply, so say how many there are.
+  const hiddenSet = (Object.keys(filters) as (keyof Filters)[]).filter(
+    (k) => k !== 'player' && filters[k].trim(),
+  ).length;
+  const elo = (n: number | null) => (n ? <span className="muted small"> {n}</span> : null);
+  const resultText = (g: GameHeader) => (g.result === '1/2-1/2' ? '½-½' : g.result);
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>{db.name}</h1>
+          <p className="muted small" title={db.path}>
+            {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()}{' '}
+            events
+            {db.first_year && db.last_year ? ` · ${db.first_year}–${db.last_year}` : ''} · White{' '}
+            {Math.round((db.white_wins / decided) * 100)}% / draw {Math.round((db.draws / decided) * 100)}% / Black{' '}
+            {Math.round((db.black_wins / decided) * 100)}%
+          </p>
+        </div>
+        <div className="head-actions">
+          <button className="button primary" onClick={importPgn} disabled={!!importing}>
+            <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
+          </button>
+          {!isMobile && (
+            <button className="button" onClick={shell.openDatabase}>
+              <Icon name="folder" /> Open another
+            </button>
+          )}
+        </div>
+      </div>
+
+      <form className="filters" onSubmit={submit}>
+        {field('player', 'Player', { placeholder: 'Either colour' })}
+        {filtersShown && (
+          <>
+            {field('white', 'White')}
+            {field('black', 'Black')}
+            {field('event', 'Event')}
+            <label className="field">
+              <span>Result</span>
+              <select value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
+                <option value="">Any</option>
+                <option value="1-0">1-0</option>
+                <option value="1/2-1/2">½-½</option>
+                <option value="0-1">0-1</option>
+              </select>
+            </label>
+            {field('min_elo', 'Min Elo', { inputMode: 'numeric', placeholder: 'Both' })}
+            {field('year_from', 'From', { inputMode: 'numeric', placeholder: 'Year' })}
+            {field('year_to', 'To', { inputMode: 'numeric', placeholder: 'Year' })}
+            {field('eco', 'ECO', { placeholder: 'e.g. B90' })}
+            {field('material', 'Material', { placeholder: 'e.g. KRPkr' })}
+          </>
+        )}
+        {narrow && (
+          <button
+            className="button ghost"
+            type="button"
+            aria-expanded={moreFilters}
+            onClick={() => setMoreFilters(!moreFilters)}
+          >
+            {moreFilters ? 'Fewer filters' : hiddenSet ? `More filters (${hiddenSet} set)` : 'More filters'}
+          </button>
+        )}
+        <div className="filter-actions">
+          <button className="button primary" type="submit" disabled={searching}>
+            <Icon name="search" /> Search
+          </button>
+          <button
+            className="button ghost"
+            type="button"
+            onClick={() => {
+              setFilters(EMPTY);
+              search(EMPTY, 0);
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      </form>
+
+      <div className="results-head" aria-live="polite">
+        {searchError ? (
+          <span className="small">Search failed: {searchError}</span>
+        ) : report ? (
+          <span className="muted small">
+            {report.total.toLocaleString()} {report.total === 1 ? 'game' : 'games'} · {report.method} ·{' '}
+            {report.ms < 10 ? report.ms.toFixed(1) : Math.round(report.ms)} ms
+          </span>
+        ) : (
+          searching && <span className="muted small">Searching…</span>
+        )}
+      </div>
+
+      <div className="table-wrap">
+        <table className="games">
+          <thead>
+            {narrow ? (
+              <tr>
+                <th>White</th>
+                <th>Black</th>
+                <th>Result</th>
+                <th className="num">Year</th>
+              </tr>
+            ) : (
+              <tr>
+                <th className="num">#</th>
+                <th>White</th>
+                <th className="num">Elo</th>
+                <th>Black</th>
+                <th className="num">Elo</th>
+                <th>Result</th>
+                <th>Date</th>
+                <th>Event</th>
+                <th>ECO</th>
+                <th className="num">Moves</th>
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {report?.games.map((g) =>
+              narrow ? (
+                <tr
+                  key={g.id}
+                  onClick={() => openGame(g.id)}
+                  onKeyDown={(e) => rowKey(e, g.id)}
+                  tabIndex={0}
+                  title={`${g.event} · ${g.date} — open on the analysis board`}
+                >
+                  <td className="ellipsis">
+                    {g.white}
+                    {elo(g.white_elo)}
+                  </td>
+                  <td className="ellipsis">
+                    {g.black}
+                    {elo(g.black_elo)}
+                  </td>
+                  <td className="result">{resultText(g)}</td>
+                  <td className="num">{g.date.slice(0, 4).replace('????', '')}</td>
+                </tr>
+              ) : (
+                <tr
+                  key={g.id}
+                  onClick={() => openGame(g.id)}
+                  onKeyDown={(e) => rowKey(e, g.id)}
+                  tabIndex={0}
+                  title="Open on the analysis board"
+                >
+                  <td className="num muted">{g.id}</td>
+                  <td>{g.white}</td>
+                  <td className="num">{g.white_elo ?? ''}</td>
+                  <td>{g.black}</td>
+                  <td className="num">{g.black_elo ?? ''}</td>
+                  <td className="result">{resultText(g)}</td>
+                  <td>{g.date}</td>
+                  <td className="ellipsis">{g.event}</td>
+                  <td>{g.eco ?? ''}</td>
+                  <td className="num">{Math.ceil(g.plies / 2)}</td>
+                </tr>
+              ),
+            )}
+          </tbody>
+        </table>
+        {report &&
+          report.games.length === 0 &&
+          (db.games === 0 ? (
+            <p className="empty muted">No games yet. Import a PGN file to fill this database.</p>
+          ) : (
+            <p className="empty muted">No games match.</p>
+          ))}
+        {searchError && !report && <p className="empty muted">No results: change the filters and search again.</p>}
+        {report && report.games.length < report.total && (
+          <div className="load-more">
+            <button className="button" onClick={() => search(searched.current, report.games.length)} disabled={searching}>
+              Show more ({(report.total - report.games.length).toLocaleString()} left)
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,210 @@
+# Tests the core and builds 4 Knights for every platform:
+# Windows, Linux, macOS, Android and iOS (Simulator).
+#
+# Desktop and Android builds are uploaded as workflow artifacts. Store builds
+# need signing keys that only the owner has; see "Signing" in the README.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The jobs only read the repository; artifacts need no token permission.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: 22
+  # The online server built into the apps, from the repository variable
+  # ONLINE_SERVER (for example wss://play.example.com/ws). Unset, the apps
+  # use ws://localhost:8165/ws, which suits development only.
+  VITE_ONLINE_SERVER: ${{ vars.ONLINE_SERVER }}
+
+jobs:
+  test:
+    name: Tests and licences
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      # The app crate needs the system web view, which the desktop jobs cover.
+      - name: Tests
+        run: cargo test --workspace --exclude sq-client
+      - name: Lints
+        run: cargo clippy --workspace --exclude sq-client --all-targets -- -D warnings
+      - name: Licences
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Interface type check and build
+        working-directory: apps/client
+        run: |
+          npm ci
+          npm run build
+
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: ""
+            bundle: target/release/bundle
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+            bundle: target/release/bundle
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+            bundle: target/universal-apple-darwin/release/bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install interface dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Build installers
+        working-directory: apps/client
+        run: npx tauri build ${{ matrix.args }} --ci
+      - uses: actions/upload-artifact@v6
+        with:
+          name: 4-knights-${{ matrix.name }}
+          path: |
+            ${{ matrix.bundle }}/msi/*.msi
+            ${{ matrix.bundle }}/nsis/*.exe
+            ${{ matrix.bundle }}/deb/*.deb
+            ${{ matrix.bundle }}/rpm/*.rpm
+            ${{ matrix.bundle }}/appimage/*.AppImage
+            ${{ matrix.bundle }}/dmg/*.dmg
+          if-no-files-found: error
+
+  android:
+    name: Android
+    needs: test
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 28.2.13676358
+      HAS_SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE != '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+      - name: Android NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install interface dependencies
+        working-directory: apps/client
+        run: npm ci
+      # Release builds are signed when the ANDROID_KEYSTORE secrets exist.
+      - name: Signing key
+        if: env.HAS_SIGNING_KEY == 'true'
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          cat > apps/client/src-tauri/gen/android/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/release.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+      - name: Build release APK and App Bundle
+        working-directory: apps/client
+        run: npx tauri android build --apk --aab --ci
+      # An installable build for testers, whether or not a key is set up.
+      - name: Build debug APK
+        working-directory: apps/client
+        run: npx tauri android build --debug --apk --target aarch64 --target x86_64 --ci
+      - uses: actions/upload-artifact@v6
+        with:
+          name: 4-knights-Android
+          path: |
+            apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            apps/client/src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+          if-no-files-found: error
+
+  ios:
+    name: iOS (Simulator)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install interface dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Build for the Simulator
+        run: sh apps/client/scripts/ios-simulator.sh
+      - name: Check the device library builds
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: cargo build --release --lib --target aarch64-apple-ios -p sq-client --features tauri/custom-protocol
+      - name: Package the Simulator app
+        run: |
+          cd "target/ios-simulator/Build/Products/release-iphonesimulator"
+          ditto -c -k --keepParent "4 Knights.app" "$GITHUB_WORKSPACE/4-knights-ios-simulator.zip"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: 4-knights-iOS-Simulator
+          path: 4-knights-ios-simulator.zip

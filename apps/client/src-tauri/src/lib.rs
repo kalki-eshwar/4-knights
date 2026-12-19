@@ -1,0 +1,196 @@
+//! 4 Knights app: a Tauri window around the shared application API, for
+//! desktop (macOS, Windows, Linux) and mobile (iOS, Android). The
+//! interface calls a single command, `api`, with a command name and JSON
+//! arguments; the work runs off the UI thread.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use serde_json::Value;
+use sq_app::App;
+use tauri::Manager;
+
+/// Work done once at start-up, off the main thread: opening the phone's
+/// database, which can take a while (repairing its index after the app was
+/// killed during an import, say). Done on the main thread it held up the
+/// first frame, and iOS ends apps that take too long to start. Commands
+/// that may touch the database wait for it.
+#[derive(Default)]
+struct Startup {
+    state: Mutex<StartupState>,
+    finished: Condvar,
+}
+
+#[derive(Default)]
+struct StartupState {
+    finished: bool,
+    /// Why the phone database could not be opened, if it could not.
+    error: Option<String>,
+}
+
+impl Startup {
+    fn finish(&self, error: Option<String>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.finished = true;
+        state.error = error;
+        self.finished.notify_all();
+    }
+
+    /// Waits until start-up has finished; returns its error, if any.
+    fn wait(&self) -> Option<String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.finished {
+            state = self
+                .finished
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.error.clone()
+    }
+}
+
+/// Commands that never touch the database, and so need not wait for
+/// start-up. Any other (including new ones) waits.
+fn needs_no_database(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "info"
+            | "position"
+            | "play"
+            | "game_state"
+            | "end_game"
+            | "analyse"
+            | "bot_move"
+            | "puzzle_move"
+    )
+}
+
+#[tauri::command]
+async fn api(
+    state: tauri::State<'_, Arc<App>>,
+    startup: tauri::State<'_, Arc<Startup>>,
+    cmd: String,
+    args: Value,
+) -> Result<Value, String> {
+    let app = Arc::clone(&state);
+    let startup = Arc::clone(&startup);
+    let name = cmd.clone();
+    // On a thread of its own: commands can take seconds (an analysis, an
+    // import), and waiting for start-up blocks.
+    tauri::async_runtime::spawn_blocking(move || {
+        if needs_no_database(&cmd) {
+            return app.call(&cmd, args);
+        }
+        let error = startup.wait();
+        if cmd == "startup_error" {
+            return Ok(error.map_or(Value::Null, Value::String));
+        }
+        app.call(&cmd, args)
+    })
+    .await
+    .map_err(|e| format!("The {name} command failed: {e}"))?
+}
+
+/// Where the phone and tablet apps keep their games: one database in the
+/// app's private storage (Application Support on iOS, the app's internal
+/// files on Android), never seen by other apps.
+fn open_phone_database(handle: &tauri::AppHandle, app: &App) -> Result<(), String> {
+    let dir = handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("The app's storage could not be found: {e}"))?
+        .join("My games");
+    app.open_database(&dir.display().to_string()).map(drop)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Arc::new(App::new()))
+        .manage(Arc::new(Startup::default()))
+        .setup(|app| {
+            let startup = Arc::clone(&app.state::<Arc<Startup>>());
+            // Phones and tablets have no folders to choose from: games live
+            // in one database inside the app's own storage.
+            if cfg!(mobile) {
+                let handle = app.handle().clone();
+                let state = Arc::clone(&app.state::<Arc<App>>());
+                std::thread::spawn(move || {
+                    // Whatever happens, start-up finishes, or every
+                    // database command would wait for ever.
+                    let error =
+                        catch_unwind(AssertUnwindSafe(|| open_phone_database(&handle, &state)))
+                            .unwrap_or_else(|_| Err("Opening the games database failed.".into()))
+                            .err();
+                    if let Some(e) = &error {
+                        eprintln!("could not open the games database: {e}");
+                    }
+                    startup.finish(error);
+                });
+            } else {
+                startup.finish(None);
+            }
+            #[cfg(target_os = "ios")]
+            if let Some(window) = app.get_webview_window("main") {
+                fill_screen_on_ios(&window);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![api])
+        .run(tauri::generate_context!())
+        .expect("error while running 4 Knights");
+}
+
+/// Lets the page draw edge to edge and handle the safe areas itself (it
+/// uses `env(safe-area-inset-*)`). With UIKit's automatic inset
+/// adjustment the page is drawn from the top but touches are shifted by
+/// the inset, so taps near the bottom miss.
+#[cfg(target_os = "ios")]
+fn fill_screen_on_ios(window: &tauri::WebviewWindow) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let _ = window.with_webview(|webview| unsafe {
+        let wk = webview.inner() as *mut AnyObject;
+        let scroll: *mut AnyObject = msg_send![wk, scrollView];
+        // UIScrollViewContentInsetAdjustmentBehaviorNever
+        let _: () = msg_send![scroll, setContentInsetAdjustmentBehavior: 2isize];
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn commands_wait_for_start_up_and_see_its_error() {
+        let startup = Arc::new(Startup::default());
+        let waiter = {
+            let startup = Arc::clone(&startup);
+            std::thread::spawn(move || startup.wait())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiter.is_finished());
+        startup.finish(Some("disk full".into()));
+        assert_eq!(waiter.join().unwrap().as_deref(), Some("disk full"));
+        assert_eq!(startup.wait().as_deref(), Some("disk full"));
+    }
+
+    #[test]
+    fn only_commands_that_never_touch_the_database_skip_the_wait() {
+        for cmd in ["position", "play", "analyse", "bot_move", "info"] {
+            assert!(needs_no_database(cmd), "{cmd}");
+        }
+        for cmd in [
+            "database_info",
+            "open_database",
+            "tree",
+            "puzzles",
+            "startup_error",
+            "a_new_command",
+        ] {
+            assert!(!needs_no_database(cmd), "{cmd}");
+        }
+    }
+}

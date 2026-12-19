@@ -1,0 +1,134 @@
+//! Per-game summary records kept in memory (8 bytes each) so the opening
+//! tree and filters can aggregate millions of games without SQL.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum GameResult {
+    #[default]
+    Unknown = 0,
+    WhiteWins = 1,
+    BlackWins = 2,
+    Draw = 3,
+}
+
+impl GameResult {
+    pub fn from_pgn(s: &str) -> GameResult {
+        match s.trim() {
+            "1-0" => GameResult::WhiteWins,
+            "0-1" => GameResult::BlackWins,
+            "1/2-1/2" | "½-½" | "1/2" => GameResult::Draw,
+            _ => GameResult::Unknown,
+        }
+    }
+
+    pub fn as_pgn(self) -> &'static str {
+        match self {
+            GameResult::WhiteWins => "1-0",
+            GameResult::BlackWins => "0-1",
+            GameResult::Draw => "1/2-1/2",
+            GameResult::Unknown => "*",
+        }
+    }
+
+    pub fn from_code(code: u8) -> GameResult {
+        match code {
+            1 => GameResult::WhiteWins,
+            2 => GameResult::BlackWins,
+            3 => GameResult::Draw,
+            _ => GameResult::Unknown,
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+pub(crate) mod flags {
+    /// The main line stopped early at an illegal or unreadable move.
+    pub const TRUNCATED: u8 = 1;
+    /// Comments, NAGs or variations are kept in the annotations table.
+    pub const ANNOTATED: u8 = 2;
+    pub const CHESS960: u8 = 4;
+    pub const CUSTOM_START: u8 = 8;
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GameMeta {
+    pub result: GameResult,
+    pub flags: u8,
+    pub white_elo: u16,
+    pub black_elo: u16,
+    pub year: u16,
+}
+
+impl GameMeta {
+    fn to_bytes(self) -> [u8; 8] {
+        let mut b = [0u8; 8];
+        b[0] = self.result.code();
+        b[1] = self.flags;
+        b[2..4].copy_from_slice(&self.white_elo.to_le_bytes());
+        b[4..6].copy_from_slice(&self.black_elo.to_le_bytes());
+        b[6..8].copy_from_slice(&self.year.to_le_bytes());
+        b
+    }
+
+    fn from_bytes(b: &[u8]) -> GameMeta {
+        GameMeta {
+            result: GameResult::from_code(b[0]),
+            flags: b[1],
+            white_elo: u16::from_le_bytes([b[2], b[3]]),
+            black_elo: u16::from_le_bytes([b[4], b[5]]),
+            year: u16::from_le_bytes([b[6], b[7]]),
+        }
+    }
+}
+
+pub(crate) fn load(path: &Path) -> io::Result<Vec<GameMeta>> {
+    let mut bytes = Vec::new();
+    match File::open(path) {
+        Ok(mut f) => {
+            f.read_to_end(&mut bytes)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    }
+    let (records, _) = bytes.as_chunks::<8>();
+    Ok(records.iter().map(|r| GameMeta::from_bytes(r)).collect())
+}
+
+/// Size of the file in bytes, 0 if there is none. A size that is not a
+/// whole number of records means a write was cut short.
+pub(crate) fn byte_len(path: &Path) -> io::Result<u64> {
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(m.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn append(path: &Path, records: &[GameMeta]) -> io::Result<()> {
+    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut buf = Vec::with_capacity(records.len() * 8);
+    for r in records {
+        buf.extend_from_slice(&r.to_bytes());
+    }
+    f.write_all(&buf)
+}
+
+pub(crate) fn write_all(path: &Path, records: &[GameMeta]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = File::create(&tmp)?;
+        let mut buf = Vec::with_capacity(records.len() * 8);
+        for r in records {
+            buf.extend_from_slice(&r.to_bytes());
+        }
+        f.write_all(&buf)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(tmp, path)
+}

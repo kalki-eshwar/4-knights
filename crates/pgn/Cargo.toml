@@ -1,0 +1,10 @@
+[package]
+name = "sq-pgn"
+description = "PGN reading (streaming, zero-copy), game trees with variations, and PGN writing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sq-rules = { path = "../rules" }

@@ -1,0 +1,318 @@
+//! JSON shapes of command arguments and results.
+
+use serde::{Deserialize, Serialize};
+use sq_db::GameHeader;
+
+#[derive(Deserialize)]
+pub struct PathArgs {
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+pub struct OpenArgs {
+    pub path: String,
+    /// Create the database if the folder is not one yet.
+    #[serde(default)]
+    pub create: bool,
+}
+
+#[derive(Deserialize)]
+pub struct TextArgs {
+    /// File name, for messages.
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct IdArgs {
+    pub id: u32,
+}
+
+#[derive(Deserialize)]
+pub struct FenArgs {
+    pub fen: String,
+}
+
+#[derive(Deserialize)]
+pub struct PlayArgs {
+    pub fen: String,
+    pub uci: String,
+}
+
+#[derive(Deserialize)]
+pub struct GameArgs {
+    pub start_fen: String,
+    #[serde(default)]
+    pub moves: Vec<String>,
+}
+
+/// Ends a game other than on the board.
+#[derive(Deserialize)]
+pub struct EndGameArgs {
+    /// The position the game ended in.
+    pub fen: String,
+    /// "resign", "flag" (ran out of time), "agree" (a draw) or "abort".
+    pub event: String,
+    /// For resign and flag: the side that resigns or ran out of time,
+    /// "w" or "b".
+    #[serde(default)]
+    pub side: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AnalyseArgs {
+    pub fen: String,
+    pub ms: Option<u64>,
+    /// The game that led to `fen`, if any, so the engine knows which
+    /// positions would repeat.
+    #[serde(default)]
+    pub start_fen: Option<String>,
+    #[serde(default)]
+    pub moves: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BotArgs {
+    pub start_fen: String,
+    #[serde(default)]
+    pub moves: Vec<String>,
+    pub level: u8,
+}
+
+#[derive(Deserialize)]
+pub struct PuzzleArgs {
+    pub source: String,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct PuzzleMoveArgs {
+    pub fen: String,
+    pub uci: String,
+    /// The stored solution move, if the solver is still on the stored line.
+    pub expected: Option<String>,
+    /// The stored defence to play after a correct move.
+    pub reply_hint: Option<String>,
+    /// Attacker moves left until mate, including this one.
+    pub remaining: u32,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SearchArgs {
+    pub white: Option<String>,
+    pub black: Option<String>,
+    pub player: Option<String>,
+    pub event: Option<String>,
+    pub result: Option<String>,
+    pub min_elo: Option<u16>,
+    pub year_from: Option<u16>,
+    pub year_to: Option<u16>,
+    pub eco: Option<String>,
+    pub fen: Option<String>,
+    pub material: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DbInfo {
+    pub path: String,
+    pub name: String,
+    pub games: u64,
+    pub players: u64,
+    pub events: u64,
+    pub annotated: u64,
+    pub first_year: Option<u16>,
+    pub last_year: Option<u16>,
+    pub index_positions: u64,
+    pub white_wins: u64,
+    pub draws: u64,
+    pub black_wins: u64,
+}
+
+#[derive(Serialize)]
+pub struct ImportReport {
+    pub file: String,
+    pub games: u64,
+    pub duplicates: u64,
+    pub errors: u64,
+    pub seconds: f64,
+    pub games_per_second: f64,
+    pub database: DbInfo,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct HeaderJson {
+    pub id: u32,
+    pub white: String,
+    pub black: String,
+    pub white_elo: Option<u16>,
+    pub black_elo: Option<u16>,
+    pub event: String,
+    pub site: String,
+    pub date: String,
+    pub round: Option<String>,
+    pub result: String,
+    pub eco: Option<String>,
+    pub plies: u32,
+}
+
+impl From<GameHeader> for HeaderJson {
+    fn from(h: GameHeader) -> HeaderJson {
+        HeaderJson {
+            date: h.date_string(),
+            result: h.result.as_pgn().to_owned(),
+            id: h.id,
+            white: h.white,
+            black: h.black,
+            white_elo: h.white_elo,
+            black_elo: h.black_elo,
+            event: h.event,
+            site: h.site,
+            round: h.round,
+            eco: h.eco,
+            plies: h.plies,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct SearchReport {
+    pub total: usize,
+    pub offset: usize,
+    pub games: Vec<HeaderJson>,
+    pub method: String,
+    pub ms: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct MoveJson {
+    pub uci: String,
+    pub san: String,
+    /// Position after the move.
+    pub fen: String,
+}
+
+#[derive(Serialize)]
+pub struct GameJson {
+    pub header: HeaderJson,
+    pub start_fen: String,
+    pub moves: Vec<MoveJson>,
+    pub pgn: String,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct LegalJson {
+    pub uci: String,
+    pub from: String,
+    pub to: String,
+    pub san: String,
+    pub promotion: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PositionJson {
+    pub fen: String,
+    /// "w" or "b".
+    pub turn: String,
+    pub legal: Vec<LegalJson>,
+    pub check: bool,
+    pub check_square: Option<String>,
+    /// playing, checkmate, stalemate, insufficient, repetition or fifty.
+    /// Kept for the screens that read it; `ending` says the same and more.
+    pub status: String,
+    /// "w" or "b" after a checkmate.
+    pub winner: Option<String>,
+    pub fullmove: u32,
+    /// How the game ended, if it has.
+    pub ending: Option<EndingJson>,
+    /// Whether each side could still checkmate (for the clock: a side whose
+    /// opponent cannot mate draws when its flag falls).
+    pub can_mate: CanMateJson,
+}
+
+/// How a game ended. The one shape every interface shows endings from.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct EndingJson {
+    /// "1-0", "0-1" or "1/2-1/2"; "*" for an aborted game.
+    pub result: String,
+    /// checkmate, stalemate, insufficient_material, threefold_repetition,
+    /// fifty_moves, resignation, timeout, timeout_vs_insufficient_material,
+    /// agreement or aborted.
+    pub termination: String,
+    /// "w" or "b"; null for a draw or an aborted game.
+    pub winner: Option<String>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanMateJson {
+    pub w: bool,
+    pub b: bool,
+}
+
+#[derive(Serialize)]
+pub struct PlayResult {
+    pub uci: String,
+    pub san: String,
+    pub position: PositionJson,
+}
+
+#[derive(Serialize, Default)]
+pub struct TreeJson {
+    pub games: u64,
+    pub ended_here: u64,
+    pub source: String,
+    pub moves: Vec<TreeMoveJson>,
+    pub database_open: bool,
+}
+
+#[derive(Serialize)]
+pub struct TreeMoveJson {
+    pub uci: String,
+    pub san: String,
+    pub games: u64,
+    pub white_wins: u64,
+    pub draws: u64,
+    pub black_wins: u64,
+    /// Score for the side making the move, 0.0-1.0.
+    pub score: Option<f64>,
+    pub avg_elo: Option<u32>,
+    pub last_year: Option<u16>,
+}
+
+#[derive(Serialize)]
+pub struct AnalysisJson {
+    /// Centipawns from White's point of view.
+    pub cp: Option<i32>,
+    /// Mate in N moves from White's point of view (negative: Black mates).
+    pub mate: Option<i32>,
+    /// "+0.35", "#3", "-#2".
+    pub text: String,
+    pub depth: u32,
+    pub nodes: u64,
+    pub ms: f64,
+    pub best_uci: Option<String>,
+    pub best_san: Option<String>,
+    pub pv_uci: Vec<String>,
+    pub pv_san: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BotReply {
+    pub uci: String,
+    pub san: String,
+    pub position: PositionJson,
+}
+
+#[derive(Serialize)]
+pub struct PuzzleMoveResult {
+    pub correct: bool,
+    pub solved: bool,
+    pub san: String,
+    pub fen_after: String,
+    /// The defender's answer, when the puzzle continues.
+    pub reply: Option<MoveJson>,
+    /// Attacker moves left after this exchange.
+    pub remaining: u32,
+}

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/rules", "crates/pgn", "crates/db", "crates/engine", "crates/app", "apps/cli", "apps/server", "apps/client/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+publish = false
+
+# Fast enough to run deep perft and import tests in debug builds.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.sq-rules]
+opt-level = 3
+
+[profile.dev.package.sq-engine]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

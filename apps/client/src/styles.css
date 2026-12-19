@@ -1,0 +1,2609 @@
+/* 4 Knights desktop: design tokens, then layout, then components. */
+
+:root {
+  /* Screen edges taken by system bars and cutouts. Android sets these from
+     the native side (see src/safeArea.ts); elsewhere the browser does. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --sidebar: #e9ecf0;
+  --border: #dde1e6;
+  --text: #1c2430;
+  --text-2: #5c6775;
+  --accent: #2f6f9f;
+  --accent-text: #ffffff;
+  --accent-soft: #dbe8f3;
+  --danger: #b4403a;
+  --success: #2e7d4f;
+  --warning: #a46a12;
+  --sq-light: #dfe4e8;
+  --sq-dark: #8ba2b2;
+  --coord-on-light: #6d8596;
+  --coord-on-dark: #eef2f5;
+  --last-move: rgba(244, 196, 48, 0.42);
+  --selected: rgba(47, 111, 159, 0.42);
+  --target: rgba(24, 38, 52, 0.28);
+  --arrow-engine: rgba(32, 104, 176, 0.78);
+  --arrow-hint: rgba(46, 125, 79, 0.8);
+  --shadow: 0 1px 2px rgba(20, 30, 40, 0.06), 0 2px 8px rgba(20, 30, 40, 0.05);
+  --radius: 10px;
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', 'Cantarell', 'Ubuntu', 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
+  --piece-font: 'Apple Symbols', 'Segoe UI Symbol', 'DejaVu Sans', 'Noto Sans Symbols 2', 'FreeSerif', serif;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #14181d;
+    --surface: #1c2128;
+    --surface-2: #232a32;
+    --sidebar: #181c22;
+    --border: #2d3540;
+    --text: #e4e8ed;
+    --text-2: #97a3b1;
+    --accent: #5d9fd1;
+    --accent-text: #0d1620;
+    --accent-soft: #1f3445;
+    --danger: #e0726b;
+    --success: #5cbf86;
+    --warning: #d9a54a;
+    --sq-light: #c9d2d9;
+    --sq-dark: #6f8798;
+    --coord-on-light: #5f7586;
+    --coord-on-dark: #e3e9ee;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 10px rgba(0, 0, 0, 0.25);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #14181d;
+  --surface: #1c2128;
+  --surface-2: #232a32;
+  --sidebar: #181c22;
+  --border: #2d3540;
+  --text: #e4e8ed;
+  --text-2: #97a3b1;
+  --accent: #5d9fd1;
+  --accent-text: #0d1620;
+  --accent-soft: #1f3445;
+  --danger: #e0726b;
+  --success: #5cbf86;
+  --warning: #d9a54a;
+  --sq-light: #c9d2d9;
+  --sq-dark: #6f8798;
+  --coord-on-light: #5f7586;
+  --coord-on-dark: #e3e9ee;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 10px rgba(0, 0, 0, 0.25);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+html {
+  background: var(--bg);
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+h1 {
+  font-size: 24px;
+  font-weight: 650;
+  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 28px 0 10px;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.small {
+  font-size: 12.5px;
+}
+
+.lead {
+  color: var(--text-2);
+  font-size: 15px;
+  margin: 0 0 20px;
+}
+
+.icon {
+  flex: none;
+  vertical-align: -3px;
+}
+
+/* ---------- Shell ---------- */
+
+.app {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  height: 100%;
+}
+
+.sidebar {
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px 12px;
+  gap: 2px;
+  min-height: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 16px;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-family: var(--piece-font);
+  font-size: 17px;
+  line-height: 1;
+  letter-spacing: 1px;
+  flex: none;
+}
+
+.brand-name {
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  text-align: left;
+}
+
+.nav-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow);
+}
+
+.sidebar-spacer {
+  flex: 1;
+}
+
+.sidebar-db {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.sidebar-db-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-switch {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+
+.theme-switch button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  padding: 4px 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.theme-switch button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.main {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Wide layouts on tablets, and phones turned sideways: keep clear of the
+   status bar, notch and home indicator. All zero on desktop. */
+@media (min-width: 761px) {
+  .sidebar {
+    padding-top: calc(14px + var(--safe-top));
+    padding-left: calc(10px + var(--safe-left));
+    padding-bottom: calc(12px + var(--safe-bottom));
+  }
+
+  .main {
+    padding-top: var(--safe-top);
+    padding-right: var(--safe-right);
+    padding-bottom: var(--safe-bottom);
+  }
+}
+
+.module {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  /* Without this the browser "anchors" the view to content further down,
+     so every new row of notation pushed the board up by one row. */
+  overflow-anchor: none;
+}
+
+.module[hidden] {
+  display: none;
+}
+
+.banner {
+  padding: 10px 20px;
+  font-size: 13px;
+}
+
+.banner.error {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  color: var(--text);
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+/* ---------- Pages ---------- */
+
+.page {
+  padding: 28px 32px 40px;
+}
+
+.page.narrow {
+  max-width: 900px;
+}
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.page-head p {
+  margin: 0;
+}
+
+.head-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.card-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+
+.card.action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s, transform 0.12s;
+}
+
+.card.action .icon {
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.card.action:hover {
+  border-color: var(--accent);
+}
+
+.card.action:active {
+  transform: translateY(1px);
+}
+
+.roadmap {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px 20px;
+}
+
+.roadmap-item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  color: var(--text-2);
+}
+
+.roadmap-item div {
+  display: flex;
+  flex-direction: column;
+}
+
+.roadmap-item strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.footer-note {
+  margin-top: 32px;
+}
+
+/* ---------- Buttons and inputs ---------- */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.button.primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-2);
+}
+
+.button.ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.button.danger {
+  color: var(--danger);
+}
+
+.button.small {
+  padding: 3px 8px;
+  font-size: 12.5px;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  cursor: pointer;
+  color: var(--text);
+}
+
+.icon-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.icon-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+input,
+select {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 9px;
+  min-width: 0;
+}
+
+input:focus,
+select:focus,
+button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.field input,
+.field select {
+  font-size: 13.5px;
+  color: var(--text);
+  width: 100%;
+}
+
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-2);
+  border-radius: 9px;
+}
+
+.segmented button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.segmented button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.segmented.small button {
+  padding: 4px 9px;
+  font-size: 12.5px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 4px 11px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.levels {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+}
+
+.level {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 7px;
+  padding: 6px 0;
+  cursor: pointer;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.level.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.switch input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.tag {
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* ---------- Board workspace ---------- */
+
+.workspace {
+  --side: clamp(320px, 30vw, 430px);
+  --board: min(calc(100vh - 150px), calc(100vw - 196px - var(--side) - 110px));
+  display: grid;
+  grid-template-columns: auto minmax(0, var(--side));
+  justify-content: center;
+  gap: 24px;
+  padding: 20px 24px;
+  height: 100%;
+  min-height: 0;
+}
+
+.board-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.board-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.board-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.controls-gap {
+  flex: 1;
+}
+
+.side-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 4px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.panel.grow {
+  flex: 1 1 200px;
+}
+
+.panel.muted-panel {
+  background: transparent;
+  box-shadow: none;
+  border-style: dashed;
+}
+
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.panel p {
+  margin: 0;
+}
+
+.setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.setting-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.game-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.game-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.result-banner {
+  text-align: center;
+  font-weight: 650;
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  width: var(--board);
+}
+
+/* ---------- Board ---------- */
+
+.board {
+  position: relative;
+  width: var(--board);
+  height: var(--board);
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  border-radius: 6px;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  box-shadow: 0 2px 14px rgba(20, 30, 40, 0.18);
+  flex: none;
+}
+
+.placeholder-board {
+  background: repeating-conic-gradient(var(--sq-light) 0 25%, var(--sq-dark) 0 50%) 0 0 / 25% 25%;
+  opacity: 0.5;
+}
+
+.square {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.square.light {
+  background-color: var(--sq-light);
+  background-image: var(--sq-light-image, none);
+}
+
+.square.dark {
+  background-color: var(--sq-dark);
+  background-image: var(--sq-dark-image, none);
+}
+
+:root[data-coords='off'] .board .coord {
+  display: none;
+}
+
+.square.last::before,
+.square.selected::before,
+.square.flash-bad::before,
+.square.flash-good::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.square.last::before {
+  background: var(--last-move);
+}
+
+.square.selected::before {
+  background: var(--selected);
+}
+
+.square.flash-bad::before {
+  background: rgba(200, 60, 50, 0.5);
+}
+
+/* Boards whose squares are close in colour to a highlight get another
+   one, so a picked-up piece and the move dots stay visible: blue on the
+   Ocean board's blue squares, dark dots on Midnight's dark squares. */
+:root[data-board='ocean'] {
+  --selected: rgba(20, 85, 30, 0.5);
+}
+
+:root[data-board='midnight'] {
+  --selected: rgba(60, 150, 60, 0.55);
+  --target: rgba(240, 244, 248, 0.5);
+}
+
+.square.flash-good::before {
+  background: rgba(60, 170, 100, 0.45);
+}
+
+.square.check {
+  background-image: radial-gradient(circle, rgba(225, 40, 30, 0.95) 0%, rgba(225, 40, 30, 0.55) 35%, transparent 72%);
+}
+
+.target {
+  position: absolute;
+  width: 30%;
+  height: 30%;
+  border-radius: 50%;
+  background: var(--target);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.target.capture {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: radial-gradient(transparent 0 66%, var(--target) 67%);
+}
+
+.coord {
+  position: absolute;
+  font-size: calc(var(--sq) * 0.16);
+  font-weight: 650;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.coord.rank {
+  top: 4%;
+  left: 5%;
+}
+
+.coord.file {
+  bottom: 4%;
+  right: 6%;
+}
+
+.light .coord {
+  color: var(--coord-on-light);
+}
+
+.dark .coord {
+  color: var(--coord-on-dark);
+}
+
+.piece {
+  position: relative;
+  z-index: 3;
+  font-family: var(--piece-font);
+  font-size: calc(var(--sq) * 0.8);
+  line-height: 1;
+  cursor: grab;
+  paint-order: stroke fill;
+  font-variant-emoji: text;
+  transform: translateY(-2%);
+}
+
+.piece.white {
+  color: #fbfbfa;
+  -webkit-text-stroke: calc(var(--sq) * 0.045) #1f2429;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.18));
+}
+
+.piece.black {
+  color: #20262c;
+  -webkit-text-stroke: calc(var(--sq) * 0.045) #20262c;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.22));
+}
+
+.piece.dragging {
+  position: absolute;
+  width: var(--sq);
+  height: var(--sq);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 30;
+  cursor: grabbing;
+  transform: scale(1.1);
+}
+
+.arrows {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.arrows line.arrow-engine {
+  stroke: var(--arrow-engine);
+}
+
+.arrows path.arrow-engine {
+  fill: var(--arrow-engine);
+}
+
+.arrows line.arrow-hint,
+.arrows line.arrow-good {
+  stroke: var(--arrow-hint);
+}
+
+.arrows path.arrow-hint,
+.arrows path.arrow-good {
+  fill: var(--arrow-hint);
+}
+
+.arrows line.arrow-bad {
+  stroke: rgba(200, 60, 50, 0.8);
+}
+
+.arrows path.arrow-bad {
+  fill: rgba(200, 60, 50, 0.8);
+}
+
+.promotion {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: rgba(15, 20, 25, 0.38);
+}
+
+.promotion-cancel {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+}
+
+.promotion-choices {
+  position: absolute;
+  z-index: 1;
+  width: var(--sq);
+  display: flex;
+}
+
+.promotion-choice {
+  width: var(--sq);
+  height: var(--sq);
+  border: 0;
+  border-radius: 50%;
+  background: #f3f4f5;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  font-size: calc(var(--sq) * 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: none;
+}
+
+.promotion-choice:hover {
+  background: #ffffff;
+  outline: 3px solid var(--accent);
+}
+
+.evalbar {
+  position: relative;
+  width: 22px;
+  height: var(--board);
+  border-radius: 5px;
+  overflow: hidden;
+  background: #2a3036;
+  box-shadow: 0 0 0 1px var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  flex: none;
+}
+
+.evalbar.flipped {
+  justify-content: flex-start;
+}
+
+.evalbar-white {
+  background: #f2f3f4;
+  transition: height 0.35s ease;
+}
+
+.evalbar-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.evalbar:not(.flipped) .evalbar-text.on-white,
+.evalbar.flipped .evalbar-text.on-black {
+  bottom: 4px;
+}
+
+.evalbar:not(.flipped) .evalbar-text.on-black,
+.evalbar.flipped .evalbar-text.on-white {
+  top: 4px;
+}
+
+.evalbar-text.on-white {
+  color: #20262c;
+}
+
+.evalbar-text.on-black {
+  color: #eef0f2;
+}
+
+/* ---------- Move list, engine, tree ---------- */
+
+.movelist {
+  overflow: auto;
+  max-height: 260px;
+  min-height: 60px;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel.grow .movelist {
+  max-height: none;
+  flex: 1;
+}
+
+.move-row {
+  display: grid;
+  grid-template-columns: 40px 1fr 1fr;
+  align-items: center;
+}
+
+.move-row:nth-child(odd) {
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.move-number {
+  color: var(--text-2);
+  font-size: 12.5px;
+  padding-left: 6px;
+}
+
+.move {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.move:disabled {
+  cursor: default;
+  color: inherit;
+}
+
+.move:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.move.current {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.move.placeholder {
+  color: var(--text-2);
+}
+
+.move-result {
+  text-align: center;
+  font-weight: 650;
+  padding: 6px;
+}
+
+.fen-form {
+  display: flex;
+  gap: 6px;
+}
+
+.fen-form input {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.engine {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.engine-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.engine-score {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv {
+  line-height: 1.7;
+  font-size: 13px;
+}
+
+.pv .mine {
+  font-weight: 650;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+th {
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+
+td {
+  padding: 5px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  white-space: nowrap;
+}
+
+.num {
+  text-align: right;
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover td {
+  background: var(--surface-2);
+}
+
+.tree {
+  font-size: 13px;
+}
+
+.panel.grow .tree {
+  display: block;
+  overflow: auto;
+}
+
+.tree-move {
+  font-weight: 650;
+}
+
+.resultbar {
+  display: flex;
+  width: 100%;
+  min-width: 70px;
+  height: 10px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.rb-w {
+  background: #f4f5f6;
+}
+
+.rb-d {
+  background: #a3adb7;
+}
+
+.rb-b {
+  background: #2b3137;
+}
+
+/* ---------- Database ---------- */
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 10px;
+  align-items: end;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.filter-actions {
+  display: flex;
+  gap: 6px;
+  grid-column: span 2;
+}
+
+.results-head {
+  min-height: 22px;
+  margin-bottom: 4px;
+}
+
+.table-wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* The games table is wider than a tablet in portrait: scroll, don't clip. */
+  overflow-x: auto;
+}
+
+.games td {
+  font-size: 13px;
+}
+
+.games .result {
+  font-weight: 600;
+}
+
+.ellipsis {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.load-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+}
+
+.table-wrap .empty {
+  padding: 16px;
+}
+
+/* ---------- Play ---------- */
+
+.player-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: var(--board);
+  min-height: 36px;
+}
+
+.player-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid #2b3137;
+  vertical-align: -1px;
+}
+
+.dot.w {
+  background: #fbfbfa;
+}
+
+.dot.b {
+  background: #20262c;
+}
+
+.clock {
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 650;
+  padding: 3px 12px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  min-width: 92px;
+  text-align: right;
+}
+
+.clock.running {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.clock.low.running {
+  box-shadow: inset 0 0 0 2px var(--danger);
+  color: var(--danger);
+}
+
+/* ---------- Tactics ---------- */
+
+.prompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.prompt.solved {
+  background: color-mix(in srgb, var(--success) 16%, var(--surface));
+  color: var(--success);
+}
+
+.prompt.wrong {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  color: var(--danger);
+}
+
+.prompt.revealed {
+  font-size: 14px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.stats div {
+  display: flex;
+  flex-direction: column;
+}
+
+.stat {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Toasts ---------- */
+
+.toasts {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 100;
+  max-width: 420px;
+  /* Notices never take a tap meant for the game buttons under them. */
+  pointer-events: none;
+}
+
+.toast {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+  font-size: 13px;
+  animation: toast-in 0.18s ease-out;
+}
+
+.toast.error {
+  border-left-color: var(--danger);
+}
+
+.toast.success {
+  border-left-color: var(--success);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ---------- Phones (and narrow windows) ---------- */
+
+.narrow-only {
+  display: none;
+}
+
+/* ---------- Online ---------- */
+
+.online-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.online-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.server-form,
+.challenge-form,
+.chat-form {
+  display: flex;
+  gap: 8px;
+}
+
+.server-form input,
+.challenge-form input,
+.chat-form input {
+  flex: 1;
+}
+
+.challenge-form {
+  margin-top: 4px;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-form .button {
+  align-self: flex-start;
+}
+
+.tag.good {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, var(--surface));
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.list-row:first-of-type {
+  border-top: 0;
+}
+
+.list-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rating-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rating-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.rating-diff {
+  font-size: 12px;
+  font-weight: 650;
+  margin-left: 6px;
+}
+
+.rating-diff.up {
+  color: var(--success);
+}
+
+.rating-diff.down {
+  color: var(--danger);
+}
+
+.offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.offer span {
+  flex: 1 1 100%;
+  font-weight: 600;
+}
+
+.chat-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  body {
+    font-size: 15px;
+  }
+
+  .narrow-only {
+    display: block;
+  }
+
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  /* The sidebar becomes a tab bar along the bottom. */
+  .sidebar {
+    grid-row: 2;
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 4px calc(4px + var(--safe-right)) calc(4px + var(--safe-bottom)) calc(4px + var(--safe-left));
+    border-right: 0;
+    border-top: 1px solid var(--border);
+    gap: 0;
+  }
+
+  .brand,
+  .sidebar-spacer,
+  .sidebar-db,
+  .sidebar-board,
+  .theme-switch {
+    display: none;
+  }
+
+  .nav-item {
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 2px;
+    font-size: 11px;
+    text-align: center;
+  }
+
+  .nav-item.active {
+    box-shadow: none;
+    background: transparent;
+    color: var(--accent);
+  }
+
+  .main {
+    grid-row: 1;
+    padding-top: var(--safe-top);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+
+  /* Scrolled content must not show through the status bar. */
+  .main::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--safe-top);
+    background: var(--bg);
+    z-index: 20;
+  }
+
+  .page {
+    padding: 18px 16px 28px;
+  }
+
+  h1 {
+    font-size: 22px;
+  }
+
+  .workspace {
+    /* Upright, the panels below keep 330px of the screen; on a phone held
+       sideways that would leave no board at all, so the board keeps at
+       least 260px (less if the screen is lower) and the panels scroll. */
+    --board: min(
+      calc(100vw - 24px - 22px),
+      max(calc(var(--vh) - 330px), min(260px, calc(var(--vh) - 40px)))
+    );
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: auto;
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .board-column,
+  .side-column {
+    width: 100%;
+    align-items: center;
+  }
+
+  .side-column {
+    overflow: visible;
+  }
+
+  .side-column > .panel {
+    width: 100%;
+  }
+
+  .board-row {
+    justify-content: center;
+  }
+
+  .board-controls {
+    width: calc(var(--board) + 22px);
+    /* Seven icons and "New board" are wider than a small phone. */
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .evalbar {
+    width: 14px;
+  }
+
+  .evalbar-text {
+    display: none;
+  }
+
+  .panel.grow {
+    flex: none;
+  }
+
+  .panel.grow .movelist {
+    max-height: 220px;
+  }
+
+  .panel.grow .tree {
+    max-height: 320px;
+  }
+
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .online-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rating-chips {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+  }
+
+  .levels {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  /* iOS zooms into inputs smaller than 16px. */
+  input,
+  select {
+    font-size: 16px !important;
+  }
+
+  .button,
+  .icon-button,
+  .chip,
+  .level {
+    min-height: 40px;
+    touch-action: manipulation;
+  }
+
+  .toasts {
+    left: 12px;
+    right: 12px;
+    bottom: calc(72px + var(--safe-bottom));
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .piece {
+    cursor: default;
+  }
+}
+
+/* ---------- Game layout (Play and Online) ----------
+   Wide: details | board | one panel as tall as the board (clock, name,
+   moves, notices, buttons, name, clock). Medium: board | panel, details
+   underneath. Phones: moves strip, name and clock, board, name and clock,
+   buttons, notices, details. */
+
+.game-host {
+  display: contents;
+}
+
+/* The visible height, for board sizes. Safari before 15.4 has no dvh: with
+   it inside a calc() the board would have no size at all there. */
+:root {
+  --vh: 100vh;
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --vh: 100dvh;
+  }
+}
+
+.game {
+  --table: 300px;
+  --aside: 250px;
+  --gap: 18px;
+  --board: min(
+    calc(100vh - 40px - var(--safe-top) - var(--safe-bottom)),
+    calc(100vw - 196px - var(--aside) - var(--table) - 2 * var(--gap) - 40px - var(--safe-left) - var(--safe-right))
+  );
+  display: grid;
+  grid-template-columns: var(--aside) var(--board) var(--table);
+  grid-template-areas: 'aside board table';
+  column-gap: var(--gap);
+  /* A quick double tap on a game button or an answer must never zoom the
+     page (phones in landscape are wider than the 760px phone rules that
+     set this on buttons). Pinch zoom still works. */
+  touch-action: manipulation;
+  row-gap: var(--gap);
+  justify-content: center;
+  align-items: start;
+  padding: 20px;
+}
+
+.game-aside {
+  grid-area: aside;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-height: var(--board);
+  overflow: auto;
+}
+
+.game-board {
+  grid-area: board;
+  width: var(--board);
+}
+
+.game-table,
+.game-setup {
+  grid-area: table;
+  height: var(--board);
+  min-width: 0;
+}
+
+.game-setup {
+  overflow: auto;
+}
+
+.game-setup > .panel {
+  min-height: 100%;
+}
+
+.game-table {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The panel: name, moves, notices and buttons share one surface; the
+   clocks sit on its edge. */
+.game-table > .player-bar,
+.game-table > .game-moves,
+.game-table > .game-status,
+.game-table > .game-controls {
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.game-table > .player-bar.top {
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius) 0 0 0;
+}
+
+.game-table > .player-bar.top.no-clock {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.game-table > .player-bar.bottom {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 0 var(--radius);
+}
+
+.game-table > .player-bar.bottom.no-clock {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.game-table > .game-moves {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.game-table > .game-moves .movelist {
+  flex: 1;
+  max-height: none;
+  min-height: 0;
+  padding: 4px 6px;
+}
+
+.game-table > .game-status:not(:empty) {
+  border-top: 1px solid var(--border);
+  padding: 10px 12px;
+}
+
+/* The result panel shows the score; the list does not repeat it. */
+.game-table > .game-moves .move-result {
+  display: none;
+}
+
+.game-table > .game-controls {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  min-width: 0;
+  min-height: 42px;
+  /* A long name, a rating, "You" and many captured pieces stay inside the
+     panel; the name gives way first (ellipsis). */
+  overflow: hidden;
+}
+
+.player-bar-name {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.player-bar-rating {
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.material {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.material-piece {
+  font-family: var(--piece-font);
+  font-size: 15px;
+  line-height: 1;
+  margin-right: -2px;
+}
+
+.material-lead {
+  font-size: 12.5px;
+  font-weight: 650;
+  margin-left: 6px;
+}
+
+.game-clock {
+  align-self: flex-end;
+  font-family: var(--mono);
+  font-size: 30px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 8px 14px;
+  min-width: 128px;
+  text-align: right;
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+
+.game-clock.top {
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.game-clock.bottom {
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.game-clock.running {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.game-clock.low.running {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.move-nav {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.move-nav .icon-button {
+  flex: 1;
+  border-radius: 0;
+  height: 34px;
+}
+
+.game-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.game-status .offer {
+  margin: 0;
+}
+
+.your-move {
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.game-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.game-result strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-result > span:first-of-type {
+  font-weight: 600;
+}
+
+.game-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  min-height: 52px;
+}
+
+.game-actions {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.game-actions .button {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.game-action {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.game-action:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.game-action.danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.game-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.game-action-glyph {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* A question replaces the game buttons. "Keep playing" (first in the
+   markup) takes the whole row where the buttons were, so a second tap on
+   the button that asked lands on it; the question and its answers take the
+   row the question adds. In the side panel the question grows upwards (the
+   moves above give it room), so "Keep playing" is the bottom row; on phones
+   it grows downwards, and the phone layout flips the order. */
+.game-controls.asking {
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+}
+
+.asking-cancel {
+  width: 100%;
+}
+
+.asking-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.asking-question {
+  flex: 1 1 auto;
+  font-weight: 650;
+}
+
+.asking-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.asking-answers .button {
+  flex: 1 1 auto;
+}
+
+.nav-narrow {
+  display: none;
+}
+
+.game-info-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.game-info-head > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.game-chat .chat-lines {
+  max-height: 260px;
+}
+
+/* Board picker */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(10, 14, 18, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(16px + var(--safe-top)) 16px calc(16px + var(--safe-bottom));
+}
+
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28);
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  outline: none;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 16px;
+}
+
+.board-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 10px;
+}
+
+.board-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.board-swatch:hover {
+  background: var(--surface-2);
+}
+
+.board-swatch.active {
+  border-color: var(--accent);
+}
+
+.swatch-board {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  overflow: hidden;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+.swatch-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+/* Medium widths: board and panel, details underneath. */
+@media (max-width: 1299px) {
+  .game {
+    --table: 280px;
+    --board: min(
+      calc(100vh - 40px - var(--safe-top) - var(--safe-bottom)),
+      calc(100vw - 196px - var(--table) - var(--gap) - 40px - var(--safe-left) - var(--safe-right))
+    );
+    grid-template-columns: var(--board) var(--table);
+    grid-template-areas:
+      'board table'
+      'aside aside';
+  }
+
+  .game-aside {
+    max-height: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .game-aside > .panel {
+    flex: 1 1 260px;
+  }
+}
+
+/* Narrow: everything in one column around the board. Phones, and
+   tablets held upright. Not phones held sideways (too short: the board
+   would run off the screen); see the short-landscape rules below. */
+@media (max-width: 979px) and (orientation: portrait), (max-width: 760px) and (min-height: 521px) {
+  /* Here the question grows downwards from where the buttons were. */
+  .game-controls.asking {
+    flex-direction: column;
+  }
+
+  .game {
+    --board: min(
+      calc(100vw - 196px - 32px - var(--safe-left) - var(--safe-right)),
+      max(260px, calc(var(--vh) - 250px - var(--safe-top) - var(--safe-bottom)))
+    );
+    width: var(--board);
+    margin: 0 auto;
+    padding: 12px 0 20px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'moves moves'
+      'user-top clock-top'
+      'board board'
+      'user-bottom clock-bottom'
+      'controls controls'
+      'status status'
+      'aside aside';
+    row-gap: 0;
+    column-gap: 8px;
+  }
+
+  .game.game-with-setup {
+    grid-template-areas:
+      'board board'
+      'setup setup'
+      'aside aside';
+    row-gap: 14px;
+  }
+
+  .game-table {
+    display: contents;
+  }
+
+  .game-setup {
+    grid-area: setup;
+    height: auto;
+    overflow: visible;
+  }
+
+  .game-table > .player-bar,
+  .game-table > .player-bar.top,
+  .game-table > .player-bar.bottom,
+  .game-table > .game-moves,
+  .game-table > .game-status,
+  .game-table > .game-controls {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .game-clock.top {
+    grid-area: clock-top;
+  }
+
+  .game-clock.bottom {
+    grid-area: clock-bottom;
+  }
+
+  .player-bar.top {
+    grid-area: user-top;
+  }
+
+  .player-bar.bottom {
+    grid-area: user-bottom;
+  }
+
+  .game-table > .game-moves {
+    grid-area: moves;
+    border: 0;
+  }
+
+  .game-table > .game-status {
+    grid-area: status;
+  }
+
+  .game-table > .game-status:not(:empty) {
+    border: 0;
+    padding: 8px 2px;
+  }
+
+  .game-table > .game-controls {
+    grid-area: controls;
+    border: 0;
+    padding: 4px 0;
+  }
+
+  .game-aside {
+    grid-area: aside;
+    max-height: none;
+    overflow: visible;
+    margin-top: 12px;
+  }
+
+  .player-bar {
+    padding: 0 2px;
+    /* Fixed, so a note ("thinking…") or captured pieces never move the
+       board. */
+    height: 40px;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .game-clock {
+    align-self: center;
+    font-size: 22px;
+    min-width: 96px;
+    padding: 6px 10px;
+    border: 0;
+  }
+
+  .game-clock.top,
+  .game-clock.bottom {
+    border-radius: 7px;
+  }
+
+  /* The moves as one strip that scrolls sideways. */
+  .game-moves .nav-wide {
+    display: none;
+  }
+
+  .nav-narrow {
+    display: flex;
+    border: 0;
+    flex: none;
+  }
+
+  .nav-narrow .icon-button {
+    width: 38px;
+    height: 40px;
+    flex: none;
+    border-radius: 7px;
+  }
+
+  /* As specific as the wide-screen rule it replaces, whose `flex: 1` would
+     otherwise size the strip by its content. */
+  .game-table > .game-moves .movelist {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    /* A fixed height: the first move must not make the strip taller and
+       push the board down. */
+    flex: none;
+    height: 38px;
+    max-height: none;
+    min-height: 0;
+    padding: 0;
+    scrollbar-width: none;
+    white-space: nowrap;
+    background: var(--surface-2);
+    border-radius: 8px;
+  }
+
+  .game-moves .movelist::-webkit-scrollbar {
+    display: none;
+  }
+
+  .game-moves .move-row {
+    display: contents;
+  }
+
+  .game-moves .move-number {
+    padding: 0 0 0 8px;
+  }
+
+  .game-moves .move {
+    padding: 3px 6px;
+    line-height: 1.35;
+    flex: none;
+  }
+
+  .game-moves .move.placeholder {
+    display: none;
+  }
+
+  .game-moves .movelist > p {
+    margin: 0;
+    padding: 0 10px;
+  }
+
+  .game-table > .game-moves .move-result {
+    display: block;
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 760px) and (min-height: 521px), (max-width: 760px) and (orientation: portrait) {
+  .game {
+    --board: min(
+      calc(100vw - 16px - var(--safe-left) - var(--safe-right)),
+      max(260px, calc(var(--vh) - 250px - var(--safe-top) - var(--safe-bottom)))
+    );
+    padding-top: 8px;
+  }
+
+  .game-action {
+    height: 44px;
+  }
+}
+
+.tagline {
+  margin: 0 0 6px;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.board-style-button {
+  margin-top: 10px;
+}
+
+/* ---------- Short landscape screens (phones held sideways) ----------
+   Too short for the bottom tab bar (or the full sidebar) and for the board
+   with everything stacked around it. The sidebar becomes a rail of icons
+   (the labels stay for screen readers), and a game puts the board beside
+   the panel, as on wide screens, as tall as the screen allows. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app {
+    grid-template-columns: calc(56px + var(--safe-left)) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    grid-row: 1;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 2px;
+    padding: calc(6px + var(--safe-top)) 6px calc(6px + var(--safe-bottom)) calc(6px + var(--safe-left));
+    border-top: 0;
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+  }
+
+  .brand,
+  .sidebar-db {
+    display: none;
+  }
+
+  .sidebar-spacer {
+    display: block;
+  }
+
+  .nav-item {
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 0;
+    padding: 10px 0;
+  }
+
+  .nav-item > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .nav-item.active {
+    box-shadow: none;
+    background: var(--surface);
+    color: var(--accent);
+  }
+
+  .theme-switch {
+    flex-direction: column;
+  }
+
+  .main {
+    grid-row: 1;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0;
+  }
+
+  .main::before {
+    display: none;
+  }
+
+  .toasts {
+    bottom: calc(12px + var(--safe-bottom));
+  }
+
+  .game {
+    --gap: 10px;
+    --board: min(
+      calc(var(--vh) - 16px - var(--safe-top) - var(--safe-bottom)),
+      calc(100vw - 56px - var(--safe-left) - var(--safe-right) - 16px - var(--gap) - 210px)
+    );
+    width: auto;
+    margin: 0;
+    padding: 8px;
+    grid-template-columns: var(--board) minmax(210px, 300px);
+    grid-template-areas:
+      'board table'
+      'aside aside';
+    row-gap: 16px;
+  }
+
+  .game-clock {
+    font-size: 20px;
+    padding: 5px 10px;
+    min-width: 92px;
+  }
+
+  .player-bar {
+    padding: 4px 10px;
+    min-height: 34px;
+  }
+
+  .move-nav .icon-button {
+    height: 30px;
+    min-height: 0;
+  }
+
+  .game-controls {
+    min-height: 46px;
+    padding: 3px;
+  }
+
+  .game-action {
+    height: 40px;
+  }
+
+  .game-table > .game-status:not(:empty) {
+    padding: 6px 10px;
+  }
+
+  .game-result strong {
+    font-size: 17px;
+  }
+}

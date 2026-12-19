@@ -1,0 +1,9 @@
+[package]
+name = "sq-rules"
+description = "Chess rules: positions, legal moves, FEN, SAN, UCI notation and hashing (standard chess and Chess960)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,2003 @@
+//! The application API: every feature the user interface needs, as named
+//! JSON commands. The desktop app calls it through one Tauri command and
+//! the local HTTP bridge (`sq serve`) through `POST /api/<command>`, so the
+//! interface behaves the same in the desktop window and in a browser.
+//! Positions travel as FEN and moves as UCI strings.
+
+mod puzzles;
+mod types;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sq_db::{Database, GameResult, ImportOptions, Material, Query, SearchMethod, TreeSource};
+use sq_engine::{BOT_LEVELS, Limits, Score, bot_move, longest_defence, mates_within, search};
+use sq_rules::{Color, Ending, Game, Move, Position, Termination, can_checkmate};
+
+pub use puzzles::{Puzzle, mine_puzzles, starter_puzzles};
+pub use types::*;
+
+/// Product name shown in the interface.
+pub const PRODUCT_NAME: &str = "4 Knights";
+
+/// How long a database command waits for the one using the database before
+/// answering that it is busy. Long commands (an import, a search through
+/// every game) hold the database for minutes on a big one; waiting for
+/// them would leave the interface hanging and, in `sq serve`, tie up a
+/// connection per request.
+const DB_WAIT: Duration = Duration::from_secs(2);
+
+/// What a command holding the database may be doing for minutes; behind
+/// anything else (a search, a game, the opening tree) a command waits its
+/// turn, up to [`SHORT_WAIT`], rather than hearing that the database is busy.
+const LONG_TASKS: [&str; 2] = ["importing games", "looking for puzzles"];
+
+/// The longest a command waits behind a short one: a search through every
+/// game of a big database takes seconds, not minutes.
+const SHORT_WAIT: Duration = Duration::from_secs(60);
+
+/// The application state, shared by every thread that runs commands.
+///
+/// Locks are taken in this order, never the other way round:
+/// 1. `opening`, for the whole of opening a database;
+/// 2. `db`, for the whole of each database command (see [`DB_WAIT`]);
+/// 3. `db_task` and `analysis`, only to read or swap their value.
+#[derive(Default)]
+pub struct App {
+    /// Held while a database is opened, so that one folder is never opened
+    /// twice at once: two `Database`s on one folder each repair and rewrite
+    /// its index and summary files, and delete each other's temporary ones.
+    opening: Mutex<()>,
+    db: Mutex<Option<Database>>,
+    /// What the command holding `db` is doing, for the busy message.
+    db_task: Mutex<Option<&'static str>>,
+    /// Stop flag of the analysis in progress; a new analysis stops it.
+    analysis: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+/// Locks a mutex whose value stays valid whatever a panicking holder was
+/// doing (a flag or a label).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Clears the busy label when the command that set it ends, panics included.
+struct Busy<'a>(&'a Mutex<Option<&'static str>>);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+/// The folder or file `path` names. It must be a full path, though `~` at
+/// the start stands for the home folder: a relative path would be taken
+/// from whatever folder the program happened to start in (`/` for a Mac
+/// app, `System32` for a Windows one, wherever `sq serve` was started), and
+/// `~` is not expanded by anything else here, so `~/games` would become a
+/// folder named `~`.
+fn full_path(path: &str) -> Result<PathBuf, String> {
+    if path.trim().is_empty() {
+        return Err("No path was given.".into());
+    }
+    let expanded = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            let home = std::env::home_dir()
+                .filter(|h| h.is_absolute())
+                .ok_or("The home folder is not known; give the full path instead of ~.")?;
+            let rest = rest.trim_start_matches(std::path::is_separator);
+            if rest.is_empty() {
+                home
+            } else {
+                home.join(rest)
+            }
+        }
+        _ => PathBuf::from(path),
+    };
+    if !expanded.is_absolute() {
+        return Err(format!(
+            "{path} is not a full path. Give the whole path, from the top folder."
+        ));
+    }
+    Ok(expanded)
+}
+
+/// Whether `a` and `b` are the same folder, through links and different
+/// spellings (`/a/./b`, a symbolic link) when both exist.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Whether `dir` holds nothing a new database could get mixed up with:
+/// it is missing, or has only hidden files (`.DS_Store`, say).
+fn empty_or_missing(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .all(|e| e.file_name().to_string_lossy().starts_with('.')),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
+    serde_json::from_value(args).map_err(|e| format!("bad arguments: {e}"))
+}
+
+fn to_json<T: serde::Serialize>(v: T) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+fn fen_position(fen: &str) -> Result<Position, String> {
+    Position::from_fen(fen).map_err(|e| format!("bad FEN: {e}"))
+}
+
+fn uci_move(pos: &Position, uci: &str) -> Result<Move, String> {
+    pos.parse_uci(uci).map_err(|e| format!("{uci}: {e}"))
+}
+
+pub(crate) fn color_code(c: Color) -> String {
+    if c.is_white() { "w" } else { "b" }.to_owned()
+}
+
+fn parse_color(s: &str) -> Option<Color> {
+    match s {
+        "w" | "white" => Some(Color::White),
+        "b" | "black" => Some(Color::Black),
+        _ => None,
+    }
+}
+
+impl From<Ending> for EndingJson {
+    fn from(e: Ending) -> EndingJson {
+        EndingJson {
+            result: e.result_str().to_owned(),
+            termination: e.termination().code().to_owned(),
+            winner: e.winner().map(color_code),
+        }
+    }
+}
+
+/// Board state and legal moves of `pos`, with the ending the position
+/// decides on its own: checkmate, stalemate, insufficient material or the
+/// fifty-move rule. When the moves that led here are known, use
+/// [`game_json`] so that repetitions count too.
+pub fn position_json(pos: &Position) -> PositionJson {
+    board_json(pos, Ending::of_position(pos))
+}
+
+/// Board state of a game's current position, with the game's ending
+/// (threefold repetition over the whole game included).
+pub fn game_json(game: &Game) -> PositionJson {
+    board_json(game.position(), game.ending())
+}
+
+fn board_json(pos: &Position, ending: Option<Ending>) -> PositionJson {
+    let legal: Vec<LegalJson> = pos
+        .legal_moves()
+        .iter()
+        .map(|&m| {
+            let uci = pos.uci(m);
+            LegalJson {
+                from: uci[0..2].to_owned(),
+                to: uci[2..4].to_owned(),
+                promotion: m
+                    .promotion_role()
+                    .map(|r| r.char().to_ascii_lowercase().to_string()),
+                san: pos.san(m),
+                uci,
+            }
+        })
+        .collect();
+    let check = pos.is_check();
+    // The older status words, for the screens that read them. Only the
+    // board decides these.
+    let board = ending.filter(|e| e.termination().is_board());
+    let status = match board.map(Ending::termination) {
+        Some(Termination::Checkmate) => "checkmate",
+        Some(Termination::Stalemate) => "stalemate",
+        Some(Termination::InsufficientMaterial) => "insufficient",
+        Some(Termination::ThreefoldRepetition) => "repetition",
+        Some(Termination::FiftyMoves) => "fifty",
+        _ => "playing",
+    };
+    PositionJson {
+        fen: pos.to_fen(),
+        turn: color_code(pos.turn()),
+        check_square: check.then(|| pos.king(pos.turn()).to_string()),
+        legal,
+        check,
+        status: status.to_owned(),
+        winner: board.and_then(Ending::winner).map(color_code),
+        fullmove: pos.fullmoves(),
+        ending: ending.map(EndingJson::from),
+        can_mate: CanMateJson {
+            w: can_checkmate(pos, Color::White),
+            b: can_checkmate(pos, Color::Black),
+        },
+    }
+}
+
+fn score_json(score: Score, turn: Color) -> (Option<i32>, Option<i32>, String) {
+    // Report from White's point of view, as boards usually display it.
+    let sign = if turn.is_white() { 1 } else { -1 };
+    match score {
+        Score::Cp(cp) => {
+            let w = cp * sign;
+            (Some(w), None, format!("{:+.2}", w as f64 / 100.0))
+        }
+        Score::Mate(n) => {
+            let w = n * sign;
+            (
+                None,
+                Some(w),
+                if w >= 0 {
+                    format!("#{}", w.abs())
+                } else {
+                    format!("-#{}", w.abs())
+                },
+            )
+        }
+    }
+}
+
+/// Replays `moves` (UCI) from `start`, returning every position on the way.
+fn replay(start_fen: &str, moves: &[String]) -> Result<Vec<Position>, String> {
+    let mut positions = vec![fen_position(start_fen)?];
+    for uci in moves {
+        let pos = positions.last().expect("non-empty");
+        let m = uci_move(pos, uci)?;
+        positions.push(pos.after(m));
+    }
+    Ok(positions)
+}
+
+/// Replays a game: `moves` (UCI) from `start_fen`, ending it when the
+/// board does. A move after the game has ended is an error.
+fn replay_game(start_fen: &str, moves: &[String]) -> Result<Game, String> {
+    let mut game = Game::new(fen_position(start_fen)?);
+    for (played, uci) in moves.iter().enumerate() {
+        if let Some(ending) = game.ending() {
+            return Err(format!(
+                "{uci}: the game was already over after {played} moves ({}).",
+                ending.termination().name()
+            ));
+        }
+        let m = uci_move(game.position(), uci)?;
+        game.play(m).map_err(|e| format!("{uci}: {e}"))?;
+    }
+    Ok(game)
+}
+
+/// Ends a game other than on the board: by resigning, running out of time,
+/// agreeing a draw or aborting.
+pub fn end_game(a: EndGameArgs) -> Result<EndingJson, String> {
+    let pos = fen_position(&a.fen)?;
+    let side = match a.side.as_deref() {
+        None => None,
+        Some(s) => Some(
+            parse_color(s).ok_or_else(|| format!("side must be \"w\" or \"b\", not \"{s}\"."))?,
+        ),
+    };
+    let side_for =
+        |event: &str| side.ok_or_else(|| format!("{event} needs the side: \"w\" or \"b\"."));
+    let ending = match a.event.as_str() {
+        "resign" => Ending::resignation(side_for("resign")?),
+        "flag" => Ending::timeout(&pos, side_for("flag")?),
+        "agree" => Ending::agreement(),
+        "abort" => Ending::aborted(),
+        other => {
+            return Err(format!(
+                "unknown event '{other}': use resign, flag, agree or abort."
+            ));
+        }
+    };
+    if let Some(over) = Ending::of_position(&pos) {
+        return Err(format!(
+            "The game is already over ({}).",
+            over.termination().name()
+        ));
+    }
+    Ok(ending.into())
+}
+
+impl App {
+    pub fn new() -> App {
+        App::default()
+    }
+
+    /// Runs one command. Errors are user-presentable messages. A bug that
+    /// panics becomes an error for that command; the app, and the open
+    /// database, carry on. Commands may run on many threads at once.
+    pub fn call(&self, command: &str, args: Value) -> Result<Value, String> {
+        catch_unwind(AssertUnwindSafe(|| self.dispatch(command, args))).unwrap_or_else(|panic| {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown".into());
+            Err(format!("Internal error in {command}: {why}"))
+        })
+    }
+
+    fn dispatch(&self, command: &str, args: Value) -> Result<Value, String> {
+        match command {
+            "info" => to_json(self.info()),
+            "open_database" => {
+                let a: OpenArgs = parse(args)?;
+                let dir = full_path(&a.path)?;
+                if !dir.join("games.sqlite").is_file() {
+                    if !a.create {
+                        return Err(format!(
+                            "{} is not a {PRODUCT_NAME} database folder.",
+                            a.path
+                        ));
+                    }
+                    // A new database goes in a new (or empty) folder, not
+                    // among someone's documents.
+                    if !empty_or_missing(&dir) {
+                        return Err(format!(
+                            "{} already exists and is not an empty folder. Choose a new folder for the database.",
+                            a.path
+                        ));
+                    }
+                }
+                to_json(self.open_database(&a.path)?)
+            }
+            "database_info" => to_json(self.database_info()?),
+            "close_database" => {
+                let old = self.lock_db()?.take();
+                drop(old);
+                Ok(Value::Null)
+            }
+            "import_pgn" => {
+                let a: PathArgs = parse(args)?;
+                to_json(self.import_pgn(&a.path)?)
+            }
+            "import_pgn_text" => {
+                let a: TextArgs = parse(args)?;
+                to_json(self.import_pgn_text(&a.name, &a.text)?)
+            }
+            "search_games" => to_json(self.search_games(parse(args)?)?),
+            "load_game" => {
+                let a: IdArgs = parse(args)?;
+                to_json(self.load_game(a.id)?)
+            }
+            "position" => {
+                let a: FenArgs = parse(args)?;
+                to_json(position_json(&fen_position(&a.fen)?))
+            }
+            "play" => {
+                let a: PlayArgs = parse(args)?;
+                let pos = fen_position(&a.fen)?;
+                let m = uci_move(&pos, &a.uci)?;
+                let after = pos.after(m);
+                to_json(PlayResult {
+                    uci: pos.uci(m),
+                    san: pos.san(m),
+                    position: position_json(&after),
+                })
+            }
+            "game_state" => {
+                let a: GameArgs = parse(args)?;
+                to_json(game_json(&replay_game(&a.start_fen, &a.moves)?))
+            }
+            "end_game" => to_json(end_game(parse(args)?)?),
+            "tree" => {
+                let a: FenArgs = parse(args)?;
+                to_json(self.tree(&fen_position(&a.fen)?)?)
+            }
+            "analyse" => to_json(self.analyse(parse(args)?)?),
+            "bot_move" => to_json(self.bot(parse(args)?)?),
+            "puzzles" => {
+                let a: PuzzleArgs = parse(args)?;
+                to_json(self.puzzles(&a)?)
+            }
+            "puzzle_move" => to_json(puzzle_move(parse(args)?)?),
+            other => Err(format!("unknown command '{other}'")),
+        }
+    }
+
+    fn info(&self) -> Value {
+        json!({
+            "name": PRODUCT_NAME,
+            "version": env!("CARGO_PKG_VERSION"),
+            "engine": "Built-in engine",
+            "bot_levels": BOT_LEVELS
+                .iter()
+                .enumerate()
+                .map(|(i, (name, ..))| json!({ "level": i + 1, "name": name }))
+                .collect::<Vec<_>>(),
+            "online_play": true,
+            "start_fen": Position::STARTPOS_FEN,
+        })
+    }
+
+    /// Locks the database, waiting [`DB_WAIT`] at most for a long command
+    /// using it (see [`LONG_TASKS`]); after that the answer is that the
+    /// database is busy, and with what. Behind a short command it waits up
+    /// to [`SHORT_WAIT`], so a second search queues behind the first.
+    fn lock_db(&self) -> Result<MutexGuard<'_, Option<Database>>, String> {
+        let started = Instant::now();
+        let deadline = started + DB_WAIT;
+        let mut pause = Duration::from_millis(1);
+        loop {
+            match self.db.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let mut guard = poisoned.into_inner();
+                    App::recover(&mut guard);
+                    self.db.clear_poison();
+                    return Ok(guard);
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let task = *lock(&self.db_task);
+            let limit = match task {
+                Some(t) if LONG_TASKS.contains(&t) => deadline,
+                _ => started + SHORT_WAIT,
+            };
+            let left = limit.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(match task {
+                    Some(task) => {
+                        format!("The database is busy {task}. Try again when that has finished.")
+                    }
+                    None => "The database is busy. Try again in a moment.".to_owned(),
+                });
+            }
+            std::thread::sleep(pause.min(left));
+            pause = (pause * 2).min(Duration::from_millis(25));
+        }
+    }
+
+    /// A command panicked while using the database, part way through
+    /// changing it: its caches in memory (names, duplicate keys, index
+    /// segments) may no longer match the files, so it is opened again
+    /// from disk. If that fails, no database is open; nor is one created
+    /// in its place if its folder has gone (deleted, or on a drive that
+    /// was ejected).
+    fn recover(slot: &mut Option<Database>) {
+        if let Some(db) = slot.take() {
+            let dir = db.dir().to_owned();
+            drop(db);
+            *slot = Database::open_existing(&dir).ok();
+        }
+    }
+
+    /// Says what the database is doing, for commands that find it busy,
+    /// until the returned guard is dropped. Call it holding `db`.
+    fn busy(&self, task: &'static str) -> Busy<'_> {
+        *lock(&self.db_task) = Some(task);
+        Busy(&self.db_task)
+    }
+
+    /// Runs `f` on the open database; `task` says what it is doing, for
+    /// the commands that have to wait.
+    fn with_db<T>(
+        &self,
+        task: &'static str,
+        f: impl FnOnce(&mut Database) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self.lock_db()?;
+        let db = guard.as_mut().ok_or("No database is open.")?;
+        let _busy = self.busy(task);
+        f(db)
+    }
+
+    fn db_info(db: &Database) -> Result<DbInfo, String> {
+        let s = db.stats().map_err(|e| e.to_string())?;
+        Ok(DbInfo {
+            path: db.dir().display().to_string(),
+            name: db.dir().file_name().map_or_else(
+                || db.dir().display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            games: s.games,
+            players: s.players,
+            events: s.events,
+            annotated: s.annotated,
+            first_year: s.first_year,
+            last_year: s.last_year,
+            index_positions: s.index_keys,
+            white_wins: s.white_wins,
+            draws: s.draws,
+            black_wins: s.black_wins,
+        })
+    }
+
+    /// Opens (or creates) the database in the folder `path`, which must be
+    /// a full path, and makes it the open one. Opening the folder already
+    /// open catches up with it instead of opening it a second time.
+    pub fn open_database(&self, path: &str) -> Result<DbInfo, String> {
+        let dir = full_path(path)?;
+        let _opening = lock(&self.opening);
+        {
+            let mut guard = self.lock_db()?;
+            if let Some(db) = guard.as_mut()
+                && same_folder(db.dir(), &dir)
+            {
+                let _busy = self.busy("catching up with changes");
+                db.refresh().map_err(|e| e.to_string())?;
+                return App::db_info(db);
+            }
+        }
+        // Opening can take a while (repairing the index after a crash):
+        // the database open until now stays usable meanwhile.
+        let db = Database::open(&dir).map_err(|e| e.to_string())?;
+        let info = App::db_info(&db)?;
+        let old = self.lock_db()?.replace(db);
+        drop(old);
+        Ok(info)
+    }
+
+    /// The open database's summary, caught up first with games another
+    /// process (the command-line tool) added since it was opened. When
+    /// nothing changed that costs one query and a directory listing.
+    fn database_info(&self) -> Result<Option<DbInfo>, String> {
+        let mut guard = self.lock_db()?;
+        let Some(db) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let _busy = self.busy("catching up with changes");
+        db.refresh().map_err(|e| e.to_string())?;
+        App::db_info(db).map(Some)
+    }
+
+    pub fn import_pgn(&self, path: &str) -> Result<ImportReport, String> {
+        let file = full_path(path)?;
+        // Only a plain file: a pipe or a device (`/dev/zero`) would never
+        // end, holding the database meanwhile.
+        match std::fs::metadata(&file) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Err(format!("{path} is not a file.")),
+            Err(e) => return Err(format!("{path}: {e}")),
+        }
+        self.with_db("importing games", |db| {
+            let stats = db
+                .import_pgn_file(&file, &ImportOptions::default(), &mut |_| {})
+                .map_err(|e| e.to_string())?;
+            Ok(ImportReport {
+                file: path.to_owned(),
+                games: stats.games,
+                duplicates: stats.duplicates,
+                errors: stats.with_errors,
+                seconds: stats.elapsed.as_secs_f64(),
+                games_per_second: stats.games_per_second(),
+                database: App::db_info(db)?,
+            })
+        })
+    }
+
+    /// Imports PGN text, for platforms where the interface reads the file
+    /// itself (phones, tablets and the browser preview).
+    pub fn import_pgn_text(&self, name: &str, text: &str) -> Result<ImportReport, String> {
+        self.with_db("importing games", |db| {
+            let stats = db
+                .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |_| {})
+                .map_err(|e| e.to_string())?;
+            Ok(ImportReport {
+                file: name.to_owned(),
+                games: stats.games,
+                duplicates: stats.duplicates,
+                errors: stats.with_errors,
+                seconds: stats.elapsed.as_secs_f64(),
+                games_per_second: stats.games_per_second(),
+                database: App::db_info(db)?,
+            })
+        })
+    }
+
+    fn search_games(&self, a: SearchArgs) -> Result<SearchReport, String> {
+        let result = match a.result.as_deref().filter(|r| !r.is_empty()) {
+            None => None,
+            Some(r) => match GameResult::from_pgn(r) {
+                GameResult::Unknown => return Err("Result must be 1-0, 0-1 or 1/2-1/2.".into()),
+                g => Some(g),
+            },
+        };
+        let nonempty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
+        let material = match nonempty(a.material) {
+            Some(m) => Some(m.parse::<Material>().map_err(|e| e.to_string())?),
+            None => None,
+        };
+        let position = match nonempty(a.fen) {
+            Some(f) => Some(fen_position(&f)?),
+            None => None,
+        };
+        let limit = a.limit.unwrap_or(100).min(1000);
+        let offset = a.offset.unwrap_or(0);
+        let query = Query {
+            white: nonempty(a.white),
+            black: nonempty(a.black),
+            player: nonempty(a.player),
+            event: nonempty(a.event),
+            site: None,
+            result,
+            min_elo: a.min_elo,
+            year_from: a.year_from,
+            year_to: a.year_to,
+            eco: nonempty(a.eco),
+            position,
+            deep: false,
+            material,
+            limit: Some(offset.saturating_add(limit)),
+        };
+        self.with_db("searching games", |db| {
+            let started = Instant::now();
+            let r = db.search(&query).map_err(|e| e.to_string())?;
+            let page: Vec<u32> = r.ids.iter().skip(offset).copied().collect();
+            let games = db.headers(&page).map_err(|e| e.to_string())?;
+            Ok(SearchReport {
+                total: r.total,
+                offset,
+                games: games.into_iter().map(HeaderJson::from).collect(),
+                method: match r.method {
+                    SearchMethod::Headers => "headers",
+                    SearchMethod::PositionIndex => "position index",
+                    SearchMethod::Scan => "full scan",
+                }
+                .to_owned(),
+                ms: started.elapsed().as_secs_f64() * 1e3,
+            })
+        })
+    }
+
+    fn load_game(&self, id: u32) -> Result<GameJson, String> {
+        self.with_db("loading a game", |db| {
+            let g = db.game(id).map_err(|e| e.to_string())?;
+            let header = db
+                .headers(&[id])
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+                .ok_or("game not found")?;
+            let mut pos = g.start.clone();
+            let mut moves = Vec::with_capacity(g.moves.len());
+            for &m in &g.moves {
+                let san = pos.san(m);
+                let uci = pos.uci(m);
+                pos.play(m);
+                moves.push(MoveJson {
+                    uci,
+                    san,
+                    fen: pos.to_fen(),
+                });
+            }
+            Ok(GameJson {
+                header: HeaderJson::from(header),
+                start_fen: g.start.to_fen(),
+                moves,
+                pgn: g.to_pgn(),
+                truncated: g.truncated,
+            })
+        })
+    }
+
+    fn tree(&self, pos: &Position) -> Result<TreeJson, String> {
+        let guard = self.lock_db()?;
+        let Some(db) = guard.as_ref() else {
+            return Ok(TreeJson::default());
+        };
+        let _busy = self.busy("reading the opening tree");
+        let tree = db.tree(pos, false).map_err(|e| e.to_string())?;
+        Ok(TreeJson {
+            games: tree.games,
+            ended_here: tree.ended_here,
+            source: match tree.source {
+                TreeSource::Index => "index",
+                TreeSource::Scan => "scan",
+            }
+            .to_owned(),
+            moves: tree
+                .moves
+                .iter()
+                .map(|m| TreeMoveJson {
+                    uci: pos.uci(m.mv),
+                    san: m.san.clone(),
+                    games: m.games,
+                    white_wins: m.white_wins,
+                    draws: m.draws,
+                    black_wins: m.black_wins,
+                    score: m.score_for(pos.turn()),
+                    avg_elo: m.avg_elo(),
+                    last_year: (m.last_year > 0).then_some(m.last_year),
+                })
+                .collect(),
+            database_open: true,
+        })
+    }
+
+    fn analyse(&self, a: AnalyseArgs) -> Result<AnalysisJson, String> {
+        let pos = fen_position(&a.fen)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(previous) = lock(&self.analysis).replace(Arc::clone(&stop)) {
+            previous.store(true, Ordering::Relaxed);
+        }
+        let limits = Limits {
+            depth: 64,
+            time: Some(Duration::from_millis(a.ms.unwrap_or(700).clamp(50, 30_000))),
+            nodes: None,
+            stop: Some(stop),
+        };
+        // Earlier positions of the game, when they lead to this one.
+        let history: Vec<u64> = match &a.start_fen {
+            Some(start) => replay(start, &a.moves)
+                .ok()
+                .filter(|ps| ps.last().is_some_and(|p| p.hash() == pos.hash()))
+                .map(|ps| ps.iter().map(Position::hash).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let info = search(&pos, &history, &limits);
+        let (cp, mate, text) = score_json(info.score, pos.turn());
+        let mut p = pos.clone();
+        let mut pv_san = Vec::new();
+        for &m in &info.pv {
+            pv_san.push(p.san(m));
+            p.play(m);
+        }
+        Ok(AnalysisJson {
+            cp,
+            mate,
+            text,
+            depth: info.depth,
+            nodes: info.nodes,
+            ms: info.elapsed.as_secs_f64() * 1e3,
+            best_uci: info.best.map(|m| pos.uci(m)),
+            best_san: info.best.map(|m| pos.san(m)),
+            pv_uci: info
+                .pv
+                .iter()
+                .scan(pos.clone(), |p, &m| {
+                    let u = p.uci(m);
+                    p.play(m);
+                    Some(u)
+                })
+                .collect(),
+            pv_san,
+        })
+    }
+
+    fn bot(&self, a: BotArgs) -> Result<BotReply, String> {
+        let mut game = replay_game(&a.start_fen, &a.moves)?;
+        // A drawn game is over too, though moves remain on the board.
+        if game.is_over() {
+            return Err("The game is over.".into());
+        }
+        let pos = game.position().clone();
+        let history: Vec<u64> = game.positions().iter().map(Position::hash).collect();
+        let m = bot_move(&pos, &history, a.level).ok_or("The game is over.")?;
+        game.play(m).map_err(|e| e.to_string())?;
+        Ok(BotReply {
+            uci: pos.uci(m),
+            san: pos.san(m),
+            position: game_json(&game),
+        })
+    }
+
+    fn puzzles(&self, a: &PuzzleArgs) -> Result<Vec<Puzzle>, String> {
+        let limit = a.limit.unwrap_or(50).clamp(1, 500);
+        match a.source.as_str() {
+            "starter" => Ok(starter_puzzles()),
+            "database" => self.with_db("looking for puzzles", |db| {
+                mine_puzzles(db, limit).map_err(|e| e.to_string())
+            }),
+            other => Err(format!("unknown puzzle source '{other}'")),
+        }
+    }
+}
+
+/// Longest mate a puzzle may ask for: puzzles are found and stored as mate
+/// in 3 or less, and the check below is an exponential search.
+const MAX_PUZZLE_MOVES: u32 = 3;
+
+/// Checks a move in a mate puzzle. Any move that still forces mate in the
+/// remaining number of moves counts as correct, not only the stored one.
+pub fn puzzle_move(a: PuzzleMoveArgs) -> Result<PuzzleMoveResult, String> {
+    // Mate puzzles here are at most a few moves; more would make the check
+    // below an exponential search.
+    if !(1..=MAX_PUZZLE_MOVES).contains(&a.remaining) {
+        return Err(format!(
+            "A puzzle needs 1 to {MAX_PUZZLE_MOVES} moves to go, not {}.",
+            a.remaining
+        ));
+    }
+    let pos = fen_position(&a.fen)?;
+    let m = uci_move(&pos, &a.uci)?;
+    let after = pos.after(m);
+    let san = pos.san(m);
+    let solved = after.is_checkmate();
+    let on_line = a.expected.as_deref() == Some(pos.uci(m).as_str());
+    // With one move to go only mate will do, whatever the stored line says.
+    let correct = solved || (a.remaining > 1 && (on_line || mates_within(&after, a.remaining)));
+    if !correct || solved {
+        return Ok(PuzzleMoveResult {
+            correct,
+            solved,
+            san,
+            fen_after: after.to_fen(),
+            reply: None,
+            remaining: a.remaining,
+        });
+    }
+    // The defence: the stored reply after the stored move; after any other
+    // move, the reply that holds out longest (the stored one belongs to a
+    // different line, and the solver must beat every defence).
+    let reply = on_line
+        .then(|| {
+            a.reply_hint
+                .as_deref()
+                .and_then(|u| after.parse_uci(u).ok())
+        })
+        .flatten()
+        .or_else(|| longest_defence(&after, a.remaining - 1))
+        .ok_or("no reply available")?;
+    let after_reply = after.after(reply);
+    Ok(PuzzleMoveResult {
+        correct: true,
+        solved: false,
+        san,
+        fen_after: after.to_fen(),
+        reply: Some(MoveJson {
+            uci: after.uci(reply),
+            san: after.san(reply),
+            fen: after_reply.to_fen(),
+        }),
+        remaining: a.remaining - 1,
+    })
+}
+
+/// Result string ("1-0", "0-1" or "1/2-1/2") for a position the board has
+/// decided, for the interface.
+pub fn outcome_text(pos: &Position) -> Option<&'static str> {
+    Ending::of_position(pos).map(Ending::result_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_and_moves() {
+        let app = App::new();
+        let p = app
+            .call("position", json!({ "fen": Position::STARTPOS_FEN }))
+            .unwrap();
+        assert_eq!(p["legal"].as_array().unwrap().len(), 20);
+        assert_eq!(p["status"], "playing");
+        let r = app
+            .call(
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e4" }),
+            )
+            .unwrap();
+        assert_eq!(r["san"], "e4");
+        assert_eq!(r["position"]["turn"], "b");
+        assert!(
+            app.call(
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e5" })
+            )
+            .is_err()
+        );
+        assert!(app.call("nope", Value::Null).is_err());
+        // No database: the tree is empty rather than an error.
+        let t = app
+            .call("tree", json!({ "fen": Position::STARTPOS_FEN }))
+            .unwrap();
+        assert_eq!(t["database_open"], false);
+    }
+
+    #[test]
+    fn play_against_bot_and_detect_mate() {
+        let app = App::new();
+        let r = app
+            .call(
+                "bot_move",
+                json!({ "start_fen": "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "moves": [], "level": 3 }),
+            )
+            .unwrap();
+        assert_eq!(r["san"], "Ra8#");
+        assert_eq!(r["position"]["status"], "checkmate");
+        assert_eq!(r["position"]["winner"], "w");
+        assert_eq!(
+            r["position"]["ending"],
+            json!({ "result": "1-0", "termination": "checkmate", "winner": "w" })
+        );
+        let a = app
+            .call(
+                "analyse",
+                json!({ "fen": "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "ms": 200 }),
+            )
+            .unwrap();
+        assert_eq!(a["mate"], 1);
+        assert_eq!(a["text"], "#1");
+    }
+
+    const KNIGHT_DANCE: [&str; 8] = [
+        "g1f3", "g8f6", "f3g1", "f6g8", "b1c3", "b8c6", "c3b1", "c6b8",
+    ];
+
+    fn game_state(app: &App, moves: &[&str]) -> Result<Value, String> {
+        app.call(
+            "game_state",
+            json!({ "start_fen": Position::STARTPOS_FEN, "moves": moves }),
+        )
+    }
+
+    #[test]
+    fn game_state_ends_games_by_the_rules() {
+        let app = App::new();
+        let mate = game_state(&app, &["f2f3", "e7e5", "g2g4", "d8h4"]).unwrap();
+        assert_eq!(mate["status"], "checkmate");
+        assert_eq!(mate["winner"], "b");
+        assert_eq!(
+            mate["ending"],
+            json!({ "result": "0-1", "termination": "checkmate", "winner": "b" })
+        );
+
+        // The start position a third time, by a different route.
+        let draw = game_state(&app, &KNIGHT_DANCE).unwrap();
+        assert_eq!(draw["status"], "repetition");
+        assert_eq!(draw["winner"], Value::Null);
+        assert_eq!(
+            draw["ending"],
+            json!({ "result": "1/2-1/2", "termination": "threefold_repetition", "winner": null })
+        );
+        // Twice is not a draw.
+        let twice = game_state(&app, &KNIGHT_DANCE[..4]).unwrap();
+        assert_eq!(twice["status"], "playing");
+        assert_eq!(twice["ending"], Value::Null);
+
+        // No moves after the end.
+        let mut more = KNIGHT_DANCE.to_vec();
+        more.push("e2e4");
+        let err = game_state(&app, &more).unwrap_err();
+        assert!(err.contains("already over"), "{err}");
+
+        let fifty = app
+            .call(
+                "game_state",
+                json!({ "start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 98 60", "moves": ["a1a2", "e8d8"] }),
+            )
+            .unwrap();
+        assert_eq!(fifty["status"], "fifty");
+        assert_eq!(fifty["ending"]["termination"], "fifty_moves");
+    }
+
+    #[test]
+    fn positions_report_endings_and_mating_material() {
+        let app = App::new();
+        let position = |fen: &str| app.call("position", json!({ "fen": fen })).unwrap();
+        let start = position(Position::STARTPOS_FEN);
+        assert_eq!(start["ending"], Value::Null);
+        assert_eq!(start["can_mate"], json!({ "w": true, "b": true }));
+
+        let dead = position("8/8/4k3/8/8/4KN2/8/8 w - - 0 1");
+        assert_eq!(dead["status"], "insufficient");
+        assert_eq!(
+            dead["ending"],
+            json!({ "result": "1/2-1/2", "termination": "insufficient_material", "winner": null })
+        );
+        assert_eq!(dead["can_mate"], json!({ "w": false, "b": false }));
+        let queen = position("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+        assert_eq!(queen["can_mate"], json!({ "w": true, "b": false }));
+        let knight_v_pawn = position("4k3/4p3/8/8/8/8/8/3NK3 b - - 0 1");
+        assert_eq!(knight_v_pawn["can_mate"], json!({ "w": true, "b": true }));
+
+        let stalemate = position("k7/2K5/1B6/8/8/8/8/8 b - - 0 1");
+        assert_eq!(stalemate["status"], "stalemate");
+        assert_eq!(stalemate["ending"]["termination"], "stalemate");
+
+        // Mate on the hundredth half-move wins; any other move draws.
+        let fen = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 99 80";
+        let mate = app
+            .call("play", json!({ "fen": fen, "uci": "a1a8" }))
+            .unwrap();
+        assert_eq!(mate["position"]["ending"]["termination"], "checkmate");
+        assert_eq!(mate["position"]["ending"]["winner"], "w");
+        let quiet = app
+            .call("play", json!({ "fen": fen, "uci": "a1a2" }))
+            .unwrap();
+        assert_eq!(quiet["position"]["status"], "fifty");
+        assert_eq!(quiet["position"]["ending"]["termination"], "fifty_moves");
+    }
+
+    #[test]
+    fn end_game_makes_every_other_ending() {
+        let app = App::new();
+        let end = |args: Value| app.call("end_game", args);
+        let start = Position::STARTPOS_FEN;
+        assert_eq!(
+            end(json!({ "fen": start, "event": "resign", "side": "w" })).unwrap(),
+            json!({ "result": "0-1", "termination": "resignation", "winner": "b" })
+        );
+        assert_eq!(
+            end(json!({ "fen": start, "event": "resign", "side": "b" })).unwrap(),
+            json!({ "result": "1-0", "termination": "resignation", "winner": "w" })
+        );
+        // White flags; Black has a bare king and could never mate.
+        let queen = "4k3/8/8/8/8/8/8/3QK3 w - - 0 1";
+        assert_eq!(
+            end(json!({ "fen": queen, "event": "flag", "side": "w" })).unwrap(),
+            json!({
+                "result": "1/2-1/2",
+                "termination": "timeout_vs_insufficient_material",
+                "winner": null
+            })
+        );
+        assert_eq!(
+            end(json!({ "fen": queen, "event": "flag", "side": "b" })).unwrap(),
+            json!({ "result": "1-0", "termination": "timeout", "winner": "w" })
+        );
+        assert_eq!(
+            end(json!({ "fen": start, "event": "agree" })).unwrap(),
+            json!({ "result": "1/2-1/2", "termination": "agreement", "winner": null })
+        );
+        assert_eq!(
+            end(json!({ "fen": start, "event": "abort" })).unwrap(),
+            json!({ "result": "*", "termination": "aborted", "winner": null })
+        );
+
+        for bad in [
+            json!({ "fen": start, "event": "resign" }),
+            json!({ "fen": start, "event": "flag" }),
+            json!({ "fen": start, "event": "resign", "side": "x" }),
+            json!({ "fen": start, "event": "surrender", "side": "w" }),
+            json!({ "fen": "not a fen", "event": "agree" }),
+            json!({ "event": "agree" }),
+        ] {
+            assert!(end(bad.clone()).is_err(), "{bad} was accepted");
+        }
+        // A game the board has decided cannot be resigned afterwards.
+        let mated = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+        let err = end(json!({ "fen": mated, "event": "resign", "side": "w" })).unwrap_err();
+        assert!(err.contains("already over"), "{err}");
+    }
+
+    #[test]
+    fn the_bot_does_not_play_on_after_a_draw() {
+        let app = App::new();
+        for (start, moves) in [
+            ("8/8/4k3/8/8/4KN2/8/8 w - - 0 1", vec![]),
+            (Position::STARTPOS_FEN, KNIGHT_DANCE.to_vec()),
+        ] {
+            let r = app.call(
+                "bot_move",
+                json!({ "start_fen": start, "moves": moves, "level": 1 }),
+            );
+            assert_eq!(r.unwrap_err(), "The game is over.", "{start} {moves:?}");
+        }
+    }
+
+    #[test]
+    fn new_analysis_stops_the_previous_one() {
+        let app = Arc::new(App::new());
+        let first = {
+            let app = Arc::clone(&app);
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                app.call(
+                    "analyse",
+                    json!({ "fen": Position::STARTPOS_FEN, "ms": 20_000 }),
+                )
+                .unwrap();
+                started.elapsed()
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        app.call(
+            "analyse",
+            json!({ "fen": Position::STARTPOS_FEN, "ms": 100 }),
+        )
+        .unwrap();
+        let took = first.join().unwrap();
+        assert!(took < Duration::from_secs(3), "first analysis ran {took:?}");
+    }
+
+    #[test]
+    fn database_flow() {
+        let dir = std::env::temp_dir().join(format!("sq-app-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pgn = dir.with_extension("pgn");
+        std::fs::write(
+            &pgn,
+            "[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n\n\
+             [White \"C\"]\n[Black \"A\"]\n[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1\n",
+        )
+        .unwrap();
+        let app = App::new();
+        assert!(app.call("search_games", json!({})).is_err());
+        assert!(app.call("open_database", json!({ "path": dir })).is_err());
+        let info = app
+            .call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap();
+        assert_eq!(info["games"], 0);
+        let rep = app.call("import_pgn", json!({ "path": pgn })).unwrap();
+        assert_eq!(rep["games"], 2);
+        let again = app
+            .call(
+                "import_pgn_text",
+                json!({ "name": "same.pgn", "text": std::fs::read_to_string(&pgn).unwrap() }),
+            )
+            .unwrap();
+        assert_eq!(again["duplicates"], 2);
+        let s = app
+            .call("search_games", json!({ "player": "A", "limit": 10 }))
+            .unwrap();
+        assert_eq!(s["total"], 2);
+        assert_eq!(s["games"][0]["white"], "A");
+        let g = app.call("load_game", json!({ "id": 2 })).unwrap();
+        assert_eq!(g["moves"][3]["san"], "Qh4#");
+        let t = app
+            .call("tree", json!({ "fen": Position::STARTPOS_FEN }))
+            .unwrap();
+        assert_eq!(t["games"], 2);
+        let puzzles = app
+            .call("puzzles", json!({ "source": "database" }))
+            .unwrap();
+        let list = puzzles.as_array().unwrap();
+        assert_eq!(list.len(), 2, "{puzzles}");
+        assert!(list.iter().all(|p| p["mate_in"] == 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&pgn).unwrap();
+    }
+
+    #[test]
+    fn puzzle_moves_need_a_sensible_count() {
+        for remaining in [0, 4, 6, u32::MAX] {
+            let r = puzzle_move(PuzzleMoveArgs {
+                fen: "k7/8/2K5/8/8/8/8/7R w - - 0 1".into(),
+                uci: "c6b6".into(),
+                expected: Some("c6b6".into()),
+                reply_hint: None,
+                remaining,
+            });
+            assert!(r.is_err(), "remaining {remaining} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_bad_command_does_not_break_the_app() {
+        let app = App::new();
+        assert!(
+            app.call("position", serde_json::json!({ "fen": "not a fen" }))
+                .is_err()
+        );
+        // The app still answers afterwards.
+        assert!(app.call("info", serde_json::json!({})).is_ok());
+    }
+
+    #[test]
+    fn puzzle_moves() {
+        let fen = "k7/8/2K5/8/8/8/8/7R w - - 0 1";
+        let wrong = puzzle_move(PuzzleMoveArgs {
+            fen: fen.into(),
+            uci: "h1h2".into(),
+            expected: None,
+            reply_hint: None,
+            remaining: 2,
+        })
+        .unwrap();
+        assert!(!wrong.correct);
+        let right = puzzle_move(PuzzleMoveArgs {
+            fen: fen.into(),
+            uci: "c6b6".into(),
+            expected: Some("c6b6".into()),
+            reply_hint: None,
+            remaining: 2,
+        })
+        .unwrap();
+        assert!(right.correct && !right.solved);
+        let reply = right.reply.unwrap();
+        assert_eq!(reply.san, "Kb8");
+        let finish = puzzle_move(PuzzleMoveArgs {
+            fen: reply.fen,
+            uci: "h1h8".into(),
+            expected: None,
+            reply_hint: None,
+            remaining: 1,
+        })
+        .unwrap();
+        assert!(finish.correct && finish.solved);
+        // The last move must mate, even if a (broken) stored line says
+        // otherwise.
+        let r = puzzle_move(PuzzleMoveArgs {
+            fen: "1k6/8/1K6/8/8/8/8/7R w - - 0 1".into(),
+            uci: "h1h7".into(),
+            expected: Some("h1h7".into()),
+            reply_hint: None,
+            remaining: 1,
+        })
+        .unwrap();
+        assert!(!r.correct && !r.solved);
+    }
+
+    /// Plays a puzzle's stored solution through `puzzle_move` the way the
+    /// Tactics screen does, checking every answer.
+    fn play_stored_line(p: &Puzzle) {
+        let mut fen = p.fen.clone();
+        let mut remaining = p.mate_in;
+        for step in (0..p.solution.len()).step_by(2) {
+            let r = puzzle_move(PuzzleMoveArgs {
+                fen: fen.clone(),
+                uci: p.solution[step].clone(),
+                expected: Some(p.solution[step].clone()),
+                reply_hint: p.solution.get(step + 1).cloned(),
+                remaining,
+            })
+            .unwrap_or_else(|e| panic!("{}: {e}", p.title));
+            assert!(r.correct, "{}: step {step}", p.title);
+            assert_eq!(r.san, p.solution_san[step], "{}", p.title);
+            if step + 1 == p.solution.len() {
+                assert!(
+                    r.solved && r.reply.is_none(),
+                    "{}: not mate at the end",
+                    p.title
+                );
+                return;
+            }
+            assert!(!r.solved, "{}: mate before the end", p.title);
+            let reply = r.reply.unwrap();
+            assert_eq!(reply.uci, p.solution[step + 1], "{}", p.title);
+            assert_eq!(reply.san, p.solution_san[step + 1], "{}", p.title);
+            assert_eq!(r.remaining, remaining - 1);
+            remaining = r.remaining;
+            fen = reply.fen;
+        }
+        panic!("{}: the solution has no last move", p.title);
+    }
+
+    #[test]
+    fn every_starter_puzzle_is_valid_through_the_api() {
+        let all = starter_puzzles();
+        assert_eq!(all.len(), 10);
+        let mut ids = std::collections::HashSet::new();
+        for p in &all {
+            assert!(ids.insert(p.id.clone()), "{}: duplicate id", p.title);
+            let pos = Position::from_fen(&p.fen).unwrap();
+            assert_eq!(p.side, color_code(pos.turn()), "{}", p.title);
+            assert!((1..=3).contains(&p.mate_in), "{}", p.title);
+            assert_eq!(p.solution.len() as u32, 2 * p.mate_in - 1, "{}", p.title);
+            assert_eq!(p.solution.len(), p.solution_san.len(), "{}", p.title);
+            // No shorter mate, and the first move is the only one.
+            for n in 1..p.mate_in {
+                assert!(sq_engine::mate_length(&pos, n).is_none(), "{}", p.title);
+            }
+            for &m in pos.legal_moves().iter() {
+                let r = puzzle_move(PuzzleMoveArgs {
+                    fen: p.fen.clone(),
+                    uci: pos.uci(m),
+                    expected: None,
+                    reply_hint: None,
+                    remaining: p.mate_in,
+                })
+                .unwrap();
+                assert_eq!(
+                    r.correct,
+                    pos.uci(m) == p.solution[0],
+                    "{}: {}",
+                    p.title,
+                    pos.san(m)
+                );
+            }
+            // Every attacker move of the line still forces mate against
+            // every defence.
+            let mut at = pos.clone();
+            for (i, uci) in p.solution.iter().enumerate() {
+                at.play(at.parse_uci(uci).unwrap());
+                let left = p.mate_in - i as u32 / 2;
+                if i % 2 == 0 {
+                    assert!(
+                        at.is_checkmate() || mates_within(&at, left),
+                        "{}: {uci} lets the mate go",
+                        p.title
+                    );
+                }
+            }
+            assert!(at.is_checkmate(), "{}", p.title);
+            play_stored_line(p);
+        }
+    }
+
+    #[test]
+    fn off_the_stored_line_the_defence_holds_out_longest() {
+        // 1.Kc2 is stored, with 1...Ka3; 1.Kc3 also mates in three, and
+        // after it 1...Ka3 would allow 2.Ra5# while 1...Ka1 lasts longer.
+        let fen = "8/8/8/2R5/8/8/k2K4/8 w - - 0 1";
+        let r = puzzle_move(PuzzleMoveArgs {
+            fen: fen.into(),
+            uci: "d2c3".into(),
+            expected: Some("d2c2".into()),
+            reply_hint: Some("a2a3".into()),
+            remaining: 3,
+        })
+        .unwrap();
+        assert!(r.correct && !r.solved);
+        let reply = r.reply.unwrap();
+        assert_ne!(reply.uci, "a2a3");
+        let after = Position::from_fen(&reply.fen).unwrap();
+        assert_eq!(sq_engine::mate_length(&after, 2), Some(2), "{}", reply.san);
+        assert_eq!(r.remaining, 2);
+        // On the stored line the stored defence is played.
+        let r = puzzle_move(PuzzleMoveArgs {
+            fen: fen.into(),
+            uci: "d2c2".into(),
+            expected: Some("d2c2".into()),
+            reply_hint: Some("a2a3".into()),
+            remaining: 3,
+        })
+        .unwrap();
+        assert_eq!(r.reply.unwrap().uci, "a2a3");
+    }
+
+    #[test]
+    fn mined_puzzles_need_a_forced_line() {
+        let dir = std::env::temp_dir().join(format!("sq-app-mine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = App::new();
+        app.call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap();
+        // 1.Rb3 is the only mate in three, but 2.Rb4? lets it go (2...Ka3
+        // holds); 2...Ka1?? 3.Ra4# still ends the game.
+        let slip = "[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n\
+                    [FEN \"8/8/8/8/8/8/1R6/k1K5 w - - 0 1\"]\n\n1. Rb3 Ka2 2. Rb4 Ka1 3. Ra4# 1-0\n";
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "slip.pgn", "text": slip }),
+        )
+        .unwrap();
+        let list = app
+            .call("puzzles", json!({ "source": "database" }))
+            .unwrap();
+        let list: Vec<Value> = list.as_array().unwrap().clone();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0]["mate_in"], 1, "{list:?}");
+        assert_eq!(list[0]["solution"], json!(["b4a4"]));
+        let id = list[0]["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with('d') && id.len() == 17, "{id}");
+
+        // The same finish in another database is the same puzzle, and
+        // two games with it are one puzzle.
+        let other = dir.with_extension("other");
+        let _ = std::fs::remove_dir_all(&other);
+        app.call("open_database", json!({ "path": other, "create": true }))
+            .unwrap();
+        let twice = format!("{}\n{}", slip, slip.replace("\"A\"", "\"C\""));
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "two.pgn", "text": twice }),
+        )
+        .unwrap();
+        let again = app
+            .call("puzzles", json!({ "source": "database" }))
+            .unwrap();
+        assert_eq!(again.as_array().unwrap().len(), 1, "{again}");
+        assert_eq!(again[0]["id"], id.as_str());
+        app.call("close_database", Value::Null).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn positions_after_castling_promotion_and_en_passant() {
+        let app = App::new();
+        let play =
+            |fen: &str, uci: &str| app.call("play", json!({ "fen": fen, "uci": uci })).unwrap();
+        let legal = |p: &Value, uci: &str| {
+            p["legal"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["uci"] == uci)
+                .cloned()
+        };
+
+        // Castling queenside with check from the rook on d1.
+        let fen = "3k4/8/8/8/8/8/8/R3K3 w Q - 0 1";
+        let before = app.call("position", json!({ "fen": fen })).unwrap();
+        let castle = legal(&before, "e1c1").expect("O-O-O is legal");
+        assert_eq!(castle["san"], "O-O-O+");
+        assert_eq!(
+            (castle["from"].as_str(), castle["to"].as_str()),
+            (Some("e1"), Some("c1"))
+        );
+        let r = play(fen, "e1c1");
+        assert_eq!(r["san"], "O-O-O+");
+        assert_eq!(r["position"]["fen"], "3k4/8/8/8/8/8/8/2KR4 b - - 1 1");
+        assert_eq!(r["position"]["check"], true);
+        assert_eq!(r["position"]["check_square"], "d8");
+        // King onto rook is accepted too, and means the same move.
+        assert_eq!(play(fen, "e1a1")["uci"], "e1c1");
+
+        // Promotions: four choices per square, with the piece named.
+        let fen = "3k4/1P6/8/8/8/8/8/4K3 w - - 0 1";
+        let p = app.call("position", json!({ "fen": fen })).unwrap();
+        let promos: Vec<&Value> = p["legal"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["from"] == "b7")
+            .collect();
+        assert_eq!(promos.len(), 4);
+        assert!(promos.iter().all(|m| m["to"] == "b8"));
+        let q = legal(&p, "b7b8q").unwrap();
+        assert_eq!(
+            (q["promotion"].as_str(), q["san"].as_str()),
+            (Some("q"), Some("b8=Q+"))
+        );
+        let n = legal(&p, "b7b8n").unwrap();
+        assert_eq!(
+            (n["promotion"].as_str(), n["san"].as_str()),
+            (Some("n"), Some("b8=N"))
+        );
+        let r = play(fen, "b7b8r");
+        assert_eq!(r["position"]["fen"], "1R1k4/8/8/8/8/8/8/4K3 b - - 0 1");
+        assert_eq!(r["position"]["check_square"], "d8");
+        assert!(
+            app.call("play", json!({ "fen": fen, "uci": "b7b8" }))
+                .is_err()
+        );
+        assert!(
+            app.call("play", json!({ "fen": fen, "uci": "b7b8k" }))
+                .is_err()
+        );
+
+        // En passant: the only move, and it removes the pawn that passed.
+        let fen = "8/8/R7/4k3/2PPp3/2P5/8/K4R2 b - d3 0 1";
+        let p = app.call("position", json!({ "fen": fen })).unwrap();
+        assert_eq!(p["check_square"], "e5");
+        assert_eq!(p["legal"].as_array().unwrap().len(), 1);
+        assert_eq!(legal(&p, "e4d3").unwrap()["san"], "exd3");
+        let r = play(fen, "e4d3");
+        assert_eq!(r["position"]["fen"], "8/8/R7/4k3/2P5/2Pp4/8/K4R2 w - - 0 2");
+        assert_eq!(r["position"]["check"], false);
+        assert_eq!(r["position"]["check_square"], Value::Null);
+    }
+
+    #[test]
+    fn bad_arguments_are_errors_not_panics() {
+        let app = App::new();
+        let long = "x".repeat(1 << 20);
+        let cases = [
+            ("position", json!({})),
+            ("position", json!({ "fen": 5 })),
+            ("position", json!({ "fen": "" })),
+            ("position", json!({ "fen": long })),
+            ("position", json!({ "fen": "8/8/8/8/8/8/8/8 w - - 0 1" })),
+            (
+                "position",
+                json!({ "fen": "4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1" }),
+            ),
+            (
+                "position",
+                json!({ "fen": "4k3/8/8/8/8/8/8/4K3 w - - x 1" }),
+            ),
+            ("play", json!({ "fen": Position::STARTPOS_FEN, "uci": "" })),
+            (
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e4e" }),
+            ),
+            (
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "é2e4" }),
+            ),
+            (
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e7e5" }),
+            ),
+            (
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": long }),
+            ),
+            (
+                "play",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": ["e2e4"] }),
+            ),
+            (
+                "game_state",
+                json!({ "start_fen": Position::STARTPOS_FEN, "moves": ["e2e4", "e2e4"] }),
+            ),
+            (
+                "game_state",
+                json!({ "start_fen": Position::STARTPOS_FEN, "moves": "e2e4" }),
+            ),
+            ("analyse", json!({ "fen": "nonsense" })),
+            (
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "ms": -1 }),
+            ),
+            (
+                "bot_move",
+                json!({ "start_fen": Position::STARTPOS_FEN, "level": 300 }),
+            ),
+            (
+                "bot_move",
+                json!({ "start_fen": Position::STARTPOS_FEN, "level": "1" }),
+            ),
+            (
+                "bot_move",
+                json!({ "start_fen": Position::STARTPOS_FEN, "moves": ["e2e5"], "level": 1 }),
+            ),
+            (
+                "bot_move",
+                json!({ "start_fen": "R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1", "level": 1 }),
+            ),
+            ("puzzles", json!({ "source": "elsewhere" })),
+            ("puzzles", json!({ "source": "database" })),
+            (
+                "puzzle_move",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e4", "remaining": -1 }),
+            ),
+            (
+                "puzzle_move",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e4" }),
+            ),
+            (
+                "puzzle_move",
+                json!({ "fen": Position::STARTPOS_FEN, "uci": "e2e5", "remaining": 1 }),
+            ),
+            ("load_game", json!({ "id": 1 })),
+            (
+                "end_game",
+                json!({ "fen": Position::STARTPOS_FEN, "event": "resign", "side": 1 }),
+            ),
+        ];
+        for (command, args) in cases {
+            let shown = args.to_string().chars().take(80).collect::<String>();
+            match app.call(command, args) {
+                Ok(v) => panic!("{command} {shown} was accepted: {v}"),
+                Err(e) => assert!(!e.starts_with("Internal error"), "{command} {shown}: {e}"),
+            }
+        }
+        // Extra fields are ignored rather than refused.
+        assert!(
+            app.call(
+                "position",
+                json!({ "fen": Position::STARTPOS_FEN, "extra": 1 })
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn analysis_of_finished_and_dead_positions() {
+        let app = App::new();
+        let analyse = |fen: &str| {
+            app.call("analyse", json!({ "fen": fen, "ms": 100 }))
+                .unwrap()
+        };
+        // White is mated: the score has no side, the interface uses the
+        // side to move.
+        let mated = analyse("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
+        assert_eq!(mated["mate"], 0);
+        assert_eq!(mated["best_uci"], Value::Null);
+        let stalemate = analyse("k7/2K5/1B6/8/8/8/8/8 b - - 0 1");
+        assert_eq!(
+            (stalemate["cp"].as_i64(), stalemate["mate"].as_i64()),
+            (Some(0), None)
+        );
+        assert_eq!(stalemate["best_uci"], Value::Null);
+        let dead = analyse("8/8/4k3/8/8/4KN2/8/8 w - - 0 1");
+        assert_eq!(dead["cp"], 0, "{dead}");
+        // Black mates in one: negative, from White's point of view.
+        let black = analyse("r5k1/8/8/8/8/8/5PPP/6K1 b - - 0 1");
+        assert_eq!(black["mate"], -1);
+        assert_eq!(black["text"], "-#1");
+        assert_eq!(black["best_san"], "Ra1#");
+        assert_eq!(black["pv_uci"], json!(["a8a1"]));
+        // Black to move and mated next move: White mates in one.
+        let lost = analyse("k7/8/1K6/8/8/8/8/7R b - - 0 1");
+        assert_eq!(lost["mate"], 1, "{lost}");
+        assert_eq!(lost["text"], "#1");
+    }
+
+    #[test]
+    fn analysis_sees_repetitions_only_from_its_own_game() {
+        let app = App::new();
+        // White, a queen down, can repeat the position for the third time
+        // with Nc3.
+        let start = "7k/8/8/7q/8/8/8/KN6 w - - 0 1";
+        let moves = [
+            "b1c3", "h8g8", "c3a4", "g8h8", "a4c3", "h8g8", "c3b1", "g8h8",
+        ];
+        let fen = replay(start, &moves.map(String::from))
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_fen();
+        let a = app
+            .call(
+                "analyse",
+                json!({ "fen": fen, "ms": 200, "start_fen": start, "moves": moves }),
+            )
+            .unwrap();
+        assert_eq!(
+            (a["cp"].as_i64(), a["best_san"].as_str()),
+            (Some(0), Some("Nc3")),
+            "{a}"
+        );
+        // Moves that do not lead to the position are ignored.
+        let a = app
+            .call(
+                "analyse",
+                json!({ "fen": fen, "ms": 200, "start_fen": start, "moves": ["b1c3"] }),
+            )
+            .unwrap();
+        assert!(a["cp"].as_i64().unwrap() < -400, "{a}");
+    }
+
+    #[test]
+    fn game_list_paging_takes_any_offset() {
+        let dir = std::env::temp_dir().join(format!("sq-app-paging-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = App::new();
+        app.call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap();
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "one.pgn", "text": "[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1\n" }),
+        )
+        .unwrap();
+        for offset in [0, 1, u64::MAX] {
+            let r = app
+                .call("search_games", json!({ "offset": offset, "limit": 10 }))
+                .unwrap_or_else(|e| panic!("offset {offset}: {e}"));
+            assert_eq!(r["total"], 1);
+            assert_eq!(
+                r["games"].as_array().unwrap().len(),
+                usize::from(offset == 0)
+            );
+        }
+        let info = app.call("database_info", Value::Null).unwrap();
+        assert_eq!(info["games"], 1);
+        // Another process (the command-line tool) adds a game: the app's
+        // summary and tree catch up.
+        let mut other = Database::open(&dir).unwrap();
+        other
+            .import_pgn_bytes(
+                b"[Result \"1-0\"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0\n",
+                &ImportOptions::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+        drop(other);
+        let info = app.call("database_info", Value::Null).unwrap();
+        assert_eq!(info["games"], 2);
+        let tree = app
+            .call("tree", json!({ "fen": Position::STARTPOS_FEN }))
+            .unwrap();
+        assert_eq!(tree["games"], 2, "{tree}");
+        app.call("close_database", Value::Null).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scratch folder for one test, emptied first if a failed run left
+    /// it behind.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sq-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// `n` different games (the players differ) as PGN.
+    fn pgn_games(n: usize, tag: &str) -> String {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "[White \"{tag} {i}\"]\n[Black \"B\"]\n[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1\n\n"
+                )
+            })
+            .collect()
+    }
+
+    fn open(app: &App, dir: &Path) -> Value {
+        app.call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap()
+    }
+
+    #[test]
+    fn commands_wait_their_turn_behind_a_search() {
+        let dir = scratch("queue");
+        let app = Arc::new(App::new());
+        open(&app, &dir);
+        // A search through every game holds the database for a while.
+        let held = app.db.lock().unwrap();
+        let busy = app.busy("searching games");
+        std::thread::scope(|s| {
+            let waiting = {
+                let app = Arc::clone(&app);
+                s.spawn(move || app.call("search_games", json!({})))
+            };
+            std::thread::sleep(DB_WAIT + Duration::from_millis(500));
+            drop(busy);
+            drop(held);
+            // It waited past DB_WAIT and then ran, rather than failing.
+            waiting.join().unwrap().expect("the second search ran");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_busy_database_says_so_instead_of_hanging() {
+        let dir = scratch("busy");
+        let app = Arc::new(App::new());
+        open(&app, &dir);
+        let start = json!({ "fen": Position::STARTPOS_FEN });
+        // An import (say) holds the database for longer than anyone waits.
+        let held = app.db.lock().unwrap();
+        let busy = app.busy("importing games");
+        std::thread::scope(|s| {
+            let calls = [
+                ("tree", start.clone()),
+                ("search_games", json!({})),
+                ("load_game", json!({ "id": 1 })),
+                ("database_info", Value::Null),
+                ("puzzles", json!({ "source": "database" })),
+                ("import_pgn_text", json!({ "name": "x.pgn", "text": "" })),
+                ("close_database", Value::Null),
+                ("open_database", json!({ "path": dir, "create": true })),
+            ]
+            .map(|(command, args)| {
+                let app = Arc::clone(&app);
+                s.spawn(move || {
+                    let started = Instant::now();
+                    (command, app.call(command, args), started.elapsed())
+                })
+            });
+            // Commands that do not need the database go on as usual.
+            let started = Instant::now();
+            app.call("position", start.clone()).unwrap();
+            app.call("info", Value::Null).unwrap();
+            assert!(started.elapsed() < Duration::from_millis(500));
+            for call in calls {
+                let (command, result, took) = call.join().unwrap();
+                let err = result.expect_err(command);
+                assert!(err.contains("busy importing games"), "{command}: {err}");
+                assert!(
+                    took < DB_WAIT + Duration::from_secs(2),
+                    "{command} took {took:?}"
+                );
+            }
+        });
+        drop(busy);
+        drop(held);
+        // Free again: everything works, and the database is still open.
+        assert_eq!(app.call("tree", start).unwrap()["database_open"], true);
+        assert_eq!(app.call("database_info", Value::Null).unwrap()["games"], 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_database_recovers_from_a_command_that_panicked() {
+        let dir = scratch("poison");
+        let app = App::new();
+        open(&app, &dir);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "a.pgn", "text": pgn_games(3, "A") }),
+        )
+        .unwrap();
+        // A bug panics while the database is in use (as `call` would catch).
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = app.db.lock().unwrap();
+            let _busy = app.busy("importing games");
+            panic!("a bug");
+        }));
+        assert!(panicked.is_err() && app.db.is_poisoned());
+        assert_eq!(*app.db_task.lock().unwrap(), None);
+        // The next command reopens the database from disk and carries on.
+        assert_eq!(app.call("database_info", Value::Null).unwrap()["games"], 3);
+        assert!(!app.db.is_poisoned());
+        let more = app
+            .call(
+                "import_pgn_text",
+                json!({ "name": "b.pgn", "text": pgn_games(2, "B") }),
+            )
+            .unwrap();
+        assert_eq!(more["database"]["games"], 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovering_from_a_panic_does_not_recreate_a_folder_that_went_away() {
+        let dir = scratch("gone");
+        let app = App::new();
+        open(&app, &dir);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = app.db.lock().unwrap();
+            panic!("a bug");
+        }));
+        assert!(panicked.is_err() && app.db.is_poisoned());
+        // Deleted, or on a drive that was ejected, meanwhile.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(app.call("database_info", Value::Null).unwrap(), Value::Null);
+        assert!(!dir.exists(), "an empty database was made in its place");
+    }
+
+    #[test]
+    fn commands_from_many_threads_at_once() {
+        let dir = scratch("threads");
+        let app = Arc::new(App::new());
+        open(&app, &dir);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "seed.pgn", "text": pgn_games(50, "Seed") }),
+        )
+        .unwrap();
+        let imported = std::sync::atomic::AtomicUsize::new(0);
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            for t in 0..12 {
+                let app = Arc::clone(&app);
+                let imported = &imported;
+                s.spawn(move || {
+                    for round in 0..6 {
+                        let fen = Position::STARTPOS_FEN;
+                        let result = match (t + round) % 7 {
+                            0 => app.call("tree", json!({ "fen": fen })),
+                            1 => app.call("search_games", json!({ "player": "Seed 1" })),
+                            2 => app.call("load_game", json!({ "id": 1 + round })),
+                            3 => app.call("database_info", Value::Null),
+                            4 => app.call("analyse", json!({ "fen": fen, "ms": 50 })),
+                            5 => app.call("puzzles", json!({ "source": "database", "limit": 5 })),
+                            _ => {
+                                let text = pgn_games(20, &format!("T{t} R{round}"));
+                                let r = app.call(
+                                    "import_pgn_text",
+                                    json!({ "name": "t.pgn", "text": text }),
+                                );
+                                if r.is_ok() {
+                                    imported.fetch_add(20, Ordering::SeqCst);
+                                }
+                                r
+                            }
+                        };
+                        // Busy is a fair answer; anything else is a bug.
+                        if let Err(e) = result {
+                            assert!(e.contains("busy"), "thread {t} round {round}: {e}");
+                        }
+                    }
+                });
+            }
+        });
+        assert!(started.elapsed() < Duration::from_secs(60));
+        let info = app.call("database_info", Value::Null).unwrap();
+        assert_eq!(
+            info["games"],
+            50 + imported.load(Ordering::SeqCst) as u64,
+            "{info}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_open_folder_is_not_opened_twice() {
+        let dir = scratch("twice");
+        let app = Arc::new(App::new());
+        open(&app, &dir);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "a.pgn", "text": pgn_games(2, "A") }),
+        )
+        .unwrap();
+        // Another spelling of the same folder, and the plain one: both
+        // catch up with the open database.
+        let other = dir.join(".");
+        let again = app
+            .call("open_database", json!({ "path": other, "create": false }))
+            .unwrap();
+        assert_eq!(again["games"], 2);
+        // While a long command has it, reopening it waits and then says
+        // so, rather than opening a second copy beside the first (which
+        // would rewrite and delete the first one's index files).
+        let held = app.db.lock().unwrap();
+        let busy = app.busy("importing games");
+        let reopened = std::thread::scope(|s| {
+            s.spawn(|| app.call("open_database", json!({ "path": dir, "create": false })))
+                .join()
+                .unwrap()
+        });
+        assert!(reopened.unwrap_err().contains("busy importing games"));
+        drop(busy);
+        drop(held);
+        // Opening two databases at once, from two threads, ends with one
+        // of them open and intact.
+        let second = scratch("twice-second");
+        std::thread::scope(|s| {
+            let a = s.spawn(|| app.open_database(&dir.display().to_string()));
+            let b = s.spawn(|| app.open_database(&second.display().to_string()));
+            a.join().unwrap().unwrap();
+            b.join().unwrap().unwrap();
+        });
+        let info = app.call("database_info", Value::Null).unwrap();
+        assert!(info["games"] == 2 || info["games"] == 0, "{info}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+
+    #[test]
+    fn paths_must_be_full_and_name_the_right_thing() {
+        let app = App::new();
+        let err = |command: &str, args: Value| app.call(command, args).unwrap_err();
+        // Relative to wherever the program started: refused, not created
+        // there.
+        for path in ["games", "./games", "../games", "~games", ""] {
+            let e = err("open_database", json!({ "path": path, "create": true }));
+            assert!(
+                e.contains("full path") || e.contains("No path"),
+                "{path}: {e}"
+            );
+            assert!(!Path::new(path).join("games.sqlite").exists());
+        }
+        // `~` is the home folder.
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(full_path("~").unwrap(), home);
+        assert_eq!(full_path("~/a/b").unwrap(), home.join("a/b"));
+        // A new database goes in a new or empty folder only.
+        let dir = scratch("paths");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let e = err("open_database", json!({ "path": dir, "create": true }));
+        assert!(e.contains("not an empty folder"), "{e}");
+        assert!(!dir.join("games.sqlite").exists());
+        let db = dir.join("db");
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join(".DS_Store"), "").unwrap();
+        open(&app, &db);
+        // Imports read plain files only: not folders, pipes or devices.
+        let e = err("import_pgn", json!({ "path": dir }));
+        assert!(e.contains("is not a file"), "{e}");
+        let e = err("import_pgn", json!({ "path": "notes.txt" }));
+        assert!(e.contains("full path"), "{e}");
+        let e = err("import_pgn", json!({ "path": dir.join("missing.pgn") }));
+        assert!(e.contains("missing.pgn"), "{e}");
+        #[cfg(unix)]
+        {
+            let e = err("import_pgn", json!({ "path": "/dev/zero" }));
+            assert!(e.contains("is not a file"), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn analyses_started_together_leave_only_the_last_running() {
+        let app = Arc::new(App::new());
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            let long: Vec<_> = (0..6)
+                .map(|_| {
+                    let app = Arc::clone(&app);
+                    s.spawn(move || {
+                        app.call(
+                            "analyse",
+                            json!({ "fen": Position::STARTPOS_FEN, "ms": 20_000 }),
+                        )
+                    })
+                })
+                .collect();
+            // Each new analysis stops the one before; a short one stops
+            // the last of them. (Repeated in case a thread started late.)
+            while !long.iter().all(|t| t.is_finished()) {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(200));
+                app.call(
+                    "analyse",
+                    json!({ "fen": Position::STARTPOS_FEN, "ms": 50 }),
+                )
+                .unwrap();
+            }
+            for t in long {
+                t.join().unwrap().unwrap();
+            }
+        });
+    }
+}

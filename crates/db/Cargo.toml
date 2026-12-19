@@ -1,0 +1,14 @@
+[package]
+name = "sq-db"
+description = "Game database: SQLite headers, compact move encoding, position index, opening tree and search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sq-rules = { path = "../rules" }
+sq-pgn = { path = "../pgn" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rayon = "1"
+memmap2 = "0.9"
