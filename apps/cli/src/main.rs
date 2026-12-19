@@ -16,7 +16,8 @@ use sq_rules::{Position, perft, perft_divide};
 /// Product name, kept in one place while the name is still being decided.
 pub const PRODUCT_NAME: &str = "4 Knights";
 
-const ABOUT: &str = "4 Knights core tools: game databases, opening trees, search and move generation";
+const ABOUT: &str =
+    "4 Knights core tools: game databases, opening trees, search and move generation";
 
 #[derive(Parser)]
 #[command(name = "sq", version, about = ABOUT)]
