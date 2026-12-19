@@ -3,3 +3,10 @@
 *.tmp
 .DS_Store
 *.sqlite*
+/chessdb/
+*.pgn
+*.pgn.zst
+*.pgn.gz
+*.pgn.bz2
+*.parquet
+*.duckdb
