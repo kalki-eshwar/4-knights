@@ -3,11 +3,12 @@
 // never turns into a long scroll.
 
 import type { Shell, Theme } from '../App';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
 import { storageSet } from '../chess';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
+import { Icon } from '../components/Icon';
 import { Switch } from '../components/Switch';
 import { ShortcutSettings } from '../components/ShortcutSettings';
 import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoInstall, useUpdates, type Offer } from '../updates';
@@ -19,17 +20,16 @@ const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ];
 
-type Group = 'appearance' | 'engines' | 'updates' | 'shortcuts' | 'about';
+type Group = 'appearance' | 'engines' | 'updates' | 'about';
 
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
   const updates = useUpdates();
   const waiting = (updates.app ? 1 : 0) + contentDue(updates).length;
   const groups: { id: Group; label: string; badge?: number; hidden?: boolean }[] = [
-    { id: 'appearance', label: 'Appearance' },
+    { id: 'appearance', label: 'General' },
     { id: 'engines', label: 'Engines' },
     { id: 'updates', label: 'Updates', badge: waiting, hidden: !inNativeApp },
-    { id: 'shortcuts', label: 'Keyboard shortcuts', hidden: isMobile },
     { id: 'about', label: 'About' },
   ];
   return (
@@ -50,11 +50,6 @@ export function Settings({ shell }: { shell: Shell }) {
           {group === 'appearance' && <Appearance shell={shell} />}
           {group === 'engines' && <Engines shell={shell} />}
           {group === 'updates' && inNativeApp && <Updates />}
-          {group === 'shortcuts' && (
-            <div className="settings-card">
-              <ShortcutSettings />
-            </div>
-          )}
           {group === 'about' && <About shell={shell} />}
         </div>
       </div>
@@ -76,7 +71,9 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 }
 
 function Appearance({ shell }: { shell: Shell }) {
+  const [shortcuts, setShortcuts] = useState(false);
   return (
+    <>
     <div className="settings-card">
       <h2>Appearance</h2>
       <Row title="Theme" hint="Automatic follows your system.">
@@ -93,6 +90,58 @@ function Appearance({ shell }: { shell: Shell }) {
           <RIcon name="palette" size={18} /> Change
         </button>
       </Row>
+    </div>
+      {!isMobile && (
+        <div className="settings-card">
+          <h2>Keyboard</h2>
+          <Row title="Keyboard shortcuts" hint="See every shortcut and change the keys.">
+            <button className="button" onClick={() => setShortcuts(true)}>
+              Customise…
+            </button>
+          </Row>
+        </div>
+      )}
+      {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+    </>
+  );
+}
+
+/** The shortcut editor in a pane of its own. */
+function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const downOnBackdrop = useRef(false);
+  useEffect(() => {
+    ref.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Esc also cancels choosing a key; that handler marks the event, so look after it ran.
+      setTimeout(() => {
+        if (!e.defaultPrevented) onClose();
+      }, 0);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div
+      className="modal-backdrop"
+      onPointerDown={(e) => {
+        downOnBackdrop.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (downOnBackdrop.current && e.target === e.currentTarget) onClose();
+        downOnBackdrop.current = false;
+      }}
+    >
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabIndex={-1} ref={ref}>
+        <div className="modal-head">
+          <strong>Keyboard shortcuts</strong>
+          <button className="icon-button" onClick={onClose} aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </div>
+        <ShortcutSettings />
+      </div>
     </div>
   );
 }

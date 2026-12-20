@@ -4931,7 +4931,9 @@ table.stats .bar-cell {
 .shortcut-group h3 { margin: 16px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
 .shortcut-table { width: 100%; border-collapse: collapse; }
 .shortcut-table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.shortcut-keys { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 34px; }
+.shortcut-table td.shortcut-keys { display: table-cell; min-height: 34px; }
+.shortcut-keys > * { margin: 2px 6px 2px 0; vertical-align: middle; }
+.shortcut-table td.shortcut-actions { text-align: right; white-space: nowrap; }
 .shortcut-actions { text-align: right; white-space: nowrap; }
 kbd {
   display: inline-flex;
@@ -5109,4 +5111,13 @@ kbd {
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+
+.modal.wide {
+  width: min(860px, 100%);
+  height: min(720px, 100%);
+}
+
+.modal.wide .shortcut-settings > h2:first-child {
+  display: none;
 }
