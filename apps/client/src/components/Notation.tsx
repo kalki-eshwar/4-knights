@@ -3,7 +3,7 @@
 // changes the move the board is on: symbol, comment, drawn shapes,
 // promoting or deleting a variation.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ShapeColor } from '../annotations';
 import { isEmptyNote, SYMBOLS, symbolText, EMPTY_NOTE, type Note, type Notes } from '../annotations';
 import { fullmoveOf, turnOf } from '../chess';
@@ -193,15 +193,19 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
     const next = { ...note, ...patch };
     onChange(key, isEmptyNote(next) ? null : next);
   };
-  // Drawings are kept per position, so Clear leaves those on other moves;
-  // "Clear all" takes them from the whole game.
-  const withShapes = Object.entries(notes).filter(([, n]) => n.shapes.length > 0);
-  const elsewhere = withShapes.filter(([k]) => k !== key).length;
+  // "Clear all" takes every annotation (symbols, comments and drawings) from
+  // the whole game. It asks once more, as it cannot be undone.
+  const annotated = Object.keys(notes);
+  const [confirmAll, setConfirmAll] = useState(false);
+  useEffect(() => {
+    if (!confirmAll) return;
+    const t = window.setTimeout(() => setConfirmAll(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmAll]);
   const clearAll = () => {
-    for (const [k, n] of withShapes) {
-      const next = { ...n, shapes: [] };
-      onChange(k, isEmptyNote(next) ? null : next);
-    }
+    if (!confirmAll) return setConfirmAll(true);
+    setConfirmAll(false);
+    for (const k of annotated) onChange(k, null);
   };
   const symbol = (id: string) => {
     set({ symbol: note.symbol === id ? '' : id });
@@ -266,12 +270,16 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
         )}
         {note.shapes.length > 0 && (
           <button className="button ghost small" onClick={() => set({ shapes: [] })} title="Take away the arrows and highlights on this position">
-            Clear
+            Clear drawings
           </button>
         )}
-        {elsewhere > 0 && (
-          <button className="button ghost small" onClick={clearAll} title="Take away the arrows and highlights from every position of this game">
-            Clear all
+        {annotated.length > 0 && (
+          <button
+            className={`button ghost small ${confirmAll ? 'danger' : ''}`}
+            onClick={clearAll}
+            title="Take away every symbol, comment and drawing from the whole game"
+          >
+            {confirmAll ? 'Sure? Click again' : 'Clear all'}
           </button>
         )}
       </div>
