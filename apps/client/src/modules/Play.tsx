@@ -272,6 +272,47 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     });
   }
 
+  /** A game against the engine from a position on the analysis board, the person on `player`'s side. */
+  async function startFromPosition(fen: string, player: Color) {
+    const tc = CLOCKS.find((c) => c.id === setup.clock) ?? CLOCKS[0];
+    let first: PositionJson;
+    try {
+      first = await call<PositionJson>('position', { fen });
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+      return;
+    }
+    setClock(newClocks(tc.base * 1000, performance.now()));
+    botRequest.current = null;
+    setThinking(false);
+    setShowSetup(false);
+    setViewPly(null);
+    rootRef.current?.closest('.module')?.scrollTo({ top: 0 });
+    setGame({
+      id: ++gameCounter,
+      mode: 'bot',
+      player,
+      level: setup.level,
+      clockId: tc.id,
+      startFen: fen,
+      moves: [],
+      position: first,
+      ending: positionEnding(first),
+      increment: tc.inc,
+      hasClock: tc.base > 0,
+      clockLog: [{ w: tc.base * 1000, b: tc.base * 1000 }],
+    });
+  }
+
+  // "Play from here" on the analysis board.
+  const handledRequest = useRef(0);
+  const request = shell.playRequest;
+  useEffect(() => {
+    if (!request || request.n === handledRequest.current) return;
+    handledRequest.current = request.n;
+    void startFromPosition(request.fen, request.player);
+  }, [request]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function undo() {
     const g = gameRef.current;
     if (!g || g.ending || isClosing(g) || thinking) return;

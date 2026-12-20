@@ -49,7 +49,7 @@ import { Home } from './modules/Home';
 import { Online } from './modules/Online';
 import { Play } from './modules/Play';
 import { Tactics } from './modules/Tactics';
-import type { DbInfo, Info, Line } from './types';
+import type { Color, DbInfo, Info, Line } from './types';
 
 export type ModuleId =
   | 'home'
@@ -107,6 +107,10 @@ export interface Shell {
   openInAnalysis: (line: Line) => void;
   /** Opens the analysis board with one of its panes in front (the engine, the database...). */
   showInAnalysis: (tab: PaneTab, section?: SectionId) => void;
+  /** Starts a game against the engine from a position, with the person on `player`'s side. */
+  playFrom: (fen: string, player: Color) => void;
+  /** The game asked for with `playFrom`; `n` changes with every request. */
+  playRequest: { fen: string; player: Color; n: number } | null;
   /** A pane asked for with `showInAnalysis`; `n` changes with every request. */
   paneRequest: { tab: PaneTab; n: number } | null;
   /** Opens the window that builds an opening book from the main database. */
@@ -172,6 +176,7 @@ export default function App() {
   const [boardPrefs, setBoardPrefs] = useState<BoardPrefs>(loadBoardPrefs);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [paneRequest, setPaneRequest] = useState<{ tab: PaneTab; n: number } | null>(null);
+  const [playRequest, setPlayRequest] = useState<{ fen: string; player: Color; n: number } | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
   const [buildOpen, setBuildOpen] = useState(false);
@@ -463,8 +468,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const playFrom = useCallback(
+    (fen: string, player: Color) => {
+      setPlayRequest((r) => ({ fen, player, n: (r?.n ?? 0) + 1 }));
+      go('play', 'play');
+    },
+    [go],
+  );
+
   const shell: Shell = {
     paneRequest,
+    playRequest,
+    playFrom,
     openBuildBook,
     showInAnalysis,
     copyPosition,

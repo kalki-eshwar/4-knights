@@ -21,6 +21,7 @@ export type ShellAction =
   | 'savePgn'
   | 'searchHere'
   | 'engineHere'
+  | 'playHere'
   | 'buildBook';
 export type ScreenId = Exclude<ModuleId, 'home' | 'soon'>;
 
@@ -76,6 +77,7 @@ const copyMenu = () =>
 
 const paste = () => sm(x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'));
 const search = () => x('Search database', 'search', 'Find games that reached this position', 'searchHere');
+const playHere = () => x('Play from here', 'swords', 'Play against the engine from this position', 'playHere');
 const engineHere = () => x('Engine here', 'bolt', 'Run the engine on this position', 'engineHere');
 
 export const SECTIONS: Section[] = [
@@ -125,7 +127,7 @@ export const SECTIONS: Section[] = [
         label: 'Board',
         items: [m('Analysis board', 'board', 'Variations, annotation, engines, book and database', 'analysis')],
       },
-      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere()] },
+      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere(), playHere()] },
       {
         label: 'Engines',
         items: [

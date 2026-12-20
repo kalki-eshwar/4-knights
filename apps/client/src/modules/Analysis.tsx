@@ -11,8 +11,11 @@ import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } f
 import { externalArgs, useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
-import { EngineSettings, EngineStats } from '../components/EngineSettings';
+import { EngineStats } from '../components/EngineSettings';
 import { Icon } from '../components/Icon';
+import { RIcon } from '../components/Art';
+import { PlayAsDialog } from '../components/PlayAsDialog';
+import { Switch } from '../components/Switch';
 import { MaterialRow } from '../components/Material';
 import { Notation, NoteEditor } from '../components/Notation';
 import { endingText, positionEnding } from '../game/ending';
@@ -68,16 +71,17 @@ export function Analysis({ shell, line, version, active }: Props) {
   // not be read.
   const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
-  const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
+  /** The latest answer of each engine shown, by engine path ('' is the built-in engine). */
+  const [analyses, setAnalyses] = useState<Record<string, { fen: string; result: AnalysisJson; final: boolean }>>({});
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
-  const { engines, use: engineUse, lines: engineLines, think } = store;
-  const setEngineUse = store.setUse;
+  const { engines, lines: engineLines, think } = store;
   const request = useRef(0);
   const [tab, setTab] = useState<Tab>('notation');
   const [dbView, setDbView] = useState<'tree' | 'games'>('tree');
   const [showSettings, setShowSettings] = useState(false);
+  const [askPlay, setAskPlay] = useState(false);
   const [found, setFound] = useState<{ fen: string; path: string; report: SearchReport | null; error?: string } | null>(null);
   const foundSeq = useRef(0);
   const library = useBooks();
@@ -219,26 +223,24 @@ export function Analysis({ shell, line, version, active }: Props) {
   }, [active, fen, setBoardFen]);
 
   const canAddEngines = shell.info?.external_engines === true;
-  const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
-
-  /** Lets the user pick a UCI engine program, checks that it is one, and uses it. */
-  async function addEngine() {
-    try {
-      await store.add();
-    } catch (e) {
-      shell.notify((e as Error).message, 'error');
-    }
-  }
+  // The engines analysing: the built-in one, or any of the added ones the user switched on.
+  const shown = (canAddEngines ? store.shown.filter((p) => p === '' || engines.some((e) => e.path === p)) : []).filter(
+    (p, i, all) => all.indexOf(p) === i,
+  );
+  if (shown.length === 0) shown.push('');
+  const shownKey = shown.join('\n');
+  const chosenEngine = shown[0];
+  const engineName = (p: string) => (p === '' ? (shell.info?.engine ?? 'Built-in engine') : (engines.find((e) => e.path === p)?.name ?? p));
 
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
-  const optionsKey = JSON.stringify(store.options[chosenEngine] ?? {});
+  const optionsKey = JSON.stringify(shown.map((p) => store.options[p] ?? {}));
   useEffect(() => {
     storageSet('sq.engine', engineOn);
     if (!engineOn || !active) return;
     let cancelled = false;
     const path = moves.slice(0, ply).map((m) => m.uci);
-    const timer = setTimeout(async () => {
+    async function run(engine: string) {
       for (const [ms, final] of [
         [250, false],
         [Math.round(think * 1000), true],
@@ -250,29 +252,33 @@ export function Analysis({ shell, line, version, active }: Props) {
             ms,
             start_fen: startFen,
             moves: path,
-            ...externalArgs(chosenEngine, engineLines),
+            ...externalArgs(engine, engineLines),
           });
           if (cancelled) return;
-          setAnalysis({ fen, result, final });
+          setAnalyses((all) => ({ ...all, [engine]: { fen, result, final } }));
           if (result.mate === 0 || result.best_uci === null) return;
         } catch (e) {
-          if (!cancelled && chosenEngine) {
-            // Say why the engine did not answer, and go back to the
-            // built-in one rather than leave the panel thinking.
-            shell.notify((e as Error).message, 'error');
-            setEngineUse('');
+          if (!cancelled && engine) {
+            // Say why the engine did not answer, and drop it rather than
+            // leave its block thinking.
+            shell.notify(`${engineName(engine)}: ${(e as Error).message}`, 'error');
+            store.toggleShown(engine);
           }
           return;
         }
       }
+    }
+    const timer = setTimeout(() => {
+      for (const engine of shownKey.split('\n')) void run(engine);
     }, 180);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fen, engineOn, active, chosenEngine, engineLines, think, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fen, engineOn, active, shownKey, engineLines, think, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const current = analysis?.fen === fen ? analysis : null;
+  const answerOf = (p: string) => (analyses[p]?.fen === fen ? analyses[p] : null);
+  const current = answerOf(chosenEngine);
 
   // Games that reached this position, while that pane is shown: searched
   // again whenever the board moves on (after a short pause, as a search of
@@ -329,6 +335,8 @@ export function Analysis({ shell, line, version, active }: Props) {
         return setBlind((v) => !v), true;
       case 'board.new':
         return newBoard(), true;
+      case 'board.playHere':
+        return setAskPlay(true), true;
       case 'engine.toggle':
         return setEngineOn((v) => !v), true;
       case 'notation.draw':
@@ -648,70 +656,78 @@ export function Analysis({ shell, line, version, active }: Props) {
                   <strong>
                     <Icon name="cpu" /> {current?.result.engine ?? shell.info?.engine ?? 'Engine'}
                   </strong>
-                  <label className="switch">
-                    <input type="checkbox" checked={engineOn} onChange={(e) => setEngineOn(e.target.checked)} />
-                    <span>{engineOn ? 'On' : 'Off'}</span>
-                  </label>
-                </div>
-                <div className="engine-choice">
-                  {canAddEngines && (
-                    <select aria-label="Engine" value={chosenEngine} onChange={(e) => setEngineUse(e.target.value)}>
-                      <option value="">Built-in engine</option>
-                      {engines.map((e) => (
-                        <option key={e.path} value={e.path}>
-                          {e.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {chosenEngine && (
-                    <select aria-label="Lines" value={engineLines} onChange={(e) => store.setLines(Number(e.target.value))}>
-                      {[1, 2, 3, 4, 5, 6, 8].map((n) => (
-                        <option key={n} value={n}>
-                          {n} {n === 1 ? 'line' : 'lines'}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <select aria-label="Think time" value={think} onChange={(e) => store.setThink(Number(e.target.value))} title="How long the engine thinks about each position">
-                    {[1, 2.5, 10, 30, 60, 300].map((n) => (
-                      <option key={n} value={n}>
-                        {n >= 60 ? `${n / 60} min` : `${n} s`}
-                      </option>
-                    ))}
-                  </select>
-                  {canAddEngines && (
-                    <button className="button ghost" onClick={addEngine} title="Add a UCI engine such as Stockfish">
-                      Add engine…
+                  <div className="engine-head-actions">
+                    <button className="button small" onClick={() => setAskPlay(true)} title="Play against the engine from this position">
+                      Play from here
                     </button>
-                  )}
-                  <button className={`button ${showSettings ? 'primary' : 'ghost'}`} onClick={() => setShowSettings(!showSettings)} aria-expanded={showSettings}>
-                    Settings
-                  </button>
+                    <Switch on={engineOn} onChange={setEngineOn} label={engineOn ? 'Turn the engine off' : 'Turn the engine on'} />
+                    <button
+                      className={`icon-button ${showSettings ? 'active' : ''}`}
+                      onClick={() => setShowSettings(!showSettings)}
+                      aria-expanded={showSettings}
+                      aria-label="Engine settings"
+                      title="Engine settings"
+                    >
+                      <RIcon name="cog" size={18} />
+                    </button>
+                  </div>
                 </div>
-                {showSettings && <EngineSettings path={chosenEngine} />}
+                {showSettings && (
+                  <div className="engine-popover">
+                    <label className="field-row">
+                      <span>Think time</span>
+                      <select aria-label="Think time" value={think} onChange={(e) => store.setThink(Number(e.target.value))} title="How long the engine thinks about each position">
+                        {[1, 2.5, 10, 30, 60, 300].map((n) => (
+                          <option key={n} value={n}>
+                            {n >= 60 ? `${n / 60} min` : `${n} s`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {shown.some((p) => p !== '') && (
+                      <label className="field-row">
+                        <span>Lines</span>
+                        <select aria-label="Lines" value={engineLines} onChange={(e) => store.setLines(Number(e.target.value))}>
+                          {[1, 2, 3, 4, 5, 6, 8].map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button className="button ghost" onClick={() => shell.go('engines', 'analyse')}>
+                      Manage engines…
+                    </button>
+                  </div>
+                )}
+                {!engineOn && <p className="muted small">The engine is off.</p>}
                 {engineOn &&
-                  (current ? (
-                    <div className="engine">
-                      <div className="engine-line">
-                        <span className="engine-score">{evalShown?.text}</span>
-                        <EngineStats line={(current.result.lines?.[0] ?? current.result) as never} />
-                        {!current.final && <span className="muted small">thinking…</span>}
+                  shown.map((p) => {
+                    const cur = answerOf(p);
+                    return (
+                      <div className="engine" key={p || 'built-in'}>
+                        {shown.length > 1 && <div className="engine-name">{engineName(p)}</div>}
+                        {cur ? (
+                          <>
+                            <div className="engine-line">
+                              <span className="engine-score">{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, fen)}</span>
+                              <EngineStats line={(cur.result.lines?.[0] ?? cur.result) as never} />
+                              {!cur.final && <span className="muted small">thinking…</span>}
+                            </div>
+                            {(cur.result.lines && cur.result.lines.length > 0 ? cur.result.lines : [{ ...cur.result, mate: cur.result.mate }]).map((l, n) => (
+                              <p key={n} className="pv">
+                                <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong> {pvLine(fen, l.pv_san, l.pv_uci)}
+                              </p>
+                            ))}
+                          </>
+                        ) : (
+                          <p className="muted small">Thinking…</p>
+                        )}
                       </div>
-                      {(current.result.lines && current.result.lines.length > 0
-                        ? current.result.lines
-                        : [{ ...current.result, mate: current.result.mate }]
-                      ).map((l, n) => (
-                        <p key={n} className="pv">
-                          <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong>{' '}
-                          {pvLine(fen, l.pv_san, l.pv_uci)}
-                        </p>
-                      ))}
-                      {over && <p className="muted small">The game is over in this position.</p>}
-                    </div>
-                  ) : (
-                    <p className="muted small">Thinking…</p>
-                  ))}
+                    );
+                  })}
+                {engineOn && over && <p className="muted small">The game is over in this position.</p>}
               </>
             )}
 
@@ -855,6 +871,17 @@ export function Analysis({ shell, line, version, active }: Props) {
           </div>
         </div>
       </div>
+      {askPlay && (
+        <PlayAsDialog
+          turn={turnOf(fen)}
+          onClose={() => setAskPlay(false)}
+          onPick={(c) => {
+            setAskPlay(false);
+            if (over) return shell.notify('The game is over in this position.', 'error');
+            shell.playFrom(fen, c);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
 import { storageSet } from '../chess';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
+import { Switch } from '../components/Switch';
 import { ShortcutSettings } from '../components/ShortcutSettings';
 import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoInstall, useUpdates, type Offer } from '../updates';
 import { coverage } from '../shell/sections';
@@ -71,14 +72,6 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
       </div>
       <div className="settings-row-control">{children}</div>
     </div>
-  );
-}
-
-function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (on: boolean) => void; label: string; disabled?: boolean }) {
-  return (
-    <button role="switch" aria-checked={on} aria-label={label} disabled={disabled} className={`switch ${on ? 'on' : ''}`} onClick={() => onChange(!on)}>
-      <span />
-    </button>
   );
 }
 
