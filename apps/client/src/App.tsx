@@ -2,6 +2,7 @@
 // analysis line), notifications and theme.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { reconcileEngines } from './engines';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
@@ -196,6 +197,7 @@ export default function App() {
         const i = await call<Info>('info');
         if (cancelled) return;
         setInfo(i);
+        reconcileEngines(i);
         setBackendError(null);
         let d = await call<DbInfo | null>('database_info');
         // On desktop, reopen the database used last time.

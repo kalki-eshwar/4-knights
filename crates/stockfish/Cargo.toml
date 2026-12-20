@@ -1,0 +1,14 @@
+[package]
+name = "sq-stockfish"
+description = "Stockfish 19, compiled into the program and run in-process behind the UCI protocol"
+version.workspace = true
+edition.workspace = true
+# Our code is AGPL; the vendored Stockfish is GPL-3.0-or-later.
+license = "AGPL-3.0-or-later AND GPL-3.0-or-later"
+publish.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"
+ureq = "3"
+sha2 = "0.10"

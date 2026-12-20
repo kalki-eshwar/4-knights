@@ -8,6 +8,7 @@ mod puzzles;
 mod types;
 mod uci;
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,13 +61,17 @@ pub struct App {
     db: Mutex<Option<Database>>,
     /// What the command holding `db` is doing, for the busy message.
     db_task: Mutex<Option<&'static str>>,
-    /// Stop flag of the analysis in progress; a new analysis stops it.
-    analysis: Mutex<Option<Arc<AtomicBool>>>,
+    /// Stop flags of the analyses in progress, one per engine (the key is
+    /// the engine's path, empty for the program's own engine): a new
+    /// analysis by an engine stops that engine's earlier one, and no other.
+    analysis: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// How far the import in progress has got, read by `import_progress`
     /// while the import itself holds the database.
     import: Mutex<ImportProgress>,
-    /// The external UCI engine kept running between analyses.
-    uci: Mutex<Option<uci::UciEngine>>,
+    /// The UCI engines kept running between analyses, one slot for each
+    /// (Stockfish inside the program, and any the user added). A slot is
+    /// held for the length of one analysis, so engines run side by side.
+    uci: Mutex<HashMap<PathBuf, Arc<Mutex<Option<uci::UciEngine>>>>>,
     /// Whether external engines may be started: only where the user
     /// chose to (the desktop app), since it means running a program.
     engines_allowed: AtomicBool,
@@ -525,6 +530,7 @@ impl App {
                 .collect::<Vec<_>>(),
             "online_play": true,
             "external_engines": self.require_engines().is_ok(),
+            "stockfish": sq_stockfish::AVAILABLE.then_some(sq_stockfish::VERSION),
             "start_fen": Position::STARTPOS_FEN,
         })
     }
@@ -677,10 +683,61 @@ impl App {
         }
     }
 
+    /// Where an engine named by the interface is: the Stockfish inside the
+    /// program (allowed everywhere, since nothing is launched), or a program
+    /// on this computer (desktop only).
+    fn engine_path(&self, path: &str) -> Result<PathBuf, String> {
+        if path.trim() == uci::BUILTIN_STOCKFISH {
+            return Ok(PathBuf::from(uci::BUILTIN_STOCKFISH));
+        }
+        self.require_engines()?;
+        full_path(path)
+    }
+
+    /// The slot an engine's process is kept in between analyses.
+    fn engine_slot(&self, path: &Path) -> Arc<Mutex<Option<uci::UciEngine>>> {
+        /// Engines kept running at once; the idle ones beyond this are let go.
+        const KEPT: usize = 4;
+        let mut slots = lock(&self.uci);
+        if !slots.contains_key(path) && slots.len() >= KEPT {
+            let idle: Option<PathBuf> = slots
+                .iter()
+                .find(|(_, slot)| Arc::strong_count(slot) == 1)
+                .map(|(p, _)| p.clone());
+            if let Some(idle) = idle {
+                slots.remove(&idle);
+            }
+        }
+        Arc::clone(slots.entry(path.to_owned()).or_default())
+    }
+
+    /// The engine in a locked slot, started if it is not running yet.
+    fn running_engine<'a>(
+        &self,
+        slot: &'a mut Option<uci::UciEngine>,
+        path: &Path,
+    ) -> Result<&'a mut uci::UciEngine, String> {
+        if slot.is_none() {
+            *slot = Some(if path == Path::new(uci::BUILTIN_STOCKFISH) {
+                uci::UciEngine::start_builtin()?
+            } else {
+                uci::UciEngine::start(path)?
+            });
+        }
+        slot.as_mut()
+            .ok_or_else(|| "The engine is not running.".into())
+    }
+
     /// The options the engine at `path` declares, for the settings screen.
     fn engine_options(&self, a: PathArgs) -> Result<Value, String> {
-        self.require_engines()?;
-        let path = full_path(&a.path)?;
+        let path = self.engine_path(&a.path)?;
+        if path == Path::new(uci::BUILTIN_STOCKFISH) {
+            // Only one copy can run, so ask the one that is kept.
+            let slot = self.engine_slot(&path);
+            let mut guard = lock(&slot);
+            let engine = self.running_engine(&mut guard, &path)?;
+            return Ok(json!({ "name": engine.name, "options": engine.declared }));
+        }
         let engine = uci::UciEngine::start(&path)?;
         Ok(json!({ "name": engine.name, "options": engine.declared }))
     }
@@ -988,7 +1045,8 @@ impl App {
     fn analyse(&self, a: AnalyseArgs) -> Result<AnalysisJson, String> {
         let pos = fen_position(&a.fen)?;
         let stop = Arc::new(AtomicBool::new(false));
-        if let Some(previous) = lock(&self.analysis).replace(Arc::clone(&stop)) {
+        let key = a.engine.as_deref().map_or("", str::trim).to_owned();
+        if let Some(previous) = lock(&self.analysis).insert(key, Arc::clone(&stop)) {
             previous.store(true, Ordering::Relaxed);
         }
         // Earlier positions of the game, when they lead to this one.
@@ -1057,18 +1115,14 @@ impl App {
         position: &str,
         stop: &AtomicBool,
     ) -> Result<AnalysisJson, String> {
-        self.require_engines()?;
-        let path = full_path(path)?;
+        let path = self.engine_path(path)?;
         let ms = a.ms.unwrap_or(700).clamp(50, 60_000);
         let wanted = a.lines.unwrap_or(1).clamp(1, 5);
         // A newer analysis has told this one to stop; it gets the engine
         // when this has let go of it.
-        let mut guard = lock(&self.uci);
-        if guard.as_ref().is_none_or(|e| e.path() != path) {
-            *guard = None;
-            *guard = Some(uci::UciEngine::start(&path)?);
-        }
-        let engine = guard.as_mut().ok_or("The engine is not running.")?;
+        let slot = self.engine_slot(&path);
+        let mut guard = lock(&slot);
+        let engine = self.running_engine(&mut guard, &path)?;
         let name = engine.name.clone();
         let mut settings = a.options.clone();
         // The tablebase folder from Settings, unless the engine's own
@@ -1498,6 +1552,48 @@ done
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn the_stockfish_inside_analyses_without_any_permission() {
+        if !sq_stockfish::AVAILABLE {
+            return;
+        }
+        // External engines are not allowed here; this one is not external.
+        let app = App::new();
+        assert_eq!(
+            app.call("info", json!({})).unwrap()["stockfish"],
+            "Stockfish 19"
+        );
+        let r = app
+            .call(
+                "analyse",
+                json!({ "fen": "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 2 3",
+                        "ms": 400, "lines": 2, "engine": "builtin:stockfish" }),
+            )
+            .unwrap();
+        assert_eq!(r["engine"], "Stockfish 19");
+        assert_eq!(r["best_san"], "Qxf7#");
+        assert_eq!(r["mate"], 1);
+        // Its options are listed like any engine's.
+        let o = app
+            .call("engine_options", json!({ "path": "builtin:stockfish" }))
+            .unwrap();
+        assert!(
+            o["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["name"] == "Hash")
+        );
+        // Another program is still refused.
+        assert!(
+            app.call(
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "engine": "/bin/echo" })
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]

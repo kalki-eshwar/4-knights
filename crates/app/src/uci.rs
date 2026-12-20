@@ -1,10 +1,11 @@
-//! External UCI engines (Stockfish, Lc0, ...), run as separate programs.
+//! UCI engines: the Stockfish inside the program, and any others the user
+//! adds (Lc0, ...), which run as separate programs.
 //!
-//! The engines are never linked into 4Knights: the user chooses a program,
-//! this talks to it over its standard input and output with the UCI
-//! protocol, and the program keeps its own licence (several are GPL). One
-//! engine stays running between analyses, so its tables and network stay
-//! loaded.
+//! An added engine is a program the user chose; this talks to it over its
+//! standard input and output with the UCI protocol. The built-in Stockfish
+//! (see `sq-stockfish`) speaks the same protocol through in-memory queues.
+//! Either way one engine stays running between analyses, so its tables and
+//! network stay loaded.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use sq_engine::Score;
+
+/// The path that names the Stockfish compiled into the program.
+pub const BUILTIN_STOCKFISH: &str = "builtin:stockfish";
 
 /// How long an engine may take to answer `uci` and `isready`: networks
 /// load from disk first.
@@ -108,10 +112,17 @@ pub struct Found {
     pub elapsed: Duration,
 }
 
+/// How commands reach the engine.
+enum Link {
+    /// A program of its own.
+    Process { child: Child, stdin: ChildStdin },
+    /// The Stockfish inside this program.
+    Builtin(sq_stockfish::Stockfish),
+}
+
 pub struct UciEngine {
     path: PathBuf,
-    child: Child,
-    stdin: ChildStdin,
+    link: Link,
     lines: Receiver<String>,
     pub name: String,
     /// Options the engine says it has.
@@ -163,8 +174,7 @@ impl UciEngine {
         });
         let mut engine = UciEngine {
             path: path.to_owned(),
-            child,
-            stdin,
+            link: Link::Process { child, stdin },
             lines,
             name: path
                 .file_stem()
@@ -179,8 +189,27 @@ impl UciEngine {
         Ok(engine)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Starts the Stockfish that is part of the program.
+    pub fn start_builtin() -> Result<UciEngine, String> {
+        let (stockfish, lines) = sq_stockfish::Stockfish::start()?;
+        let mut engine = UciEngine {
+            path: PathBuf::from(BUILTIN_STOCKFISH),
+            link: Link::Builtin(stockfish),
+            lines,
+            name: sq_stockfish::VERSION.into(),
+            options: Vec::new(),
+            declared: Vec::new(),
+            applied: std::collections::HashMap::new(),
+            multipv: 1,
+            searching: false,
+        };
+        engine.handshake()?;
+        // Not offered to the user: they would make the engine write a log
+        // file or read a network from anywhere on this computer.
+        engine
+            .declared
+            .retain(|o| o.name != "Debug Log File" && o.name != "EvalFile");
+        Ok(engine)
     }
 
     fn handshake(&mut self) -> Result<(), String> {
@@ -217,7 +246,13 @@ impl UciEngine {
             ))?;
         }
         if self.has_option("Hash") {
-            self.send("setoption name Hash value 256")?;
+            // Phones have less memory to spare.
+            let mb = if cfg!(any(target_os = "ios", target_os = "android")) {
+                64
+            } else {
+                256
+            };
+            self.send(&format!("setoption name Hash value {mb}"))?;
         }
         self.ready()
     }
@@ -265,9 +300,15 @@ impl UciEngine {
     }
 
     fn send(&mut self, line: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{line}")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|_| format!("{} has stopped.", self.name))
+        match &mut self.link {
+            Link::Process { stdin, .. } => writeln!(stdin, "{line}")
+                .and_then(|()| stdin.flush())
+                .map_err(|_| format!("{} has stopped.", self.name)),
+            Link::Builtin(stockfish) => {
+                stockfish.send(line);
+                Ok(())
+            }
+        }
     }
 
     /// The next line the engine prints, or None at the deadline or when
@@ -385,18 +426,22 @@ impl UciEngine {
 
 impl Drop for UciEngine {
     fn drop(&mut self) {
-        let _ = writeln!(self.stdin, "quit");
-        let _ = self.stdin.flush();
+        // The built-in engine is stopped by its own drop.
+        let Link::Process { child, stdin } = &mut self.link else {
+            return;
+        };
+        let _ = writeln!(stdin, "quit");
+        let _ = stdin.flush();
         // Given a moment to leave by itself, then made to.
         let until = Instant::now() + Duration::from_millis(300);
         while Instant::now() < until {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 

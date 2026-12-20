@@ -7,7 +7,7 @@ import type { Shell } from '../App';
 import { RIcon } from '../components/Art';
 import { EngineSettings } from '../components/EngineSettings';
 import { Switch } from '../components/Switch';
-import { useEngines } from '../engines';
+import { STOCKFISH, engineUsable, useEngines } from '../engines';
 
 const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path;
 
@@ -15,7 +15,8 @@ export function Engines({ shell }: { shell: Shell }) {
   const store = useEngines();
   const canAdd = shell.info?.external_engines === true;
   const [open, setOpen] = useState<string | null>(null);
-  const analysing = new Set(canAdd ? store.shown : ['']);
+  const analysing = new Set(store.shown.filter((p) => engineUsable(shell.info, store.engines, p)));
+  if (analysing.size === 0) analysing.add(shell.info?.stockfish ? STOCKFISH : '');
 
   async function add() {
     try {
@@ -25,9 +26,15 @@ export function Engines({ shell }: { shell: Shell }) {
     }
   }
 
-  const cards: { path: string; name: string; note: string; builtIn: boolean }[] = [
-    { path: '', name: shell.info?.engine ?? 'Built-in engine', note: 'Ships with the app', builtIn: true },
-    ...(canAdd ? store.engines.map((e) => ({ path: e.path, name: e.name, note: folderOf(e.path), builtIn: false })) : []),
+  // `added` ones can be removed; every engine but the program's own has settings.
+  const cards: { path: string; name: string; note: string; builtIn: boolean; added: boolean; settings: boolean }[] = [
+    ...(shell.info?.stockfish
+      ? [{ path: STOCKFISH, name: shell.info.stockfish, note: 'Built in. The strongest here; runs on every device', builtIn: true, added: false, settings: true }]
+      : []),
+    { path: '', name: shell.info?.engine ?? 'Built-in engine', note: 'Small and quick. Plays the practice bots', builtIn: true, added: false, settings: false },
+    ...(canAdd
+      ? store.engines.map((e) => ({ path: e.path, name: e.name, note: folderOf(e.path), builtIn: false, added: true, settings: true }))
+      : []),
   ];
 
   return (
@@ -64,21 +71,21 @@ export function Engines({ shell }: { shell: Shell }) {
                   </span>
                 </div>
                 <div className="engine-card-actions">
-                  {!c.builtIn && (
-                    <>
-                      <button
-                        className={`icon-button ${open === c.path ? 'active' : ''}`}
-                        onClick={() => setOpen(open === c.path ? null : c.path)}
-                        aria-expanded={open === c.path}
-                        aria-label={`Settings of ${c.name}`}
-                        title="Settings"
-                      >
-                        <RIcon name="cog" size={18} />
-                      </button>
-                      <button className="button ghost small" onClick={() => store.remove(c.path)} aria-label={`Remove ${c.name}`}>
-                        Remove
-                      </button>
-                    </>
+                  {c.settings && (
+                    <button
+                      className={`icon-button ${open === c.path ? 'active' : ''}`}
+                      onClick={() => setOpen(open === c.path ? null : c.path)}
+                      aria-expanded={open === c.path}
+                      aria-label={`Settings of ${c.name}`}
+                      title="Settings"
+                    >
+                      <RIcon name="cog" size={18} />
+                    </button>
+                  )}
+                  {c.added && (
+                    <button className="button ghost small" onClick={() => store.remove(c.path)} aria-label={`Remove ${c.name}`}>
+                      Remove
+                    </button>
                   )}
                   <Switch
                     on={on}
@@ -88,7 +95,7 @@ export function Engines({ shell }: { shell: Shell }) {
                   />
                 </div>
               </div>
-              {open === c.path && !c.builtIn && (
+              {open === c.path && c.settings && (
                 <div className="engine-card-settings">
                   <EngineSettings path={c.path} />
                 </div>
@@ -101,8 +108,8 @@ export function Engines({ shell }: { shell: Shell }) {
 
       {canAdd && (
         <p className="muted small">
-          Engines such as Stockfish or Lc0 run as separate programs; 4Knights talks to them over the UCI protocol and never bundles them, so each
-          keeps its own licence. Think time and lines are on the gear in the analysis board&rsquo;s engine pane.
+          Stockfish is part of 4Knights (both are free software). Other engines you add, such as Lc0, run as separate programs that 4Knights
+          talks to over the UCI protocol. Think time and lines are on the gear in the analysis board&rsquo;s engine pane.
         </p>
       )}
     </div>

@@ -44,17 +44,26 @@ compatible with the AGPL.
 | `crates/pgn` | Streaming zero-copy PGN reader (visitor API), game tree with variations/comments/NAGs, PGN writer. |
 | `crates/db` | Game database: SQLite headers with interned names, ~1 byte per move, position index, opening tree, header/position/material search, duplicate detection. |
 | `crates/engine` | Built-in engine: alpha-beta search with quiescence, evaluation, eight bot levels, and an exact mate solver for puzzles. |
+| `crates/stockfish` | Stockfish 19, compiled into the program (a GPLv3 engine, vendored in `vendor/stockfish`) and run in-process behind the UCI protocol. The 98 MB network is fetched and checked by `build.rs` the first time. |
 | `crates/app` | The application API every interface uses: named JSON commands for databases, the board, analysis, play and tactics. |
 | `apps/cli` | `sq` command-line tool over the core, including `sq serve` (the API over HTTP on localhost). |
 | `apps/client` | The app for every platform: Tauri 2 (`src-tauri`) around a React + TypeScript interface (`src`). One code base builds the Windows, macOS, Linux, iOS and Android apps. |
 | `apps/server` | `sq-server`, the online play server: accounts, seeks and challenges, server-checked moves and clocks, Glicko-2 ratings, chat, spectators. One WebSocket per client; SQLite storage. |
 | `.github/workflows/build.yml` | CI: tests, lints and licence checks, then builds for every platform. |
 
+**Stockfish is built in.** Every build of 4Knights (desktop, Android, iOS) carries Stockfish 19 and
+uses it for analysis by default; there is nothing to install. It runs inside the app's process, on
+its own threads, and talks UCI through in-memory queues. The build compiles one copy per CPU level
+(for example with and without AVX2) and picks the fastest one the processor can run. The first
+build downloads Stockfish's network once (set `SQ_STOCKFISH_NET` to a local copy to build offline);
+where a platform has no copy (32-bit ARM and x86), the app falls back to its own small engine.
+
 **Other chess engines (desktop app).** In Analysis, *Add engine…* takes any UCI engine program
-(Stockfish, Lc0 and so on) you have installed. 4Knights runs it as a separate program and talks to
+(Lc0 and so on) you have installed. 4Knights runs it as a separate program and talks to
 it over the UCI protocol, so each keeps its own licence. The
 engine can report up to five candidate lines. Phones cannot run other programs, and `sq serve`
 does not offer this, because it would let anything that can reach its port start a program.
+The Stockfish inside is not such a program, so it works everywhere.
 
 **Search by position.** *Search database* on the Analysis board lists the games that reached the
 position on the board (the first 40 plies use the position index; later ones read every game);

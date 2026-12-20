@@ -11,6 +11,7 @@ sq-rules = { path = "../rules" }
 sq-pgn = { path = "../pgn" }
 sq-db = { path = "../db" }
 sq-engine = { path = "../engine" }
+sq-stockfish = { path = "../stockfish" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

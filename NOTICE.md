@@ -21,7 +21,16 @@ for other people, the AGPL asks you to offer them your modified source.
   Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense) and MPL-2.0. `deny.toml`
   keeps the list in check; `cargo deny check licenses` and `npm ls` show it.
 - **Fonts**: Host Grotesk, under the SIL Open Font License 1.1.
-- **Chess engines.** 4Knights can run UCI engines you add (Stockfish, Lc0 and
-  others); each keeps its own licence. Stockfish and Lc0 are under the GNU GPL
-  version 3. When a build includes one, this file names its version and the
-  place its source can be obtained.
+- **Stockfish 19** is part of 4Knights (`crates/stockfish`), under the GNU GPL
+  version 3 or later, which the AGPL can be combined with. Copyright (C)
+  2004-2026 The Stockfish developers (see `crates/stockfish/vendor/stockfish/AUTHORS`).
+  Our copy of the source is in `crates/stockfish/vendor/stockfish`, with its
+  `Copying.txt`; the changes we made to it are listed in
+  `crates/stockfish/vendor/stockfish/CHANGES-4KNIGHTS.md`. The official source
+  of this version is https://github.com/official-stockfish/Stockfish/tree/sf_19.
+  Its neural network, `nn-1a298aa575a0.nnue` (downloaded when 4Knights is
+  built and checked against a pinned SHA-256), is also under the GNU GPL
+  version 3; it comes from https://tests.stockfishchess.org/nns and
+  https://github.com/official-stockfish/networks.
+- **Other chess engines.** 4Knights can run UCI engines you add (such as Lc0);
+  each is a separate program that keeps its own licence.

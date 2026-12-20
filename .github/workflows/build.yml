@@ -105,6 +105,11 @@ jobs:
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
+      # Stockfish is C++ and needs a GCC-style compiler; clang-cl is one.
+      - name: Compiler for Stockfish
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "CXX=clang-cl" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}

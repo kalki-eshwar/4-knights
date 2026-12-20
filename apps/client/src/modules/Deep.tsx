@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { storageGet, storageSet } from '../chess';
-import { externalArgs, useEngines } from '../engines';
+import { activeEngine, externalArgs, useEngines } from '../engines';
 import { numbered } from '../shell/lines';
 import type { Analysis } from '../types';
 
@@ -20,7 +20,7 @@ const STAGES = [5, 15, 45, 120, 300];
 
 export function Deep({ shell }: { shell: Shell }) {
   const eng = useEngines();
-  const external = shell.info?.external_engines === true && eng.use !== '';
+  const external = activeEngine(shell.info, eng);
   const [saved, setSaved] = useState<Saved[]>(() => storageGet<Saved[]>('sq.deep', []));
   const [running, setRunning] = useState<{ fen: string; secs: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +37,7 @@ export function Deep({ shell }: { shell: Shell }) {
       for (const secs of STAGES) {
         if (token.current !== mine) return;
         setRunning({ fen, secs });
-        const result = await call<Analysis>('analyse', { fen, ms: secs * 1000, lines: 3, ...externalArgs(external ? eng.use : '') });
+        const result = await call<Analysis>('analyse', { fen, ms: secs * 1000, lines: 3, ...externalArgs(external) });
         if (token.current !== mine) return;
         setSaved((list) => [{ fen, secs, result }, ...list.filter((s) => s.fen !== fen)]);
       }

@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { call, pickFile } from './api';
 import { storageGet, storageSet } from './chess';
-import type { ExternalEngine } from './types';
+import type { ExternalEngine, Info } from './types';
 
 interface State {
   engines: ExternalEngine[];
@@ -21,15 +21,24 @@ interface State {
   options: Record<string, Record<string, string>>;
 }
 
+/** The path that names the Stockfish compiled into the program (see crates/stockfish). */
+export const STOCKFISH = 'builtin:stockfish';
+
 let state: State = {
   engines: storageGet<ExternalEngine[]>('sq.engines', []),
-  use: storageGet('sq.engine.use', ''),
+  use: storageGet('sq.engine.use', STOCKFISH),
   shown: [],
   lines: storageGet('sq.engine.lines', 1),
   think: storageGet('sq.engine.think', 2.5),
   options: storageGet('sq.engine.opts', {}),
 };
 state.shown = storageGet<string[] | null>('sq.engine.shown', null) ?? [state.use];
+// Once: whoever was on the program's own engine (the old default) moves to
+// Stockfish, which ships with the app now.
+if (!storageGet('sq.engine.sf19', false)) {
+  if (state.shown.length === 1 && state.shown[0] === '') state.shown = [STOCKFISH];
+  storageSet('sq.engine.sf19', true);
+}
 if (state.shown.length === 0) state.shown = [state.use];
 const listeners = new Set<() => void>();
 
@@ -44,6 +53,27 @@ function set(next: Partial<State>) {
   storageSet('sq.engine.think', state.think);
   storageSet('sq.engine.opts', state.options);
   listeners.forEach((l) => l());
+}
+
+/** Whether the engine at `path` can run here: '' is the program's own engine. */
+export function engineUsable(info: Info | null, added: ExternalEngine[], path: string): boolean {
+  if (path === '') return true;
+  // Before the app has answered, take its word that it is there.
+  if (path === STOCKFISH) return info ? !!info.stockfish : true;
+  return info?.external_engines === true && added.some((e) => e.path === path);
+}
+
+/** The engine to send with an analysis for the one in use: '' means the program's own. */
+export function activeEngine(info: Info | null, s: { use: string; engines: ExternalEngine[] }): string {
+  return engineUsable(info, s.engines, s.use) ? s.use : '';
+}
+
+/** Moves off Stockfish when this build has none. Called once the app has said what it can do. */
+export function reconcileEngines(info: Info): void {
+  if (!info.stockfish && state.shown.includes(STOCKFISH)) {
+    const rest = state.shown.filter((p) => p !== STOCKFISH);
+    set({ shown: rest.length ? rest : [''] });
+  }
 }
 
 const subscribe = (l: () => void) => {

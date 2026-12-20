@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
-import { externalArgs, useEngines } from '../engines';
+import { activeEngine, externalArgs, useEngines } from '../engines';
 import { CLAMP, review, scoreCp, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
 import type { Analysis as AnalysisJson } from '../types';
 
@@ -52,7 +52,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
   }, [key]);
   useEffect(() => () => void run.current++, []);
 
-  const external = shell.info?.external_engines === true && store.engines.some((e) => e.path === store.use) ? store.use : '';
+  const external = activeEngine(shell.info, store);
 
   async function start() {
     const mine = ++run.current;

@@ -8,7 +8,7 @@ import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
 import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
-import { externalArgs, useEngines } from '../engines';
+import { STOCKFISH, engineUsable, externalArgs, useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { EngineStats } from '../components/EngineSettings';
@@ -222,15 +222,13 @@ export function Analysis({ shell, line, version, active }: Props) {
     if (active) setBoardFen(fen);
   }, [active, fen, setBoardFen]);
 
-  const canAddEngines = shell.info?.external_engines === true;
-  // The engines analysing: the built-in one, or any of the added ones the user switched on.
-  const shown = (canAddEngines ? store.shown.filter((p) => p === '' || engines.some((e) => e.path === p)) : []).filter(
-    (p, i, all) => all.indexOf(p) === i,
-  );
-  if (shown.length === 0) shown.push('');
+  // The engines analysing: the ones the user switched on that can run here.
+  const shown = store.shown.filter((p) => engineUsable(shell.info, engines, p)).filter((p, i, all) => all.indexOf(p) === i);
+  if (shown.length === 0) shown.push(shell.info?.stockfish ? STOCKFISH : '');
   const shownKey = shown.join('\n');
   const chosenEngine = shown[0];
-  const engineName = (p: string) => (p === '' ? (shell.info?.engine ?? 'Built-in engine') : (engines.find((e) => e.path === p)?.name ?? p));
+  const engineName = (p: string) =>
+    p === '' ? (shell.info?.engine ?? 'Built-in engine') : p === STOCKFISH ? (shell.info?.stockfish ?? 'Stockfish') : (engines.find((e) => e.path === p)?.name ?? p);
 
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
@@ -654,7 +652,7 @@ export function Analysis({ shell, line, version, active }: Props) {
               <>
                 <div className="panel-head">
                   <strong>
-                    <Icon name="cpu" /> {current?.result.engine ?? shell.info?.engine ?? 'Engine'}
+                    <Icon name="cpu" /> {current?.result.engine ?? engineName(chosenEngine)}
                   </strong>
                   <div className="engine-head-actions">
                     <button className="button small" onClick={() => setAskPlay(true)} title="Play against the engine from this position">

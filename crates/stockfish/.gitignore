@@ -1,0 +1,2 @@
+# Stockfish's network, fetched (and checked against a pinned SHA-256) by build.rs.
+/net/

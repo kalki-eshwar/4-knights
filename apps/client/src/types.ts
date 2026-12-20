@@ -14,6 +14,8 @@ export interface Info {
   online_play: boolean;
   /** Whether other UCI engines can be run (the desktop app). */
   external_engines?: boolean;
+  /** The Stockfish inside the program, such as "Stockfish 19"; absent where this build has none. */
+  stockfish?: string | null;
   start_fen: string;
 }
 

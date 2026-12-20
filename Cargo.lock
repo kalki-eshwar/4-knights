@@ -3954,6 +3954,7 @@ dependencies = [
  "sq-engine",
  "sq-pgn",
  "sq-rules",
+ "sq-stockfish",
 ]
 
 [[package]]
@@ -4036,6 +4037,15 @@ dependencies = [
  "sq-rules",
  "tokio",
  "tokio-tungstenite 0.27.0",
+]
+
+[[package]]
+name = "sq-stockfish"
+version = "0.6.1"
+dependencies = [
+ "cc",
+ "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
