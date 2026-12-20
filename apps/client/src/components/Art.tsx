@@ -172,6 +172,9 @@ const R = {
     f: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
   },
   info: { l: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', a: 'M12 11v5m0-8.5h.01' },
+  copy: { l: 'M9 9h11v11H9z', a: 'M5 15V4h11' },
+  paste: { l: 'M8 5H5v15h14v-3M13 12h7m-3-3 3 3-3 3', f: 'M9 3h6v4H9z' },
+  save: { l: 'M5 4h12l3 3v13H5z', f: 'M8 4h7v5H8z', a: 'M8 20v-6h8v6' },
   menu: { l: 'M4 7h16M4 12h16M4 17h16' },
 } satisfies Record<string, Parts>;
 

@@ -211,6 +211,8 @@ export interface Line {
   orientation?: Color;
   /** The whole game as PGN with variations and comments, when the board has them. */
   pgn?: string;
+  /** Variations and notes that came with the game (pasted PGN); the board starts from these instead of the plain line. */
+  imported?: { tree: import('./shell/gametree').GTree; notes: import('./annotations').Notes };
 }
 
 /** A UCI engine program the user has added. */

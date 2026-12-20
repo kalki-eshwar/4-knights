@@ -145,7 +145,7 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
           </button>
         )}
       </div>
-      <p className="muted small">Right-drag on the board to draw an arrow or highlight a square. Shift: red, Ctrl: blue, Alt: yellow.</p>
+      <p className="muted small">Switch on Draw under the board, then drag to draw an arrow (drag within one square to highlight it). With a mouse you can also right-drag; Shift: red, Ctrl: blue, Alt: yellow.</p>
     </div>
   );
 }

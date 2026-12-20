@@ -35,6 +35,14 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
   const [ms, setMs] = useState(300);
   const run = useRef(0);
 
+  // Opening the review starts it: nobody opens it to press another button.
+  const started = useRef('');
+  useEffect(() => {
+    if (!active || running || result?.key === key || line.moves.length === 0 || started.current === key) return;
+    started.current = key;
+    void start();
+  }, [active, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // A different game on the board makes an old review meaningless.
   useEffect(() => {
     run.current++;
@@ -87,18 +95,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
   };
 
   if (line.moves.length === 0) {
-    return (
-      <div className="page narrow">
-        <h1>Game review</h1>
-        <p className="lead">Open a game on the analysis board first; the review looks at every move of it.</p>
-        <button className="button primary" onClick={() => shell.go('analysis', 'analyse')}>
-          Go to the analysis board
-        </button>
-        <button className="button" onClick={() => shell.go('database', 'database')}>
-          Find a game
-        </button>
-      </div>
-    );
+    return <ReviewStart shell={shell} />;
   }
 
   return (
@@ -239,6 +236,44 @@ function Graph({ evals, moves }: { evals: number[]; moves: ReviewedMove[] }) {
       <p className="muted small">
         Above the middle line is better for White (clamped at ±{CLAMP / 100} pawns). Dots mark mistakes and blunders.
       </p>
+    </div>
+  );
+}
+
+/** Nothing to review yet: bring a game in, and the review starts by itself. */
+function ReviewStart({ shell }: { shell: Shell }) {
+  const [text, setText] = useState('');
+  return (
+    <div className="page narrow">
+      <h1>Game review</h1>
+      <p className="lead">Give it a game and it checks every move, then shows where the game was decided.</p>
+      <section className="setting-block">
+        <h2>Paste a game</h2>
+        <textarea className="pgn-preview" rows={7} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste a PGN here" aria-label="PGN" />
+        <p>
+          <button className="button primary" disabled={!text.trim()} onClick={() => void shell.loadText(text)}>
+            Review this game
+          </button>
+          <button
+            className="button"
+            onClick={() =>
+              navigator.clipboard
+                .readText()
+                .then((t) => shell.loadText(t))
+                .catch(() => shell.notify('The system did not hand over the clipboard: paste into the box with Cmd/Ctrl+V.', 'info'))
+            }
+          >
+            Paste from the clipboard
+          </button>
+        </p>
+      </section>
+      <section className="setting-block">
+        <h2>Or take one from a database</h2>
+        <p className="muted small">Open any game from the database; the review picks it up from the analysis board.</p>
+        <button className="button" onClick={() => shell.go('database', 'database')}>
+          Find a game
+        </button>
+      </section>
     </div>
   );
 }

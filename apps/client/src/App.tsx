@@ -2,7 +2,7 @@
 // analysis line), notifications and theme.
 
 import { useCallback, useEffect, useState } from 'react';
-import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder } from './api';
+import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
 import { BoardSettings } from './components/BoardSettings';
@@ -17,7 +17,6 @@ import { Match } from './modules/Match';
 import { Openings } from './modules/Openings';
 import { Players } from './modules/Players';
 import { Books } from './modules/Books';
-import { Compare } from './modules/Compare';
 import { Deep } from './modules/Deep';
 import { Eco } from './modules/Eco';
 import { Endgames } from './modules/Endgames';
@@ -36,6 +35,11 @@ import { Trainer } from './modules/Trainer';
 import { Settings } from './modules/Settings';
 import { Soon } from './modules/Soon';
 import { sectionOf, type SectionId } from './shell/sections';
+import { forget, loadKnown, remember, type KnownDb } from './shell/databases';
+import { buildPgn } from './shell/pgn';
+import { readPasted } from './shell/paste';
+import type { PaneTab } from './shell/pane';
+import { PasteDialog } from './components/PasteDialog';
 import { DatabaseView } from './modules/Database';
 import { Home } from './modules/Home';
 import { Online } from './modules/Online';
@@ -62,7 +66,6 @@ export type ModuleId =
   | 'openings'
   | 'match'
   | 'lichess'
-  | 'compare'
   | 'deep'
   | 'cloud'
   | 'tablebases'
@@ -98,6 +101,24 @@ export interface Shell {
   /** Opens the page for a feature that is not built yet. */
   goSoon: (feature: string, section?: SectionId) => void;
   openInAnalysis: (line: Line) => void;
+  /** Opens the analysis board with one of its panes in front (the engine, the database...). */
+  showInAnalysis: (tab: PaneTab, section?: SectionId) => void;
+  /** A pane asked for with `showInAnalysis`; `n` changes with every request. */
+  paneRequest: { tab: PaneTab; n: number } | null;
+  copyPosition: () => Promise<void>;
+  copyGame: () => Promise<void>;
+  saveGame: () => Promise<void>;
+  /** Opens what is on the clipboard (a FEN or a PGN) on the analysis board; asks for it in a box when the system will not hand it over. */
+  pasteFromClipboard: (section?: SectionId) => Promise<void>;
+  /** Opens FEN or PGN text on the analysis board. */
+  openText: (text: string, section?: SectionId) => Promise<void>;
+  /** Same, but stays on the screen: for the screens that work on the game on the board. */
+  loadText: (text: string) => Promise<boolean>;
+  /** The databases known on this device; the open one is the main database. */
+  known: KnownDb[];
+  /** Makes another known database the main one (the search, the opening tree and the games list read it). */
+  switchDatabase: (path: string) => Promise<void>;
+  forgetDatabase: (path: string) => void;
   notify: (text: string, kind?: Toast['kind']) => void;
   openDatabase: () => Promise<void>;
   newDatabase: () => Promise<void>;
@@ -111,7 +132,7 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'compare', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
 
 let toastId = 0;
 
@@ -144,6 +165,9 @@ export default function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [boardPrefs, setBoardPrefs] = useState<BoardPrefs>(loadBoardPrefs);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+  const [paneRequest, setPaneRequest] = useState<{ tab: PaneTab; n: number } | null>(null);
+  const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
+  const [known, setKnown] = useState<KnownDb[]>(loadKnown);
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     const id = ++toastId;
@@ -200,6 +224,11 @@ export default function App() {
     if (db && !isMobile) storageSet('sq.lastdb', db.path);
   }, [db?.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Every database that was open is remembered, with its size.
+  useEffect(() => {
+    if (db) setKnown((list) => remember(list, db));
+  }, [db?.path, db?.games]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (theme === 'system') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
@@ -226,21 +255,28 @@ export default function App() {
     [go],
   );
 
+  /** Puts a game on the analysis board and tells the screens that work on "the game on the board". */
+  const loadLine = useCallback((l: Line) => {
+    setLine((prev) => ({ line: l, version: prev.version + 1 }));
+    setBoardLine(l);
+    setBoardFen(l.moves.length ? l.moves[l.moves.length - 1].fen : l.startFen);
+  }, []);
+
   const openInAnalysis = useCallback(
     (l: Line) => {
-      setLine((prev) => ({ line: l, version: prev.version + 1 }));
+      loadLine(l);
       go('analysis');
     },
-    [go],
+    [go, loadLine],
   );
 
   const openAt = useCallback(
-    async (path: string, create: boolean) => {
+    async (path: string, create: boolean, stay = false) => {
       try {
         const d = await call<DbInfo>('open_database', { path, create });
         setDb(d);
-        notify(`Opened ${d.name}: ${d.games.toLocaleString()} games`, 'success');
-        go('database');
+        notify(`${d.name} is now the main database: ${d.games.toLocaleString()} games`, 'success');
+        if (!stay) go('database');
       } catch (e) {
         notify((e as Error).message, 'error');
       }
@@ -271,7 +307,99 @@ export default function App() {
     if (path) await openAt(path, true);
   }, [openAt, pick]);
 
+  const switchDatabase = useCallback((path: string) => openAt(path, false, true), [openAt]);
+  const forgetDatabase = useCallback((path: string) => setKnown((list) => forget(list, path)), []);
+
+  const showInAnalysis = useCallback(
+    (tab: PaneTab, sec?: SectionId) => {
+      setPaneRequest((p) => ({ tab, n: (p?.n ?? 0) + 1 }));
+      go('analysis', sec);
+    },
+    [go],
+  );
+
+  const flash = useCallback(
+    async (what: string, text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        notify(`${what} copied`, 'success');
+      } catch {
+        notify(`Could not copy the ${what.toLowerCase()}: the system refused access to the clipboard.`, 'error');
+      }
+    },
+    [notify],
+  );
+  const copyPosition = useCallback(() => flash('Position', boardFen), [flash, boardFen]);
+  const gamePgn = useCallback(
+    () => boardLine.pgn ?? buildPgn({ header: boardLine.header, startFen: boardLine.startFen, moves: boardLine.moves }),
+    [boardLine],
+  );
+  const copyGame = useCallback(() => flash('Game', gamePgn()), [flash, gamePgn]);
+  const saveGame = useCallback(async () => {
+    try {
+      if (await saveText('game.pgn', gamePgn())) notify('Saved game.pgn', 'success');
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [gamePgn, notify]);
+
+  const loadText = useCallback(
+    async (text: string): Promise<boolean> => {
+      try {
+        const got = await readPasted(text);
+        loadLine({ ...got.line, imported: { tree: got.tree, notes: got.notes } });
+        return true;
+      } catch (e) {
+        notify((e as Error).message, 'error');
+        return false;
+      }
+    },
+    [loadLine, notify],
+  );
+  const openText = useCallback(
+    async (text: string, sec?: SectionId) => {
+      if (await loadText(text)) go('analysis', sec);
+    },
+    [go, loadText],
+  );
+  const pasteFromClipboard = useCallback(
+    async (sec?: SectionId) => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text.trim()) return await openText(text, sec);
+      } catch {
+        // The system asks first, or refuses: a box to paste into instead.
+      }
+      setPasteBox(sec ?? null);
+    },
+    [openText],
+  );
+
+  // Cmd/Ctrl+V anywhere that is not a text field opens what was pasted.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (!text.trim()) return;
+      e.preventDefault();
+      void openText(text, section ?? undefined);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [openText, section]);
+
   const shell: Shell = {
+    paneRequest,
+    showInAnalysis,
+    copyPosition,
+    copyGame,
+    saveGame,
+    pasteFromClipboard,
+    openText,
+    loadText,
+    known,
+    switchDatabase,
+    forgetDatabase,
     info,
     db,
     setDb,
@@ -362,11 +490,6 @@ export default function App() {
         <section hidden={module !== 'lichess'} className="module">
           <ErrorBoundary name="lichess">
             <Lichess shell={shell} />
-          </ErrorBoundary>
-        </section>
-        <section hidden={module !== 'compare'} className="module">
-          <ErrorBoundary name="compare">
-            <Compare shell={shell} />
           </ErrorBoundary>
         </section>
         <section hidden={module !== 'deep'} className="module">
@@ -466,6 +589,16 @@ export default function App() {
         </section>
       </main>
 
+      {pasteBox !== false && (
+        <PasteDialog
+          onClose={() => setPasteBox(false)}
+          onOpen={(text) => {
+            const sec = pasteBox ?? undefined;
+            setPasteBox(false);
+            void openText(text, sec);
+          }}
+        />
+      )}
       {phone && <PhoneTabs shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />}
       {phone && toolsOpen && section && (
         <ToolsSheet shell={shell} section={section} soon={soon} module={module} onClose={() => setToolsOpen(false)} />

@@ -28,6 +28,8 @@ interface Props {
   /** Arrows and highlights the user drew; right-drag (Shift red, Ctrl blue, Alt yellow) draws more. */
   shapes?: Shape[];
   onShapes?: (shapes: Shape[]) => void;
+  /** Drawing mode: a plain drag draws in this colour instead of moving a piece (for trackpads and touch, which have no right button). */
+  draw?: ShapeColor | null;
 }
 
 /** When a pointer last went down anywhere in the app (see `onClick`). */
@@ -59,7 +61,7 @@ interface Drag {
   wasSelected: boolean;
 }
 
-export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes }: Props) {
+export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null }: Props) {
   const boardRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(480);
   const [selected, setSelected] = useState<string | null>(null);
@@ -236,10 +238,10 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     lastPointerDown.current = performance.now();
     if (e.pointerType !== 'mouse') touchOnBoard.current = true;
     releaseButtonFocus();
-    if (e.button === 2 && onShapes) {
+    if (onShapes && (e.button === 2 || (draw && e.button === 0))) {
       const from = squareAt(e.clientX, e.clientY);
       if (!from) return;
-      const color: ShapeColor = e.shiftKey ? 'R' : e.ctrlKey || e.metaKey ? 'B' : e.altKey ? 'Y' : 'G';
+      const color: ShapeColor = draw && e.button === 0 ? draw : e.shiftKey ? 'R' : e.ctrlKey || e.metaKey ? 'B' : e.altKey ? 'Y' : 'G';
       setDrawing({ from, to: from, color });
       try {
         boardRef.current!.setPointerCapture(e.pointerId);

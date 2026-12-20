@@ -24,6 +24,17 @@ pub struct SaveArgs {
 }
 
 #[derive(Deserialize)]
+pub struct PgnArgs {
+    pub text: String,
+}
+
+/// A folder or file on the machine that runs the backend.
+#[derive(Deserialize)]
+pub struct PathArg {
+    pub path: String,
+}
+
+#[derive(Deserialize)]
 pub struct TextArgs {
     /// File name, for messages.
     pub name: String,

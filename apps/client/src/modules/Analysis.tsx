@@ -3,10 +3,11 @@
 // knows. Everything on the right sits in one tabbed pane.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PaneTab } from '../shell/pane';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
-import { loadSaved, save, type Note, type Notes, type Shape } from '../annotations';
+import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
 import { externalArgs, useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
@@ -47,7 +48,7 @@ interface Props {
   active: boolean;
 }
 
-type Tab = 'notation' | 'engine' | 'book' | 'database';
+type Tab = PaneTab;
 interface Game {
   tree: GTree;
   cur: number;
@@ -64,7 +65,7 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [position, setPosition] = useState<PositionJson | null>(null);
   // The tree with the position it describes; `data` is null when it could
   // not be read.
-  const [dbTree, setDbTree] = useState<{ fen: string; data: TreeJson | null } | null>(null);
+  const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
   const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
   const [fenInput, setFenInput] = useState('');
@@ -77,9 +78,23 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [tab, setTab] = useState<Tab>('notation');
   const [dbView, setDbView] = useState<'tree' | 'games'>('tree');
   const [showSettings, setShowSettings] = useState(false);
-  const [found, setFound] = useState<{ fen: string; report: SearchReport | null; error?: string } | null>(null);
+  const [found, setFound] = useState<{ fen: string; path: string; report: SearchReport | null; error?: string } | null>(null);
   const foundSeq = useRef(0);
   const library = useBooks();
+  // Drawing mode: a plain drag draws an arrow in the chosen colour (a
+  // trackpad has no easy right button).
+  const [pen, setPen] = useState(false);
+  const [penColor, setPenColor] = useState<ShapeColor>('G');
+  // A pane another screen asked for ("Engine here", "Search database").
+  const answered = useRef(0);
+  const paneRequest = shell.paneRequest;
+  useEffect(() => {
+    if (!paneRequest || paneRequest.n === answered.current) return;
+    answered.current = paneRequest.n;
+    if (paneRequest.tab === 'engine') setEngineOn(true);
+    if (paneRequest.tab === 'database') setDbView('games');
+    setTab(paneRequest.tab === 'book' && library.books.length === 0 ? 'notation' : paneRequest.tab);
+  }, [paneRequest, library.books.length]);
   const [bookName, setBookName] = useState<string | null>(null);
 
   // The line shown: the way to the current move, then on along main moves.
@@ -89,12 +104,19 @@ export function Analysis({ shell, line, version, active }: Props) {
   const mainMoves = useMemo(() => movesOf(tree, mainline(tree)), [tree]);
 
   /** The saved annotations of a database game, if the game is the same one. */
-  const savedKey = header?.id !== undefined && shell.db ? `${shell.db.path}#${header.id}` : null;
+  const savedKey = header?.id && shell.db ? `${shell.db.path}#${header.id}` : null;
 
-  function openLine(start: string, ms: Line['moves'], h: typeof header, t: string | undefined, nextOrientation: Color) {
-    let fresh: Game = { tree: fromMoves(ms), cur: 0 };
-    let n: Notes = {};
-    const key = h?.id !== undefined && shell.db ? `${shell.db.path}#${h.id}` : null;
+  function openLine(
+    start: string,
+    ms: Line['moves'],
+    h: typeof header,
+    t: string | undefined,
+    nextOrientation: Color,
+    preset?: Line['imported'],
+  ) {
+    let fresh: Game = { tree: preset?.tree ?? fromMoves(ms), cur: 0 };
+    let n: Notes = preset?.notes ?? {};
+    const key = !preset && h?.id && shell.db ? `${shell.db.path}#${h.id}` : null;
     const kept = key ? loadSaved(key) : null;
     if (kept && sameMain(kept.tree, fresh.tree)) {
       fresh = { tree: kept.tree, cur: 0 };
@@ -111,7 +133,14 @@ export function Analysis({ shell, line, version, active }: Props) {
   // A new game or line from elsewhere in the app replaces the board.
   useEffect(() => {
     if (version === 0) return;
-    openLine(line.startFen, line.moves, line.header, line.title, line.orientation ?? (turnOf(line.startFen) === 'b' && !line.header ? 'b' : 'w'));
+    openLine(
+      line.startFen,
+      line.moves,
+      line.header,
+      line.title,
+      line.orientation ?? (turnOf(line.startFen) === 'b' && !line.header ? 'b' : 'w'),
+      line.imported,
+    );
   }, [version, line]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Variations and notes on a database game are kept for next time.
@@ -163,9 +192,10 @@ export function Analysis({ shell, line, version, active }: Props) {
   useEffect(() => {
     if (tab !== 'database' || !shell.db || !active) return;
     let live = true;
+    const path = shell.db.path;
     call<TreeJson>('tree', { fen })
-      .then((t) => live && setDbTree({ fen, data: t }))
-      .catch(() => live && setDbTree({ fen, data: null }));
+      .then((t) => live && setDbTree({ fen, path, data: t }))
+      .catch(() => live && setDbTree({ fen, path, data: null }));
     return () => {
       live = false;
     };
@@ -176,11 +206,13 @@ export function Analysis({ shell, line, version, active }: Props) {
   const pgn = useMemo(() => buildTreePgn({ header, startFen, tree, notes }), [header, startFen, tree, notes]);
   const setBoardLine = shell.setBoardLine;
   useEffect(() => {
-    setBoardLine({ startFen, moves: mainMoves, header, title, pgn });
-  }, [startFen, mainMoves, header, title, pgn, setBoardLine]);
+    if (active) setBoardLine({ startFen, moves: mainMoves, header, title, pgn });
+  }, [active, startFen, mainMoves, header, title, pgn, setBoardLine]);
 
   const setBoardFen = shell.setBoardFen;
-  useEffect(() => setBoardFen(fen), [fen, setBoardFen]);
+  useEffect(() => {
+    if (active) setBoardFen(fen);
+  }, [active, fen, setBoardFen]);
 
   const canAddEngines = shell.info?.external_engines === true;
   const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
@@ -244,10 +276,11 @@ export function Analysis({ shell, line, version, active }: Props) {
   useEffect(() => {
     if (tab !== 'database' || dbView !== 'games' || !shell.db || !active) return;
     const seq = ++foundSeq.current;
+    const path = shell.db.path;
     const timer = setTimeout(() => {
       call<SearchReport>('search_games', { fen, limit: FOUND_LIMIT })
-        .then((report) => seq === foundSeq.current && setFound({ fen, report }))
-        .catch((e: Error) => seq === foundSeq.current && setFound({ fen, report: null, error: e.message }));
+        .then((report) => seq === foundSeq.current && setFound({ fen, path, report }))
+        .catch((e: Error) => seq === foundSeq.current && setFound({ fen, path, report: null, error: e.message }));
     }, 250);
     return () => clearTimeout(timer);
   }, [tab, dbView, fen, shell.db, active]);
@@ -327,8 +360,8 @@ export function Analysis({ shell, line, version, active }: Props) {
   const status = position && position.fen === fen ? position : null;
   // Tree rows belong to one position; old rows are not shown (or clicked)
   // once the board has moved on.
-  const treeData = dbTree?.fen === fen ? dbTree.data : null;
-  const treeLoading = !!shell.db && dbTree?.fen !== fen;
+  const treeData = dbTree?.fen === fen && dbTree.path === shell.db?.path ? dbTree.data : null;
+  const treeLoading = !!shell.db && !(dbTree?.fen === fen && dbTree.path === shell.db.path);
 
   /** Opens a game found for this position, at the move that reached it. */
   async function openFound(id: number) {
@@ -356,7 +389,7 @@ export function Analysis({ shell, line, version, active }: Props) {
     }
   }
 
-  const foundNow = found?.fen === fen ? found : null;
+  const foundNow = found?.fen === fen && found.path === shell.db?.path ? found : null;
   const gamesPane = !foundNow ? (
     <p className="muted small">Searching the database…</p>
   ) : foundNow.error ? (
@@ -450,6 +483,7 @@ export function Analysis({ shell, line, version, active }: Props) {
             arrows={engineArrow}
             shapes={note?.shapes}
             onShapes={drawShapes}
+            draw={pen ? penColor : null}
           />
         </div>
         <div className="board-controls">
@@ -469,18 +503,51 @@ export function Analysis({ shell, line, version, active }: Props) {
           <button className="icon-button" onClick={() => setOrientation(orientation === 'w' ? 'b' : 'w')} title="Flip board (F)">
             <Icon name="flip" />
           </button>
-          <button className="icon-button" onClick={() => copy(fen, 'FEN')} title="Copy FEN">
-            <Icon name="copy" />
-          </button>
-          <button className="icon-button" onClick={() => copy(pgn, 'PGN')} title="Copy the game as PGN, with variations and comments" aria-label="Copy PGN">
-            <Icon name="copy" />
-          </button>
           <button className="icon-button" onClick={shell.openBoardSettings} title="Board style">
             <Icon name="palette" />
           </button>
           <button className="button ghost" onClick={newBoard}>
             New board
           </button>
+        </div>
+        <div className="board-tools" role="group" aria-label="Position tools">
+          <button className="button ghost small" onClick={() => copy(fen, 'Position')} title="Copy the position as FEN">
+            <Icon name="copy" /> Copy position
+          </button>
+          <button className="button ghost small" onClick={() => copy(pgn, 'Game')} title="Copy the game as PGN, with variations and comments">
+            <Icon name="copy" /> Copy game
+          </button>
+          <button className="button ghost small" onClick={() => void shell.pasteFromClipboard()} title="Open a FEN or a PGN from the clipboard (Cmd/Ctrl+V)">
+            Paste
+          </button>
+          <span className="controls-gap" />
+          <button
+            className={`button ghost small ${pen ? 'active' : ''}`}
+            aria-pressed={pen}
+            onClick={() => setPen((v) => !v)}
+            title="Draw arrows by dragging on the board. Without drawing mode: right-drag, or Ctrl-click and drag."
+          >
+            Draw
+          </button>
+          {pen && (
+            <span className="pen-colors" role="radiogroup" aria-label="Drawing colour">
+              {(['G', 'R', 'B', 'Y'] as const).map((c) => (
+                <button
+                  key={c}
+                  role="radio"
+                  aria-checked={penColor === c}
+                  aria-label={{ G: 'Green', R: 'Red', B: 'Blue', Y: 'Yellow' }[c]}
+                  className={`pen-color pen-${c} ${penColor === c ? 'on' : ''}`}
+                  onClick={() => setPenColor(c)}
+                />
+              ))}
+            </span>
+          )}
+          {note && note.shapes.length > 0 && (
+            <button className="button ghost small" onClick={() => drawShapes([])}>
+              Clear drawings
+            </button>
+          )}
         </div>
         {over && <div className="result-banner">{over}</div>}
       </div>
@@ -516,7 +583,7 @@ export function Analysis({ shell, line, version, active }: Props) {
                       </strong>
                       <span className="muted small">
                         {[header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco]
-                          .filter((x) => x && x !== '?')
+                          .filter((x) => x && !/^[?.\s]*$/.test(x))
                           .join(' · ')}
                       </span>
                     </>
@@ -712,6 +779,26 @@ export function Analysis({ shell, line, version, active }: Props) {
                     </span>
                   )}
                 </div>
+                {shell.known.length > 1 && (
+                  <label className="field-row db-pick">
+                    <span>Database</span>
+                    <select
+                      value={shell.db?.path ?? ''}
+                      onChange={(e) => void shell.switchDatabase(e.target.value)}
+                      aria-label="Database the tree and games come from"
+                    >
+                      {!shell.db && <option value="">None open</option>}
+                      {shell.known.map((d) => (
+                        <option key={d.path} value={d.path}>
+                          {d.name} · {d.games.toLocaleString()} games
+                        </option>
+                      ))}
+                    </select>
+                    <button className="link" onClick={() => shell.go('manager', 'database')}>
+                      Manage…
+                    </button>
+                  </label>
+                )}
                 {!shell.db ? (
                   inMobileApp ? (
                     <p className="muted small">{shell.dbError ?? 'The games database is not open.'}</p>

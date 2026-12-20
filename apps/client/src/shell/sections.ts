@@ -10,7 +10,17 @@ import type { RName, SectionKey } from '../components/Art';
 import type { ModuleId } from '../App';
 
 export type SectionId = Exclude<SectionKey, 'home'>;
-export type ShellAction = 'openDatabase' | 'newDatabase' | 'boardStyle' | 'settings';
+export type ShellAction =
+  | 'openDatabase'
+  | 'newDatabase'
+  | 'boardStyle'
+  | 'settings'
+  | 'copyFen'
+  | 'copyPgn'
+  | 'paste'
+  | 'savePgn'
+  | 'searchHere'
+  | 'engineHere';
 export type ScreenId = Exclude<ModuleId, 'home' | 'soon'>;
 
 export type Target = { module: ScreenId } | { action: ShellAction } | { soon: string };
@@ -57,6 +67,15 @@ export const SECTIONS: Section[] = [
         ],
       },
       {
+        label: 'Position',
+        items: [
+          x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
+          x('Copy game', 'list', 'Copy the game as PGN, with variations and comments', 'copyPgn'),
+          x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'),
+          x('Search database', 'search', 'Find games that reached this position', 'searchHere'),
+        ],
+      },
+      {
         label: 'Training partner',
         items: [
           m('Sparring', 'swords', 'Adapting strength and handicap odds', 'play'),
@@ -91,10 +110,19 @@ export const SECTIONS: Section[] = [
         ],
       },
       {
+        label: 'Position',
+        items: [
+          x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
+          x('Copy game', 'list', 'Copy the game as PGN, with variations and comments', 'copyPgn'),
+          x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'),
+          x('Search database', 'search', 'Find games that reached this position', 'searchHere'),
+          x('Engine here', 'bolt', 'Run the engine on this position', 'engineHere'),
+        ],
+      },
+      {
         label: 'Engines',
         items: [
-          m('Engines', 'cog', 'Add and choose UCI engines', 'engines'),
-          m('Multi-engine', 'layers', 'Several engines on the same position', 'compare'),
+          m('Engines', 'cog', 'Add and choose UCI engines and set threads and hash', 'engines'),
           m('Deep analysis', 'target', 'Long background analysis of a position', 'deep'),
           m('Cloud', 'cloud', 'Shared engine results for a position', 'cloud'),
           m('Tablebases', 'table', 'Perfect play with seven pieces or fewer', 'tablebases'),
@@ -108,7 +136,10 @@ export const SECTIONS: Section[] = [
       },
       {
         label: 'Share',
-        items: [m('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF', 'print')],
+        items: [
+          x('Save PGN', 'save', 'Save this game as a PGN file', 'savePgn'),
+          m('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF', 'print'),
+        ],
       },
     ],
   },
@@ -118,6 +149,16 @@ export const SECTIONS: Section[] = [
     tagline: 'Openings, opponents and training for your next game.',
     start: 'tactics',
     groups: [
+      {
+        label: 'Position',
+        items: [
+          x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
+          x('Copy game', 'list', 'Copy the game as PGN, with variations and comments', 'copyPgn'),
+          x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'),
+          x('Search database', 'search', 'Find games that reached this position', 'searchHere'),
+          x('Engine here', 'bolt', 'Run the engine on this position', 'engineHere'),
+        ],
+      },
       {
         label: 'Openings',
         items: [
@@ -155,10 +196,10 @@ export const SECTIONS: Section[] = [
       {
         label: 'File',
         items: [
-          x('Open', 'folder', 'Open a database folder', 'openDatabase'),
+          x('Open', 'folder', 'Open a database folder and make it the main one', 'openDatabase'),
           x('New', 'plus', 'Create an empty database', 'newDatabase'),
           m('Import', 'import', 'Import PGN files, also .zst and .gz', 'database'),
-          m('Export', 'export', 'Save games as PGN', 'export'),
+          m('Export', 'export', 'Save games or a whole database as PGN', 'export'),
         ],
       },
       {
@@ -176,7 +217,7 @@ export const SECTIONS: Section[] = [
       {
         label: 'Manage',
         items: [
-          m('Manager', 'layers', 'Merge, deduplicate and compact databases', 'manager'),
+          m('Databases', 'layers', 'All your databases: choose the main one, merge, export', 'manager'),
           m('Reference', 'database', 'Large curated reference databases', 'reference'),
           s('Cloud sync', 'sync', 'Share databases across devices', 'cloud'),
         ],
@@ -224,7 +265,6 @@ export function sectionOf(module: string): SectionId | null {
     case 'analysis':
     case 'review':
     case 'print':
-    case 'compare':
     case 'deep':
     case 'cloud':
     case 'tablebases':
