@@ -12,6 +12,28 @@ import { TopBar } from './components/Ribbon';
 import { usePhone } from './shell/usePhone';
 import { Analysis } from './modules/Analysis';
 import { Engines } from './modules/Engines';
+import { Export } from './modules/Export';
+import { Match } from './modules/Match';
+import { Openings } from './modules/Openings';
+import { Players } from './modules/Players';
+import { Annotate } from './modules/Annotate';
+import { Books } from './modules/Books';
+import { Compare } from './modules/Compare';
+import { Deep } from './modules/Deep';
+import { Eco } from './modules/Eco';
+import { Endgames } from './modules/Endgames';
+import { Lichess } from './modules/Lichess';
+import { CloudAnalysis, Crowd, Tablebases } from './modules/Lookups';
+import { Manager } from './modules/Manager';
+import { Motifs } from './modules/Motifs';
+import { Reference } from './modules/Reference';
+
+import { Print } from './modules/Print';
+import { Repertoire } from './modules/Repertoire';
+import { Review } from './modules/Review';
+import { Stats } from './modules/Stats';
+import { Tournaments } from './modules/Tournaments';
+import { Trainer } from './modules/Trainer';
 import { Settings } from './modules/Settings';
 import { Soon } from './modules/Soon';
 import { sectionOf, type SectionId } from './shell/sections';
@@ -30,6 +52,29 @@ export type ModuleId =
   | 'online'
   | 'tactics'
   | 'engines'
+  | 'review'
+  | 'print'
+  | 'export'
+  | 'repertoire'
+  | 'trainer'
+  | 'players'
+  | 'tournaments'
+  | 'stats'
+  | 'openings'
+  | 'match'
+  | 'lichess'
+  | 'annotate'
+  | 'compare'
+  | 'deep'
+  | 'cloud'
+  | 'tablebases'
+  | 'books'
+  | 'eco'
+  | 'endgames'
+  | 'crowd'
+  | 'manager'
+  | 'reference'
+  | 'motifs'
   | 'settings'
   | 'soon';
 export type Theme = 'system' | 'light' | 'dark';
@@ -46,6 +91,12 @@ export interface Shell {
   setDb: (db: DbInfo | null) => void;
   /** Opens a screen; `section` says which ribbon to show beside it. */
   go: (module: ModuleId, section?: SectionId) => void;
+  /** The game or line on the analysis board, for the screens that work on it. */
+  boardLine: Line;
+  /** The position shown on the analysis board. */
+  boardFen: string;
+  setBoardFen: (fen: string) => void;
+  setBoardLine: (line: Line) => void;
   /** Opens the page for a feature that is not built yet. */
   goSoon: (feature: string, section?: SectionId) => void;
   openInAnalysis: (line: Line) => void;
@@ -62,7 +113,7 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'annotate', 'compare', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
 
 let toastId = 0;
 
@@ -75,6 +126,8 @@ export default function App() {
   const [section, setSection] = useState<SectionId | null>(() => sectionOf(storageGet<string>('sq.module', 'home')));
   const [soon, setSoon] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [boardLine, setBoardLine] = useState<Line>({ startFen: START_FEN, moves: [] });
+  const [boardFen, setBoardFen] = useState(START_FEN);
   const phone = usePhone();
   const [dbError, setDbError] = useState<string | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
@@ -226,6 +279,10 @@ export default function App() {
     setDb,
     go,
     goSoon,
+    boardLine,
+    boardFen,
+    setBoardFen,
+    setBoardLine,
     openInAnalysis,
     notify,
     openDatabase,
@@ -277,6 +334,121 @@ export default function App() {
         <section hidden={module !== 'online'} className="module">
           <ErrorBoundary name="Online">
             <Online shell={shell} active={module === 'online'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'review'} className="module">
+          <ErrorBoundary name="review">
+            <Review shell={shell} active={module === 'review'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'print'} className="module">
+          <ErrorBoundary name="print">
+            <Print shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'export'} className="module">
+          <ErrorBoundary name="export">
+            <Export shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'repertoire'} className="module">
+          <ErrorBoundary name="repertoire">
+            <Repertoire shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'trainer'} className="module">
+          <ErrorBoundary name="trainer">
+            <Trainer shell={shell} active={module === 'trainer'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'lichess'} className="module">
+          <ErrorBoundary name="lichess">
+            <Lichess shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'annotate'} className="module">
+          <ErrorBoundary name="annotate">
+            <Annotate shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'compare'} className="module">
+          <ErrorBoundary name="compare">
+            <Compare shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'deep'} className="module">
+          <ErrorBoundary name="deep">
+            <Deep shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'cloud'} className="module">
+          <ErrorBoundary name="cloud">
+            <CloudAnalysis shell={shell} active={module === 'cloud'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'tablebases'} className="module">
+          <ErrorBoundary name="tablebases">
+            <Tablebases shell={shell} active={module === 'tablebases'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'books'} className="module">
+          <ErrorBoundary name="books">
+            <Books shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'eco'} className="module">
+          <ErrorBoundary name="eco">
+            <Eco shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'endgames'} className="module">
+          <ErrorBoundary name="endgames">
+            <Endgames shell={shell} active={module === 'endgames'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'crowd'} className="module">
+          <ErrorBoundary name="crowd">
+            <Crowd shell={shell} active={module === 'crowd'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'manager'} className="module">
+          <ErrorBoundary name="manager">
+            <Manager shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'reference'} className="module">
+          <ErrorBoundary name="reference">
+            <Reference shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'motifs'} className="module">
+          <ErrorBoundary name="motifs">
+            <Motifs shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'players'} className="module">
+          <ErrorBoundary name="players">
+            <Players shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'tournaments'} className="module">
+          <ErrorBoundary name="tournaments">
+            <Tournaments shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'stats'} className="module">
+          <ErrorBoundary name="stats">
+            <Stats shell={shell} active={module === 'stats'} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'openings'} className="module">
+          <ErrorBoundary name="openings">
+            <Openings shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'match'} className="module">
+          <ErrorBoundary name="match">
+            <Match shell={shell} />
           </ErrorBoundary>
         </section>
         <section hidden={module !== 'engines'} className="module">

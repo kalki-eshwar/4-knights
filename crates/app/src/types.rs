@@ -16,6 +16,13 @@ pub struct OpenArgs {
     pub create: bool,
 }
 
+/// Text to write to a file chosen with the save dialog.
+#[derive(Deserialize)]
+pub struct SaveArgs {
+    pub path: String,
+    pub text: String,
+}
+
 #[derive(Deserialize)]
 pub struct TextArgs {
     /// File name, for messages.
@@ -73,6 +80,9 @@ pub struct AnalyseArgs {
     /// one.
     #[serde(default)]
     pub engine: Option<String>,
+    /// A folder of Syzygy tablebases for an external engine to use.
+    #[serde(default)]
+    pub syzygy: Option<String>,
     /// How many candidate lines an external engine reports (1 to 5).
     #[serde(default)]
     pub lines: Option<u32>,

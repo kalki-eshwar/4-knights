@@ -37,6 +37,7 @@ export function TopBar({ shell, module, section, soon }: Props) {
           <span className="brand-name">{shell.info?.name ?? '4Knights'}</span>
         </button>
 
+        {module !== 'home' && (
         <nav className="section-tabs" aria-label="Sections">
           {SECTIONS.map((s) => (
             <button
@@ -50,6 +51,7 @@ export function TopBar({ shell, module, section, soon }: Props) {
             </button>
           ))}
         </nav>
+        )}
 
         <div className="topbar-spacer" />
 

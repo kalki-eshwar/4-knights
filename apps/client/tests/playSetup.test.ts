@@ -6,7 +6,7 @@ import { CLOCKS, DEFAULT_SETUP, readSetup, takebackKeep } from '../src/game/play
 
 describe('readSetup', () => {
   test('a good entry is kept', () => {
-    const s = { mode: 'local', color: 'random', level: 8, clock: '15+10' };
+    const s = { mode: 'local', color: 'random', level: 8, clock: '15+10', odds: 'rook', adapt: true };
     assert.deepEqual(readSetup(s), s);
   });
   test('null, arrays and other junk give the default', () => {
@@ -19,6 +19,8 @@ describe('readSetup', () => {
       color: 'b',
       level: DEFAULT_SETUP.level,
       clock: DEFAULT_SETUP.clock,
+      odds: 'none',
+      adapt: false,
     });
     assert.equal(readSetup({ level: 9 }).level, DEFAULT_SETUP.level);
     assert.equal(readSetup({ level: 2.5 }).level, DEFAULT_SETUP.level);
@@ -48,5 +50,18 @@ describe('takebackKeep', () => {
     assert.equal(takebackKeep({ mode: 'bot', player: 'b', turn: 'b', plies: 1 }), 1);
     assert.equal(takebackKeep({ mode: 'bot', player: 'b', turn: 'w', plies: 0 }), 0);
     assert.equal(takebackKeep({ mode: 'local', player: 'w', turn: 'w', plies: 0 }), 0);
+  });
+});
+
+import { oddsFen } from '../src/game/playSetup';
+describe('oddsFen', () => {
+  test('the computer starts without the piece', () => {
+    assert.equal(oddsFen('queen', 'w'), 'rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    assert.equal(oddsFen('queen', 'b'), 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1');
+    assert.equal(oddsFen('knight', 'w'), 'r1bqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    assert.equal(oddsFen('rook', 'w'), '1nbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQk - 0 1');
+    assert.equal(oddsFen('rook', 'b'), 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w Kkq - 0 1');
+    assert.equal(oddsFen('pawn', 'w'), 'rnbqkbnr/ppppp1pp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    assert.equal(oddsFen('pawn', 'b'), 'rnbqkbnr/pppppppp/8/8/8/8/PPPPP1PP/RNBQKBNR w KQkq - 0 1');
   });
 });

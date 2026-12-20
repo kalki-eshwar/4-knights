@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
-import { useEngines } from '../engines';
+import { externalArgs, useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { Icon } from '../components/Icon';
@@ -110,6 +110,16 @@ export function Analysis({ shell, line, version, active }: Props) {
     }
   }, [fen, startFen, ply, shell.db]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The screens that review, print, export or train from the game on the
+  // board read it from the shell.
+  const setBoardLine = shell.setBoardLine;
+  useEffect(() => {
+    setBoardLine({ startFen, moves: gameMoves ?? moves, header, title });
+  }, [startFen, moves, gameMoves, header, title, setBoardLine]);
+
+  const setBoardFen = shell.setBoardFen;
+  useEffect(() => setBoardFen(fen), [fen, setBoardFen]);
+
   const canAddEngines = shell.info?.external_engines === true;
   const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
 
@@ -145,7 +155,7 @@ export function Analysis({ shell, line, version, active }: Props) {
             ms,
             start_fen: startFen,
             moves: line,
-            ...(chosenEngine ? { engine: chosenEngine, lines: engineLines } : {}),
+            ...externalArgs(chosenEngine, engineLines),
           });
           if (cancelled) return;
           setAnalysis({ fen, result, final });

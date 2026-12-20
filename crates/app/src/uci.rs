@@ -51,6 +51,8 @@ pub struct UciEngine {
     pub name: String,
     /// Options the engine says it has.
     options: Vec<String>,
+    /// The tablebase folder last given to the engine ('' for none).
+    syzygy: String,
     multipv: u32,
     /// A search was started and its `bestmove` has not been read yet.
     searching: bool,
@@ -101,6 +103,7 @@ impl UciEngine {
                 .file_stem()
                 .map_or_else(|| "UCI engine".into(), |n| n.to_string_lossy().into_owned()),
             options: Vec::new(),
+            syzygy: String::new(),
             multipv: 1,
             searching: false,
         };
@@ -145,6 +148,19 @@ impl UciEngine {
         if self.has_option("Hash") {
             self.send("setoption name Hash value 256")?;
         }
+        self.ready()
+    }
+
+    /// Points the engine at a folder of Syzygy tablebases (or away from
+    /// one with ''), for engines that have the option. Sent only on change.
+    pub fn set_syzygy(&mut self, path: &str) -> Result<(), String> {
+        if path == self.syzygy || !self.has_option("SyzygyPath") {
+            return Ok(());
+        }
+        self.finish_search()?;
+        let value = if path.is_empty() { "<empty>" } else { path };
+        self.send(&format!("setoption name SyzygyPath value {value}"))?;
+        self.syzygy = path.to_owned();
         self.ready()
     }
 

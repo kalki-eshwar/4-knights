@@ -55,3 +55,9 @@ export function useEngines() {
     },
   };
 }
+
+/** The folder of Syzygy tablebases given to external engines ('' for none). */
+export const syzygyPath = (): string => storageGet<string>('sq.syzygy', '');
+/** The extra arguments for an analysis by an external engine. */
+export const externalArgs = (engine: string, lines?: number): Record<string, unknown> =>
+  engine ? { engine, ...(lines ? { lines } : {}), syzygy: syzygyPath() } : {};

@@ -411,6 +411,11 @@ impl App {
                 let a: PathArgs = parse(args)?;
                 to_json(self.import_pgn(&a.path)?)
             }
+            "save_text" => {
+                let a: SaveArgs = parse(args)?;
+                std::fs::write(&a.path, a.text).map_err(|e| format!("Could not save {}: {e}", a.path))?;
+                Ok(Value::Null)
+            }
             "import_progress" => to_json(lock(&self.import).clone()),
             "engine_probe" => self.engine_probe(parse(args)?),
             "import_pgn_text" => {
@@ -906,6 +911,10 @@ impl App {
         }
         let engine = guard.as_mut().ok_or("The engine is not running.")?;
         let name = engine.name.clone();
+        if let Err(e) = engine.set_syzygy(a.syzygy.as_deref().map(str::trim).unwrap_or("")) {
+            *guard = None;
+            return Err(e);
+        }
         let found = match engine.analyse(position, wanted, Duration::from_millis(ms), stop) {
             Ok(f) => f,
             Err(e) => {

@@ -202,3 +202,54 @@ export function readPgnFile(): Promise<{ name: string; text: string } | null> {
     input.click();
   });
 }
+
+/**
+ * Saves text as a file: through the save dialog in the desktop app, and as a
+ * download in a browser. Returns false when the user cancelled.
+ */
+export async function saveText(suggestedName: string, text: string): Promise<boolean> {
+  if (inDesktopApp) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const path = await save({ title: 'Save', defaultPath: suggestedName });
+    if (!path) return false;
+    await call('save_text', { path, text });
+    return true;
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = suggestedName;
+  a.style.display = 'none';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return true;
+}
+
+/** Lets the user choose text files and reads them. Returns [] when cancelled. */
+export function readTextFiles(accept: string, multiple = true): Promise<{ name: string; text: string }[]> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.multiple = multiple;
+    input.style.display = 'none';
+    input.addEventListener('change', async () => {
+      try {
+        const files = Array.from(input.files ?? []);
+        resolve(await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))));
+      } catch (e) {
+        reject(e);
+      } finally {
+        input.remove();
+      }
+    });
+    input.addEventListener('cancel', () => {
+      input.remove();
+      resolve([]);
+    });
+    document.body.append(input);
+    input.click();
+  });
+}

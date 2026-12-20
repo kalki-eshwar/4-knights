@@ -3,7 +3,10 @@
 // else, so the working screens stay clean.
 
 import type { Shell, Theme } from '../App';
-import { inNativeApp, isMobile } from '../api';
+import { useState } from 'react';
+import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
+import { storageSet } from '../chess';
+import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { coverage } from '../shell/sections';
 
@@ -15,6 +18,7 @@ const THEMES: { id: Theme; label: string }[] = [
 
 export function Settings({ shell }: { shell: Shell }) {
   const cover = coverage();
+  const [syzygy, setSyzygy] = useState(syzygyPath());
   const connected = shell.backendError === null && shell.info !== null;
   return (
     <div className="page narrow">
@@ -49,6 +53,28 @@ export function Settings({ shell }: { shell: Shell }) {
           <RIcon name="cog" size={18} /> Manage engines
         </button>
       </section>
+
+      {inDesktopApp && (
+        <section className="setting-block">
+          <h2>Tablebases</h2>
+          <p className="muted">A folder of downloaded Syzygy files, used by the engines you add. The Tablebases screen needs no files.</p>
+          <p>
+            <button
+              className="button"
+              onClick={async () => {
+                const f = await pickFolder('Choose the folder with the Syzygy tablebase files');
+                if (f) (storageSet('sq.syzygy', f), setSyzygy(f));
+              }}
+            >
+              {syzygy ? 'Change the folder…' : 'Choose a folder…'}
+            </button>
+            {syzygy && (
+              <button className="button ghost" onClick={() => (storageSet('sq.syzygy', ''), setSyzygy(''))}>Forget it</button>
+            )}
+          </p>
+          {syzygy && <p className="muted small">{syzygy}</p>}
+        </section>
+      )}
 
       <section className="setting-block">
         <h2>Connection</h2>

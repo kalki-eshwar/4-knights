@@ -10,6 +10,41 @@ export interface Setup {
   color: Color | 'random';
   level: number;
   clock: string;
+  /** A piece the computer starts without ('none' for an even game). */
+  odds: Odds;
+  /** Raise the level after a win and lower it after a loss. */
+  adapt: boolean;
+}
+
+export type Odds = 'none' | 'pawn' | 'knight' | 'rook' | 'queen';
+export const ODDS: { id: Odds; label: string }[] = [
+  { id: 'none', label: 'Even game' },
+  { id: 'pawn', label: 'Pawn odds' },
+  { id: 'knight', label: 'Knight odds' },
+  { id: 'rook', label: 'Rook odds' },
+  { id: 'queen', label: 'Queen odds' },
+];
+
+/** The starting position when the computer, playing the other colour than
+ *  `player`, gives the odds. */
+export function oddsFen(odds: Odds, player: Color): string {
+  const black = player === 'w'; // the computer's pieces are the ones removed
+  let ranks = ['rnbqkbnr', 'pppppppp', '8', '8', '8', '8', 'PPPPPPPP', 'RNBQKBNR'];
+  let castling = 'KQkq';
+  const cut = (rank: number, file: number, piece: string) => {
+    const cells = ranks[rank].replace(/\d/g, (d) => '.'.repeat(Number(d))).split('');
+    cells[file] = '.';
+    ranks[rank] = cells.join('').replace(/\.+/g, (m) => String(m.length));
+    void piece;
+  };
+  const row = black ? 0 : 7;
+  const file = { pawn: 5, knight: 1, rook: 0, queen: 3 } as const;
+  if (odds === 'pawn') cut(black ? 1 : 6, file.pawn, '');
+  else if (odds !== 'none') {
+    cut(row, file[odds], '');
+    if (odds === 'rook') castling = castling.replace(black ? 'q' : 'Q', '');
+  }
+  return `${ranks.join('/')} w ${castling || '-'} - 0 1`;
 }
 
 export const CLOCKS: { id: string; label: string; base: number; inc: number }[] = [
@@ -21,7 +56,7 @@ export const CLOCKS: { id: string; label: string; base: number; inc: number }[] 
   { id: '15+10', label: '15 + 10', base: 900, inc: 10 },
 ];
 
-export const DEFAULT_SETUP: Setup = { mode: 'bot', color: 'w', level: 3, clock: 'none' };
+export const DEFAULT_SETUP: Setup = { mode: 'bot', color: 'w', level: 3, clock: 'none', odds: 'none', adapt: false };
 
 /** The engine's levels (as `info.bot_levels` lists them). */
 export const MAX_LEVEL = 8;
@@ -42,7 +77,8 @@ export function readSetup(raw: unknown): Setup {
       ? s.level
       : DEFAULT_SETUP.level;
   const clock = typeof s.clock === 'string' && CLOCKS.some((c) => c.id === s.clock) ? s.clock : DEFAULT_SETUP.clock;
-  return { mode, color, level, clock };
+  const odds: Odds = ODDS.some((o) => o.id === s.odds) ? (s.odds as Odds) : 'none';
+  return { mode, color, level, clock, odds, adapt: s.adapt === true };
 }
 
 /**

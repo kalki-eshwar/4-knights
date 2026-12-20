@@ -16,8 +16,8 @@ import { type GameAction, GameLayout, type PlayerSide } from '../components/Game
 import { Icon } from '../components/Icon';
 import { MoveList } from '../components/MoveList';
 import { afterMove, charge, type Clocks, newClocks, run, timeLeft } from '../game/clock';
-import { type EndEvent, type Ending, endGame, endingText, positionEnding } from '../game/ending';
-import { CLOCKS, type Mode, readSetup, type Setup, takebackKeep } from '../game/playSetup';
+import { type EndEvent, type Ending, endGame, endingText, positionEnding, winnerOf } from '../game/ending';
+import { CLOCKS, MAX_LEVEL, type Mode, ODDS, oddsFen, readSetup, type Setup, takebackKeep } from '../game/playSetup';
 import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
 
 interface Game {
@@ -74,6 +74,21 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   gameRef.current = game;
 
   useEffect(() => storageSet('sq.play', setup), [setup]);
+
+  // Sparring: the level follows the results.
+  const adapted = useRef(0);
+  useEffect(() => {
+    if (!game || !game.ending || game.mode !== 'bot' || !setup.adapt || adapted.current === game.id) return;
+    adapted.current = game.id;
+    const won = winnerOf(game.ending);
+    if (won === null) return;
+    const delta = won === game.player ? 1 : -1;
+    const next = Math.min(MAX_LEVEL, Math.max(1, game.level + delta));
+    if (next !== setup.level || next !== game.level) {
+      setSetup((st) => ({ ...st, level: next }));
+      shell.notify(next === game.level ? 'The level stays as it is.' : `Next game: level ${next}.`, 'info');
+    }
+  }, [game?.ending]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Asked again once the backend answers (`info` arrives), in case it was
   // not up yet: without it no game can start.
@@ -218,11 +233,22 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     }
   }
 
-  function start() {
+  async function start() {
     if (!preview) return;
     const player: Color =
       setup.mode === 'local' ? 'w' : setup.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : setup.color;
     const tc = CLOCKS.find((c) => c.id === setup.clock) ?? CLOCKS[0];
+    const odds = setup.mode === 'bot' ? setup.odds : 'none';
+    const fen = odds === 'none' ? START_FEN : oddsFen(odds, player);
+    let first = preview;
+    if (odds !== 'none') {
+      try {
+        first = await call<PositionJson>('position', { fen });
+      } catch (e) {
+        shell.notify((e as Error).message, 'error');
+        return;
+      }
+    }
     setClock(newClocks(tc.base * 1000, performance.now()));
     // Forget any engine reply still coming for the last game.
     botRequest.current = null;
@@ -236,9 +262,9 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
       player,
       level: setup.level,
       clockId: tc.id,
-      startFen: START_FEN,
+      startFen: fen,
       moves: [],
-      position: preview,
+      position: first,
       ending: null,
       increment: tc.inc,
       hasClock: tc.base > 0,
@@ -478,6 +504,20 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
             </div>
             <span className="muted small">{levelName(setup.level)}</span>
           </div>
+          <div className="setting">
+            <span className="setting-label">Handicap</span>
+            <div className="chips">
+              {ODDS.map((o) => (
+                <button key={o.id} className={`chip ${setup.odds === o.id ? 'active' : ''}`} onClick={() => setSetup({ ...setup, odds: o.id })}>
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="setting check">
+            <input type="checkbox" checked={setup.adapt} onChange={(e) => setSetup({ ...setup, adapt: e.target.checked })} />
+            <span>Sparring: raise the level after a win and lower it after a loss</span>
+          </label>
           <div className="setting">
             <span className="setting-label">Your colour</span>
             <div className="segmented small">
