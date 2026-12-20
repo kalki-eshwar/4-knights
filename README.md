@@ -296,7 +296,7 @@ sq import my.sqdb games.pgn.zst          # .zst and .gz files work too (see belo
 sq stats my.sqdb
 sq tree my.sqdb --moves "e4 c5 Nf3"      # opening tree from the index
 sq search my.sqdb --player Carlsen --min-elo 2600 --from 2020
-sq search my.sqdb --fen "<FEN>"          # exact position (index, else scan)
+sq search my.sqdb --fen "<FEN>"          # exact position, at any ply (index)
 sq search my.sqdb --material "RPvR"      # material balance (scan)
 sq show my.sqdb 42                       # one game as PGN
 sq export my.sqdb out.pgn --result 1-0
@@ -341,13 +341,30 @@ A database is a directory:
 - `games.sqlite` — `games` (headers, `moves` blob, flags, duplicate key),
   `players` / `events` / `sites` name tables, `annotations` (original PGN
   of games with comments or variations), `info` (format versions).
-- `meta.bin` — 8 bytes per game (result, both Elos, year), loaded into
-  memory for tree statistics. A cache: rebuilt from SQLite if it is out of
-  step.
+- `meta2.bin` — 10 bytes per game (result, both Elos, year, ECO code),
+  loaded into memory for tree statistics and header searches. A cache:
+  rebuilt from SQLite if it is out of step. Databases from earlier versions
+  have 8-byte records in `meta.bin`; opening one builds `meta2.bin` once
+  (about a minute for 12 million games) and deletes the old file.
+- Header searches read no game rows: names go through the `white`,
+  `black`, `event` and `site` indexes alone, and result, rating, year and
+  ECO filters through the records in memory. An ECO prefix that is not a
+  letter A–E and up to two digits, and a database another program has just
+  added games to, fall back to SQL over the rows. The `site` index was
+  added later; an older database builds it once when next opened (12
+  seconds and about 100 MB for 12 million games); it makes imports about
+  4% slower.
 - `positions/NNNNNN.idx` — immutable, memory-mapped index segments mapping
   the Zobrist hash of each position in a game's first 40 plies to the games
-  reaching it and the move played next. Single-game positions are stored
-  inline; others as delta-encoded posting lists. The index can always be
+  reaching it and the move played next. Later positions are keyed by their
+  pawns and material only (a key that changes only when a pawn moves or a
+  piece is taken); a search or tree replays the games under a position's
+  key to find the position itself. So every position of every game is
+  found through the index, for about a third of the space an entry per
+  late position would take. Single-game keys are stored inline; others as
+  delta-encoded posting lists. Segments from versions that indexed only
+  the first 40 plies are not loaded: their games are indexed again when
+  the database is opened (33 s for 12 million games). The index can always be
   rebuilt from the games, so on opening, segments that are damaged or
   missing are dropped and their games indexed again; a crash between
   writing games and writing a segment is repaired the same way.
@@ -358,14 +375,15 @@ A database is a directory:
   delete while another program had it open) is never loaded. `sq reindex`
   builds the new index before the old one stops being current.
 - Each import adds a segment. When four or more small segments pile up at
-  the end they are merged into one (up to about 585,000 games), so many
+  the end they are merged into one (up to 24 million postings, about
+  450,000 games of real data), so many
   small imports leave a handful of segments rather than one each.
 - Imports look up duplicates and player names through SQLite's indexes
   instead of loading them, so adding 100 games to a database of a million
   usually takes about 10 ms (now and then a few seconds, when the import
   also merges small segments).
 - `positions/lock` lets programs share a database (the app and `sq`, say):
-  each takes it in turn to read or change `meta.bin` and the segments, so
+  each takes it in turn to read or change `meta2.bin` and the segments, so
   none sees another's change half done. Searches need no lock. A program
   that finds the index changed by another takes it as it is and indexes
   what it lacks. Opening or catching up waits up to 10 seconds for
@@ -414,7 +432,24 @@ running, 1 million synthetic games, 618 MB on disk; 2 million, 1.2 GB):
 | Export every game | 44 s | — |
 | Reindex | 1.6 s, 0.9 GB peak | 3.9 s, 0.9 GB peak |
 
-An open database keeps 8 bytes per game in memory; import and reindex
+**Real data**: 12.2 million games (`chessdb`, OTB and correspondence,
+average 79 plies) on an Apple M4 Pro, with the file cache warm:
+
+| Measure | Result |
+| --- | --- |
+| Rebuild the whole index | 33 s, 4.0 GB peak |
+| Index size | 5.8 GB (3.9 GB for the first 40 plies alone) |
+| Exact position, any ply (a 2026 world championship game at ply 60) | 0.5 ms |
+| Common endgame (bare kings: thousands of games share the key) | 53 ms (1.5 s cold) |
+| Opening tree, start position | 137 ms |
+| Header search: ECO and rating | 10 ms |
+| Header search: a player, a site | 30-160 ms |
+| Material search (still a full scan) | 17-21 s |
+
+Indexing the late plies makes imports about 15-25% slower than indexing
+the first 40 alone (2.25 million games, alternating runs).
+
+An open database keeps 10 bytes per game in memory; import and reindex
 memory depend on the segment size, not on the size of the database. Games
 of 65,000+ plies and comments of several megabytes import and export
 exactly.

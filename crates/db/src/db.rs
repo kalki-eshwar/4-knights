@@ -15,7 +15,7 @@ use sq_rules::{Move, Position};
 use crate::encode::decode_moves_checked;
 use crate::error::{Error, Result};
 use crate::import::format_date;
-use crate::index::{INDEX_PLIES, Posting, Segment, game_postings};
+use crate::index::{Posting, Segment, game_postings};
 use crate::meta::{self, GameMeta, GameResult, flags};
 use crate::names::Interner;
 use crate::schema::{FORMAT_VERSION, SCHEMA};
@@ -31,16 +31,13 @@ const MERGE_RUN: usize = 4;
 /// An older segment joins the segments being merged when it covers at
 /// most this many times as many games as they do together.
 const MERGE_FACTOR: u64 = 2;
-/// Merged segments cover at most this many games, so a merge never holds
-/// more postings in memory than an import or a rebuild does.
-const MERGE_MAX_GAMES: u64 = (SEGMENT_POSTINGS / (INDEX_PLIES + 1)) as u64;
 
 /// How long opening or catching up waits for another program that holds
 /// the lock (rebuilding the index, say) before answering that the database
 /// is busy. Imports and rebuilds wait as long as it takes.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// Held while `meta.bin` or the index segments are read from disk or
+/// Held while `meta2.bin` or the index segments are read from disk or
 /// changed, so programs sharing a database (the app and `sq`, say) take
 /// turns: none sees another's change half done, and no two write segments
 /// for the same games or under the same name. Searches read segments
@@ -255,7 +252,7 @@ impl Database {
         }
     }
 
-    /// Takes `meta.bin` and the index as they are on disk, repaired where
+    /// Takes `meta2.bin` and the index as they are on disk, repaired where
     /// they lag behind the stored games, then indexes any games no segment
     /// covers. If loading fails the database keeps what it had; if indexing
     /// fails it leaves out the games not indexed (a later refresh indexes
@@ -282,7 +279,7 @@ impl Database {
     }
 
     pub(crate) fn meta_path(&self) -> PathBuf {
-        self.dir.join("meta.bin")
+        self.dir.join(meta::FILE_NAME)
     }
 
     fn sqlite_path(&self) -> PathBuf {
@@ -301,21 +298,21 @@ impl Database {
             })?)
     }
 
-    /// `meta.bin` as it is on disk, or rebuilt from the stored games (and
+    /// `meta2.bin` as it is on disk, or rebuilt from the stored games (and
     /// written again) if it does not hold exactly one record for each.
     /// Every write of the file happens under the lock and leaves it a true
     /// record of the first games stored, so its size is all there is to
     /// check.
     fn current_meta(&self, _lock: &DiskLock) -> Result<Vec<GameMeta>> {
         let max_id = self.max_game_id()? as usize;
-        if meta::byte_len(&self.meta_path())? == max_id as u64 * 8 {
+        if meta::byte_len(&self.meta_path())? == (max_id * meta::RECORD_LEN) as u64 {
             return Ok(meta::load(&self.meta_path())?);
         }
         let mut records = vec![GameMeta::default(); max_id];
         // Another program may store more games meanwhile: only those
         // counted above fit.
         let mut stmt = self.conn.prepare(
-            "SELECT id, result, flags, COALESCE(white_elo, 0), COALESCE(black_elo, 0), date FROM games WHERE id <= ?1",
+            "SELECT id, result, flags, COALESCE(white_elo, 0), COALESCE(black_elo, 0), date, eco FROM games WHERE id <= ?1",
         )?;
         let rows = stmt.query_map([max_id as u32], |r| {
             Ok((
@@ -326,6 +323,7 @@ impl Database {
                     white_elo: r.get(3)?,
                     black_elo: r.get(4)?,
                     year: (r.get::<_, u32>(5)? / 10_000) as u16,
+                    eco: meta::eco_code(r.get_ref(6)?.as_str_or_null()?),
                 },
             ))
         })?;
@@ -335,6 +333,8 @@ impl Database {
         }
         drop(stmt);
         meta::write_all(&self.meta_path(), &records)?;
+        // The records of earlier versions, now replaced by these.
+        remove_file(&self.dir.join(meta::OLD_FILE_NAME));
         Ok(records)
     }
 
@@ -343,7 +343,7 @@ impl Database {
     pub(crate) fn append_meta(&mut self, records: Vec<GameMeta>) -> Result<()> {
         let lock = self.lock_disk(None)?;
         let path = self.meta_path();
-        if meta::byte_len(&path)? == self.meta.len() as u64 * 8 {
+        if meta::byte_len(&path)? == (self.meta.len() * meta::RECORD_LEN) as u64 {
             meta::append(&path, &records)?;
             self.meta.extend(records);
         } else {
@@ -576,16 +576,21 @@ impl Database {
     /// segment each, and a big import's segments are left alone.
     fn merge_start(&self) -> Option<usize> {
         let mut games_in_run = 0u64;
+        // A merged segment holds at most as many postings as an import or
+        // a rebuild writes to one, so a merge never needs more memory.
+        let mut postings_in_run = 0usize;
         let mut start = self.segments.len();
         while start > 0 {
             let seg = &self.segments[start - 1];
             let games = u64::from(seg.max_gid - seg.min_gid) + 1;
+            let postings = seg.n_postings as usize;
             if (games_in_run > 0 && games > MERGE_FACTOR * games_in_run)
-                || games_in_run + games > MERGE_MAX_GAMES
+                || postings_in_run + postings > SEGMENT_POSTINGS
             {
                 break;
             }
             games_in_run += games;
+            postings_in_run += postings;
             start -= 1;
         }
         (self.segments.len() - start >= MERGE_RUN).then_some(start)
@@ -604,11 +609,13 @@ impl Database {
         };
         let from = self.segments[start].min_gid;
         let to = self.indexed_upto;
-        // At most one posting per indexed ply: sized once rather than
+        // The postings the merged segments hold: sized once rather than
         // doubled on the way (which could take it past the limit).
-        let games = (to - from) as usize + 1;
-        let mut postings =
-            Vec::with_capacity(games.saturating_mul(INDEX_PLIES + 1).min(SEGMENT_POSTINGS));
+        let held: usize = self.segments[start..]
+            .iter()
+            .map(|s| s.n_postings as usize)
+            .sum();
+        let mut postings = Vec::with_capacity(held.min(SEGMENT_POSTINGS));
         let mut page_from = from;
         while page_from <= to {
             let page_to = page_from.saturating_add(REINDEX_PAGE - 1).min(to);

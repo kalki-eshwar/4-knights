@@ -440,8 +440,7 @@ export function Analysis({ shell, line, version, active }: Props) {
                 ? 'The opening tree could not be read.'
                 : treeData.games > 0
                   ? `${treeData.games === 1 ? 'The only game' : `All ${treeData.games.toLocaleString()} games`} reaching this position ended here.`
-                  : // The index covers the first 40 plies of each game.
-                    'No game in the database reaches this position in its first 20 moves.'}
+                  : 'No game in the database reaches this position.'}
             </p>
           )}
         </div>

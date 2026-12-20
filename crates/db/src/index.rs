@@ -6,9 +6,18 @@
 //! (so 32 + B bits identify a position — collisions are astronomically
 //! rare, and the tree also checks every move it reports is legal).
 //!
+//! Positions after at most `INDEX_PLIES` plies are keyed by their own
+//! hash. Later ones are keyed by `late_key`, a hash of the pawns and the
+//! material only, which stays the same until a pawn moves or a piece is
+//! taken: one key stands for every position a game passes through between
+//! two such moves, and a search replays the few games under a position's
+//! late key to find the position itself. Every position of every game is
+//! thus found through the index, at about a third of the size an entry for
+//! each late position would take.
+//!
 //! ```text
-//! header  magic "SQPOSIX2" | n_keys u64 | min_gid u32 | max_gid u32
-//!         | bucket_bits u32 | reserved u32 | blob_len u64          (40 bytes)
+//! header  magic "SQPOSIX3" | n_keys u64 | min_gid u32 | max_gid u32
+//!         | bucket_bits u32 | n_postings u32 | blob_len u64        (40 bytes)
 //! dir     (2^B + 1) x u32   first key index of each bucket
 //! fps     n_keys x u32      fingerprints, ascending within a bucket
 //! vals    n_keys x u32      top bit set: the only game's id (inline);
@@ -20,7 +29,11 @@
 //! Most positions past the opening occur in a single game, so storing those
 //! inline (10 bytes) instead of as a posting list roughly halves the index.
 //! "Next move" is the packed move played from the position, or 0 if the
-//! game ended there.
+//! game ended there (always 0 under a late key). `n_postings` is the
+//! number of (key, game) pairs written, which bounds what a merge holds in
+//! memory. Segments of earlier versions ("SQPOSIX2", first 40 plies only)
+//! are not loaded, so their games are indexed again when a database is
+//! opened.
 
 use std::fs::File;
 use std::io::Write;
@@ -29,12 +42,15 @@ use std::path::{Path, PathBuf};
 use memmap2::Mmap;
 use rayon::slice::ParallelSliceMut;
 
+use sq_rules::{Color, Position, Role};
+
 use crate::error::{Error, Result};
 
-/// Positions after 0..=INDEX_PLIES plies of each game are indexed.
+/// Positions after 0..=INDEX_PLIES plies of each game are indexed by their
+/// hash, with the move played next; later ones by `late_key`.
 pub const INDEX_PLIES: usize = 40;
 
-const MAGIC: &[u8; 8] = b"SQPOSIX2";
+const MAGIC: &[u8; 8] = b"SQPOSIX3";
 const HEADER_LEN: usize = 40;
 const INLINE: u32 = 0x8000_0000;
 
@@ -45,28 +61,88 @@ pub(crate) struct Posting {
     pub next: u16,
 }
 
-/// Postings of one stored game: (hash, packed next move or 0) for each
-/// distinct position in its first `INDEX_PLIES` plies.
-pub(crate) fn game_postings(start: &sq_rules::Position, moves: &[u8]) -> Vec<(u64, u16)> {
-    let mut out: Vec<(u64, u16)> = Vec::with_capacity(INDEX_PLIES + 1);
-    let mut plies = 0;
+/// The index key of a position past the first `INDEX_PLIES` plies: a hash
+/// of where the pawns stand and how many pieces of each kind each side has.
+/// Positions with the same key differ only in where the pieces other than
+/// pawns stand, the side to move, castling and en passant rights.
+pub(crate) fn late_key(pos: &Position) -> u64 {
+    let mut material = 0u64;
+    for color in Color::ALL {
+        for role in Role::ALL {
+            material = material << 4 | u64::from(pos.pieces(color, role).count().min(15) as u8);
+        }
+    }
+    let white = pos.pieces(Color::White, Role::Pawn).0;
+    let black = pos.pieces(Color::Black, Role::Pawn).0;
+    mix(mix(mix(LATE_SALT ^ material) ^ white) ^ black)
+}
+
+/// Keeps late keys apart from the Zobrist hashes of positions.
+const LATE_SALT: u64 = 0x6C61_7465_5F70_6177;
+
+/// SplitMix64's finaliser: every input bit affects every output bit.
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Collects the postings of one game as it is played through: (hash,
+/// packed next move) for each distinct position in its first
+/// `INDEX_PLIES` plies, then (late key, 0) for each distinct `late_key`
+/// after them.
+pub(crate) struct GamePostings {
+    list: Vec<(u64, u16)>,
+    /// Positions added so far.
+    plies: usize,
+    /// Entries for the first plies; the late keys follow.
+    early: usize,
+}
+
+impl GamePostings {
+    pub(crate) fn new() -> GamePostings {
+        GamePostings {
+            list: Vec::with_capacity(INDEX_PLIES + 1),
+            plies: 0,
+            early: 0,
+        }
+    }
+
+    /// Adds the position after the plies added so far, with the packed
+    /// move played from it, or 0 where the game ends.
+    pub(crate) fn add(&mut self, pos: &Position, next: u16) {
+        if self.plies <= INDEX_PLIES {
+            let hash = pos.hash();
+            if !self.list.iter().any(|&(h, _)| h == hash) {
+                self.list.push((hash, next));
+            }
+            self.early = self.list.len();
+        } else {
+            let key = late_key(pos);
+            // A key repeats mostly right after itself: look back from the end.
+            if !self.list[self.early..].iter().rev().any(|&(k, _)| k == key) {
+                self.list.push((key, 0));
+            }
+        }
+        self.plies += 1;
+    }
+
+    pub(crate) fn finish(self) -> Vec<(u64, u16)> {
+        self.list
+    }
+}
+
+/// Postings of one stored game (see `GamePostings`).
+pub(crate) fn game_postings(start: &Position, moves: &[u8]) -> Vec<(u64, u16)> {
+    let mut postings = GamePostings::new();
     let end = crate::encode::decode_moves(start, moves, |pos, m| {
-        if plies > INDEX_PLIES {
-            return false;
-        }
-        if !out.iter().any(|&(h, _)| h == pos.hash()) {
-            out.push((pos.hash(), m.raw()));
-        }
-        plies += 1;
+        postings.add(pos, m.raw());
         true
     });
-    if let Some(end) = end
-        && plies <= INDEX_PLIES
-        && !out.iter().any(|&(h, _)| h == end.hash())
-    {
-        out.push((end.hash(), 0));
+    if let Some(end) = end {
+        postings.add(&end, 0);
     }
-    out
+    postings.finish()
 }
 
 fn write_varint(out: &mut Vec<u8>, mut v: u64) {
@@ -125,6 +201,8 @@ pub(crate) struct Segment {
     blob_at: usize,
     pub min_gid: u32,
     pub max_gid: u32,
+    /// (Key, game) pairs written: what rebuilding the segment holds.
+    pub n_postings: u32,
     pub path: PathBuf,
 }
 
@@ -143,6 +221,7 @@ impl Segment {
         let min_gid = u32_at(&map, 16);
         let max_gid = u32_at(&map, 20);
         let bits = u32_at(&map, 24);
+        let n_postings = u32_at(&map, 28);
         let blob_len = u64_at(&map, 32) as usize;
         if !(1..=32).contains(&bits) {
             return Err(bad("bad bucket size"));
@@ -186,6 +265,7 @@ impl Segment {
             blob_at,
             min_gid,
             max_gid,
+            n_postings,
             path: path.to_owned(),
         })
     }
@@ -255,7 +335,8 @@ impl Segment {
             f.write_all(&min_gid.to_le_bytes())?;
             f.write_all(&max_gid.to_le_bytes())?;
             f.write_all(&bits.to_le_bytes())?;
-            f.write_all(&0u32.to_le_bytes())?;
+            let n_postings = u32::try_from(postings.len()).unwrap_or(u32::MAX);
+            f.write_all(&n_postings.to_le_bytes())?;
             f.write_all(&(blob.len() as u64).to_le_bytes())?;
             for v in &dir {
                 f.write_all(&v.to_le_bytes())?;
