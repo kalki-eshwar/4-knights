@@ -3,7 +3,7 @@
 *.tmp
 .DS_Store
 *.sqlite*
-/chessdb/
+/openchessdb/
 *.pgn
 *.pgn.zst
 *.pgn.gz

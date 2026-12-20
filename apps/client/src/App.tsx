@@ -50,7 +50,7 @@ import { Home } from './modules/Home';
 import { Online } from './modules/Online';
 import { Play } from './modules/Play';
 import { Tactics } from './modules/Tactics';
-import type { Color, DbInfo, Info, Line } from './types';
+import type { Color, DbInfo, ImportReport, Info, Line } from './types';
 
 export type ModuleId =
   | 'home'
@@ -119,6 +119,8 @@ export interface Shell {
   copyPosition: () => Promise<void>;
   copyGame: () => Promise<void>;
   saveGame: () => Promise<void>;
+  /** Adds the game on the board to the open database. */
+  saveToDatabase: () => Promise<void>;
   /** Opens what is on the clipboard (a FEN or a PGN) on the analysis board; asks for it in a box when the system will not hand it over. */
   pasteFromClipboard: (section?: SectionId) => Promise<void>;
   /** Opens FEN or PGN text on the analysis board. */
@@ -365,6 +367,27 @@ export default function App() {
     }
   }, [gamePgn, notify]);
 
+  const saveToDatabase = useCallback(async () => {
+    if (!db) {
+      notify('Open or create a database first (Database > Open or New). Or save the game as a PGN file.', 'error');
+      return;
+    }
+    if (db.read_only) {
+      notify(`${db.name} is read-only. Open or create a database of your own to save games.`, 'error');
+      return;
+    }
+    try {
+      const r = await call<ImportReport>('import_pgn_text', { name: 'game.pgn', text: gamePgn() });
+      if (r.games > 0) notify(`Saved to ${db.name}`, 'success');
+      else if (r.duplicates > 0) notify(`That game is already in ${db.name}`, 'info');
+      else notify('The game has no moves to save yet', 'error');
+      const d = await call<DbInfo | null>('database_info');
+      if (d) setDb(d);
+    } catch (e) {
+      notify((e as Error).message, 'error');
+    }
+  }, [db, gamePgn, notify]);
+
   const loadText = useCallback(
     async (text: string): Promise<boolean> => {
       try {
@@ -438,6 +461,8 @@ export default function App() {
         return void newDatabase(), true;
       case 'game.save':
         return void saveGame(), true;
+      case 'game.saveToDatabase':
+        return void saveToDatabase(), true;
       case 'game.copy':
         return void copyGame(), true;
       case 'position.copy':
@@ -487,6 +512,7 @@ export default function App() {
     copyPosition,
     copyGame,
     saveGame,
+    saveToDatabase,
     pasteFromClipboard,
     openText,
     loadText,

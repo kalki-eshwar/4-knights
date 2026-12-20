@@ -46,6 +46,7 @@ export const ACTIONS: ActionDef[] = [
   { id: 'position.copy', label: 'Copy the position (FEN)', group: 'Games and databases', keys: ['Mod+Shift+C'] },
   { id: 'game.copy', label: 'Copy the game (PGN)', group: 'Games and databases', keys: ['Mod+Alt+C'] },
   { id: 'game.save', label: 'Save the game as PGN', group: 'Games and databases', keys: ['Mod+S'] },
+  { id: 'game.saveToDatabase', label: 'Save the game to the open database', group: 'Games and databases', keys: ['Mod+Shift+S'] },
   { id: 'db.open', label: 'Open a database', group: 'Games and databases', keys: ['Mod+O'] },
   { id: 'db.new', label: 'New database', group: 'Games and databases', keys: ['Mod+Shift+N'] },
   { id: 'db.search', label: 'Search the database for this position', group: 'Games and databases', keys: ['Mod+F'] },

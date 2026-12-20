@@ -19,6 +19,7 @@ export type ShellAction =
   | 'copyPgn'
   | 'paste'
   | 'savePgn'
+  | 'saveToDatabase'
   | 'searchHere'
   | 'engineHere'
   | 'playHere'
@@ -69,10 +70,15 @@ const dd = (label: string, icon: RName, hint: string, menu: RibbonItem[]): Ribbo
 });
 
 const copyMenu = () =>
-  dd('Copy', 'copy', 'Copy the position or the game, or save the game as a file', [
+  dd('Copy', 'copy', 'Copy the position or the game', [
     x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
     x('Copy game', 'list', 'Copy the game as PGN, with variations, comments and drawings', 'copyPgn'),
-    x('Save game as PGN…', 'save', 'Save the game as a PGN file', 'savePgn'),
+  ]);
+
+const saveMenu = () =>
+  dd('Save', 'save', 'Save the game to the open database, or as a PGN file', [
+    x('Save to database', 'database', 'Add the game, with its variations and comments, to the open database', 'saveToDatabase'),
+    x('Save as PGN file…', 'save', 'Save the game as a PGN file', 'savePgn'),
   ]);
 
 const paste = () => sm(x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'));
@@ -96,7 +102,7 @@ export const SECTIONS: Section[] = [
           sm(s('Correspondence', 'clock', 'Days-per-move games', 'correspondence')),
         ],
       },
-      { label: 'Position', items: [paste(), copyMenu(), search()] },
+      { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search()] },
       {
         label: 'Training',
         items: [m('Sparring', 'swords', 'Adapting strength and handicap odds', 'play')],
@@ -127,7 +133,7 @@ export const SECTIONS: Section[] = [
         label: 'Board',
         items: [m('Analysis board', 'board', 'Variations, annotation, engines, book and database', 'analysis')],
       },
-      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere(), playHere()] },
+      { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search(), engineHere(), playHere()] },
       {
         label: 'Engines',
         items: [
@@ -152,7 +158,7 @@ export const SECTIONS: Section[] = [
     tagline: 'Openings, opponents and training for your next game.',
     start: 'tactics',
     groups: [
-      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere()] },
+      { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search(), engineHere()] },
       {
         label: 'Openings',
         items: [
