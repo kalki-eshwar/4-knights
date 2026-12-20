@@ -20,6 +20,7 @@ interface Filters {
   year_to: string;
   eco: string;
   material: string;
+  fen: string;
 }
 
 const EMPTY: Filters = {
@@ -33,6 +34,7 @@ const EMPTY: Filters = {
   year_to: '',
   eco: '',
   material: '',
+  fen: '',
 };
 
 const PAGE = 100;
@@ -75,6 +77,7 @@ function args(f: Filters, offset: number) {
     result: f.result,
     eco: f.eco,
     material: f.material,
+    fen: f.fen,
     min_elo: wholeNumber(f.min_elo, 'Min Elo', '2200'),
     year_from: from,
     year_to: to,
@@ -348,6 +351,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             {field('year_to', 'To', { inputMode: 'numeric', placeholder: 'Year' })}
             {field('eco', 'ECO', { placeholder: 'e.g. B90' })}
             {field('material', 'Material', { placeholder: 'e.g. KRPkr' })}
+            {field('fen', 'Position', { placeholder: 'Paste a FEN' })}
           </>
         )}
         {narrow && (

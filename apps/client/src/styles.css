@@ -672,6 +672,7 @@ button:focus-visible {
 
 .board-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }
@@ -713,6 +714,7 @@ button:focus-visible {
 
 .panel-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -2827,4 +2829,61 @@ tbody tr:hover td {
 .logo svg {
   width: 100%;
   height: 100%;
+}
+
+/* Tabs in a panel head (the analysis board's database pane). */
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.tab {
+  white-space: nowrap;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--surface-2);
+}
+
+.tab.active {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.games-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.found-game {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.found-game:hover {
+  background: var(--surface-2);
+}
+
+.found-players {
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }

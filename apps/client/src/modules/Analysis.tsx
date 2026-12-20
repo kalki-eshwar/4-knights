@@ -4,12 +4,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
-import { evalText, moveLabel, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
+import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { Icon } from '../components/Icon';
 import { MoveList } from '../components/MoveList';
 import { endingText, positionEnding } from '../game/ending';
-import type { Analysis as AnalysisJson, Color, Line, MoveJson, PlayResult, PositionJson, TreeJson } from '../types';
+import type {
+  Analysis as AnalysisJson,
+  Color,
+  GameJson,
+  Line,
+  MoveJson,
+  PlayResult,
+  PositionJson,
+  SearchReport,
+  TreeJson,
+} from '../types';
 
 interface Props {
   shell: Shell;
@@ -36,6 +46,11 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
   const [fenInput, setFenInput] = useState('');
   const request = useRef(0);
+  // The right-hand pane shows the opening tree or the games that reached
+  // this position.
+  const [side, setSide] = useState<'tree' | 'games'>('tree');
+  const [found, setFound] = useState<{ fen: string; report: SearchReport | null; error?: string } | null>(null);
+  const foundSeq = useRef(0);
 
   // A new game or line from elsewhere in the app replaces the board.
   useEffect(() => {
@@ -118,6 +133,20 @@ export function Analysis({ shell, line, version, active }: Props) {
   }, [fen, engineOn, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = analysis?.fen === fen ? analysis : null;
+
+  // Games that reached this position, while that pane is shown: searched
+  // again whenever the board moves on (after a short pause, as a search of
+  // positions past the index reads every game).
+  useEffect(() => {
+    if (side !== 'games' || !shell.db || !active) return;
+    const seq = ++foundSeq.current;
+    const timer = setTimeout(() => {
+      call<SearchReport>('search_games', { fen, limit: FOUND_LIMIT })
+        .then((report) => seq === foundSeq.current && setFound({ fen, report }))
+        .catch((e: Error) => seq === foundSeq.current && setFound({ fen, report: null, error: e.message }));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [side, fen, shell.db, active]);
 
   const playMove = useCallback(
     async (uci: string) => {
@@ -202,12 +231,72 @@ export function Analysis({ shell, line, version, active }: Props) {
   const treeData = tree?.fen === fen ? tree.data : null;
   const treeLoading = !!shell.db && tree?.fen !== fen;
 
+  /** Opens a game found for this position, at the move that reached it. */
+  async function openFound(id: number) {
+    try {
+      const g = await call<GameJson>('load_game', { id });
+      const target = fen;
+      const at = samePosition(g.start_fen, target) ? 0 : g.moves.findIndex((m) => samePosition(m.fen, target)) + 1;
+      setStartFen(g.start_fen);
+      setMoves(g.moves);
+      setGameMoves(g.moves.length > 0 ? g.moves : null);
+      setHeader(g.header);
+      setTitle(undefined);
+      setPly(at);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
   /** Back to the opened game's moves, at the move where the line left them. */
   function backToGame() {
     if (!gameMoves) return;
     setMoves(gameMoves);
     setPly(Math.min(ply, shared));
   }
+
+  const foundNow = found?.fen === fen ? found : null;
+  const gamesPane = !shell.db ? (
+    <div className="empty">
+      <p className="muted small">Open a database to see which games reached this position.</p>
+      <button className="button" onClick={shell.openDatabase}>
+        <Icon name="folder" /> Open database
+      </button>
+    </div>
+  ) : !foundNow ? (
+    <p className="muted small">Searching the database…</p>
+  ) : foundNow.error ? (
+    <p className="muted small">{foundNow.error}</p>
+  ) : foundNow.report && foundNow.report.games.length > 0 ? (
+    <>
+      <ul className="games-list">
+        {foundNow.report.games.map((g) => (
+          <li key={g.id}>
+            <button className="found-game" onClick={() => openFound(g.id)} title="Open this game at this position">
+              <span className="found-players">
+                {g.white}
+                {g.white_elo ? ` (${g.white_elo})` : ''} – {g.black}
+                {g.black_elo ? ` (${g.black_elo})` : ''}
+              </span>
+              <span className="muted small">
+                {[g.result === '1/2-1/2' ? '½-½' : g.result, g.date.slice(0, 4).replace('?', '–'), g.event !== '?' && g.event]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {foundNow.report.total > foundNow.report.games.length && (
+        <p className="muted small">
+          Showing the first {foundNow.report.games.length.toLocaleString()} of {foundNow.report.total.toLocaleString()}{' '}
+          games.
+        </p>
+      )}
+    </>
+  ) : (
+    <p className="muted small">No game in the database reaches this position.</p>
+  );
 
   const ending = status ? positionEnding(status) : null;
   const over = ending ? endingText(ending) : null;
@@ -281,6 +370,13 @@ export function Analysis({ shell, line, version, active }: Props) {
           </button>
           <button className="button ghost" onClick={newBoard}>
             New board
+          </button>
+          <button
+            className={`button ${side === 'games' ? 'primary' : 'ghost'}`}
+            onClick={() => setSide('games')}
+            title="Search the database for games that reached this position"
+          >
+            <Icon name="search" /> Search database
           </button>
         </div>
         {over && <div className="result-banner">{over}</div>}
@@ -387,14 +483,39 @@ export function Analysis({ shell, line, version, active }: Props) {
 
         <div className="panel grow">
           <div className="panel-head">
-            <strong>Opening tree</strong>
-            {treeData?.database_open && (
+            <div className="tabs" role="tablist" aria-label="From the database">
+              <button
+                role="tab"
+                aria-selected={side === 'tree'}
+                className={`tab ${side === 'tree' ? 'active' : ''}`}
+                onClick={() => setSide('tree')}
+              >
+                Opening tree
+              </button>
+              <button
+                role="tab"
+                aria-selected={side === 'games'}
+                className={`tab ${side === 'games' ? 'active' : ''}`}
+                onClick={() => setSide('games')}
+              >
+                Games
+              </button>
+            </div>
+            {side === 'tree' && treeData?.database_open && (
               <span className="muted small">
                 {treeData.games.toLocaleString()} {treeData.games === 1 ? 'game' : 'games'} · {treeData.source}
               </span>
             )}
+            {side === 'games' && foundNow?.report && (
+              <span className="muted small">
+                {foundNow.report.total.toLocaleString()} {foundNow.report.total === 1 ? 'game' : 'games'} ·{' '}
+                {foundNow.report.method}
+              </span>
+            )}
           </div>
-          {!shell.db ? (
+          {side === 'games' ? (
+            gamesPane
+          ) : !shell.db ? (
             inMobileApp ? (
               <p className="muted small">{shell.dbError ?? 'The games database is not open.'}</p>
             ) : (
@@ -449,6 +570,9 @@ export function Analysis({ shell, line, version, active }: Props) {
     </div>
   );
 }
+
+/** Games listed for a position. */
+const FOUND_LIMIT = 100;
 
 /** The eval bar and score for a finished position: its result. */
 function resultEval(result: string): { share: number; text: string } {

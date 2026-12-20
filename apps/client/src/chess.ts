@@ -55,6 +55,13 @@ export const GLYPH: Record<string, string> = {
   p: '♟',
 };
 
+/** Whether two FENs are the same position: placement, side to move,
+ *  castling and en passant, whatever the move counters say. */
+export function samePosition(a: string, b: string): boolean {
+  const key = (fen: string) => fen.trim().split(/\s+/).slice(0, 4).join(' ');
+  return key(a) === key(b);
+}
+
 /** Move-number label for the move at `ply` (0-based) of a line. */
 export function moveLabel(startFen: string, ply: number): string {
   const startBlack = turnOf(startFen) === 'b';

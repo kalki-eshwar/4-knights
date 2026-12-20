@@ -2,7 +2,18 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { evalText, fullmoveOf, moveLabel, parseBoard, squareIndex, squareName, START_FEN, turnOf, whiteShare } from '../src/chess';
+import {
+  evalText,
+  fullmoveOf,
+  moveLabel,
+  parseBoard,
+  samePosition,
+  squareIndex,
+  squareName,
+  START_FEN,
+  turnOf,
+  whiteShare,
+} from '../src/chess';
 
 describe('chess helpers', () => {
   test('parseBoard reads a8 first and pads short boards', () => {
@@ -39,4 +50,12 @@ describe('chess helpers', () => {
     assert.equal(evalText('#0', 0, '8/8/8/8/8/8/8/8 w - - 0 1'), '0-1');
     assert.equal(evalText('+0.3', null, START_FEN), '+0.3');
   });
+});
+
+test('the same position is told by placement, side, castling and en passant, not move counters', () => {
+  const a = 'r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3';
+  assert.equal(samePosition(a, 'r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 0 9'), true);
+  assert.equal(samePosition(a, a.replace(' b ', ' w ')), false);
+  assert.equal(samePosition(a, a.replace('KQkq', 'Kkq')), false);
+  assert.equal(samePosition(a, '  ' + a + ' '), true);
 });
