@@ -19,7 +19,7 @@ export function Match({ shell }: { shell: Shell }) {
   const canAdd = shell.info?.external_engines === true;
   const options = [
     ...(shell.info?.stockfish ? [{ name: shell.info.stockfish, path: STOCKFISH }] : []),
-    { name: shell.info?.engine ?? 'Built-in engine', path: '' },
+    ...(shell.info?.stockfish ? [] : [{ name: shell.info?.engine ?? 'Engine', path: '' }]),
     ...(canAdd ? store.engines : []),
   ];
   const [white, setWhite] = useState('');
@@ -124,7 +124,7 @@ export function Match({ shell }: { shell: Shell }) {
             </button>
           )}
         </p>
-        {!canAdd && <p className="muted small">Add engines in the desktop app to match different engines; here both sides use the built-in one.</p>}
+        {!canAdd && <p className="muted small">Add engines in the desktop app to match different engines; here both sides use the same engine.</p>}
         {outcome && <p><strong>Result: {outcome === '1/2-1/2' ? '½-½' : outcome}</strong></p>}
         {moves.length > 0 && (
           <>

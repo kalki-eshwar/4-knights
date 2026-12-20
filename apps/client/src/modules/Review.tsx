@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
-import { activeEngine, externalArgs, useEngines } from '../engines';
+import { STOCKFISH, activeEngine, externalArgs, useEngines } from '../engines';
 import { CLAMP, review, scoreCp, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
 import type { Analysis as AnalysisJson } from '../types';
 
@@ -125,7 +125,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
             <option value={3000}>3 s</option>
           </select>
         </label>
-        <span className="muted small">{external ? 'Engine: the one chosen under Engines.' : `Engine: ${shell.info?.engine ?? 'built-in'}.`}</span>
+        <span className="muted small">{external === STOCKFISH ? `Engine: ${shell.info?.stockfish ?? 'Stockfish'}.` : external ? 'Engine: the one chosen under Engines.' : `Engine: ${shell.info?.engine ?? 'Engine'}.`}</span>
         {running && (
           <progress value={done} max={line.moves.length + 1} aria-label="Analysis progress">
             {done}

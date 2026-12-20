@@ -1,4 +1,4 @@
-// Engines: the built-in engine and any UCI engine the user has added. Each
+// Engines: Stockfish and any other UCI engine the user has added. Each
 // one has a switch for whether it analyses on the analysis board; with
 // several switched on, their answers appear side by side there.
 
@@ -29,9 +29,12 @@ export function Engines({ shell }: { shell: Shell }) {
   // `added` ones can be removed; every engine but the program's own has settings.
   const cards: { path: string; name: string; note: string; builtIn: boolean; added: boolean; settings: boolean }[] = [
     ...(shell.info?.stockfish
-      ? [{ path: STOCKFISH, name: shell.info.stockfish, note: 'Built in. The strongest here; runs on every device', builtIn: true, added: false, settings: true }]
+      ? [{ path: STOCKFISH, name: shell.info.stockfish, note: 'Open-source chess engine', builtIn: true, added: false, settings: true }]
       : []),
-    { path: '', name: shell.info?.engine ?? 'Built-in engine', note: 'Small and quick. Plays the practice bots', builtIn: true, added: false, settings: false },
+    // The program's own small engine is only listed where there is no Stockfish.
+    ...(shell.info?.stockfish
+      ? []
+      : [{ path: '', name: shell.info?.engine ?? 'Engine', note: 'Basic engine', builtIn: true, added: false, settings: false }]),
     ...(canAdd
       ? store.engines.map((e) => ({ path: e.path, name: e.name, note: folderOf(e.path), builtIn: false, added: true, settings: true }))
       : []),
