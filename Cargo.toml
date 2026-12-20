@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/rules", "crates/pgn", "crates/db", "crates/engine", "crates/app", "apps/cli", "apps/server", "apps/client/src-tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.6.1"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 publish = false

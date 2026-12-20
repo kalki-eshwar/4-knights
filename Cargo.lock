@@ -3560,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "sq-app"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "ruzstd",
  "serde",
@@ -3573,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "sq-cli"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "sq-client"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "objc2",
  "serde_json",
@@ -3599,7 +3599,7 @@ dependencies = [
 
 [[package]]
 name = "sq-db"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "flate2",
  "memmap2",
@@ -3612,25 +3612,25 @@ dependencies = [
 
 [[package]]
 name = "sq-engine"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "sq-rules",
 ]
 
 [[package]]
 name = "sq-pgn"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "sq-rules",
 ]
 
 [[package]]
 name = "sq-rules"
-version = "0.1.0"
+version = "0.6.1"
 
 [[package]]
 name = "sq-server"
-version = "0.1.0"
+version = "0.6.1"
 dependencies = [
  "argon2",
  "axum",

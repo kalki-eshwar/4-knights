@@ -92,6 +92,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - name: Put the tag's version in the app
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: node scripts/set-version.mjs "${{ github.ref_name }}"
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -134,6 +137,9 @@ jobs:
       HAS_SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE != '' }}
     steps:
       - uses: actions/checkout@v5
+      - name: Put the tag's version in the app
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: node scripts/set-version.mjs "${{ github.ref_name }}"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -192,6 +198,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Put the tag's version in the app
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: node scripts/set-version.mjs "${{ github.ref_name }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
