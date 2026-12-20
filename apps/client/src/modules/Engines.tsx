@@ -31,10 +31,7 @@ export function Engines({ shell }: { shell: Shell }) {
     ...(shell.info?.stockfish
       ? [{ path: STOCKFISH, name: shell.info.stockfish, note: 'Open-source chess engine', builtIn: true, added: false, settings: true }]
       : []),
-    // The program's own small engine is only listed where there is no Stockfish.
-    ...(shell.info?.stockfish
-      ? []
-      : [{ path: '', name: shell.info?.engine ?? 'Engine', note: 'Basic engine', builtIn: true, added: false, settings: false }]),
+    { path: '', name: shell.info?.engine ?? 'Built-in engine', note: 'Small and quick. Plays the practice bots', builtIn: true, added: false, settings: false },
     ...(canAdd
       ? store.engines.map((e) => ({ path: e.path, name: e.name, note: folderOf(e.path), builtIn: false, added: true, settings: true }))
       : []),

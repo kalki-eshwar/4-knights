@@ -19,7 +19,7 @@ export function Match({ shell }: { shell: Shell }) {
   const canAdd = shell.info?.external_engines === true;
   const options = [
     ...(shell.info?.stockfish ? [{ name: shell.info.stockfish, path: STOCKFISH }] : []),
-    ...(shell.info?.stockfish ? [] : [{ name: shell.info?.engine ?? 'Engine', path: '' }]),
+    { name: shell.info?.engine ?? 'Built-in engine', path: '' },
     ...(canAdd ? store.engines : []),
   ];
   const [white, setWhite] = useState('');

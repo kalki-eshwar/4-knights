@@ -31,6 +31,9 @@ const MAIN: Record<string, string> = {
   'Move Overhead': 'Move overhead (ms)',
 };
 
+/** Settings for playing against an engine, not for analysing with it. */
+const PLAY_ONLY = new Set(['Ponder', 'Skill Level', 'UCI_LimitStrength', 'UCI_Elo', 'Move Overhead']);
+
 const HASH_STEPS = [16, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 
 export function EngineSettings({ path, compact = false }: { path: string; compact?: boolean }) {
@@ -71,7 +74,10 @@ export function EngineSettings({ path, compact = false }: { path: string; compac
   const byName = new Map(info.options.map((o) => [o.name, o]));
   const value = (o: EngineOption) => mine[o.name] ?? o.default;
   const set = (o: EngineOption, v: string) => store.setOption(path, o.name, v);
-  const main = Object.keys(MAIN).map((n) => byName.get(n)).filter((o): o is EngineOption => !!o && o.name !== 'MultiPV' && o.name !== 'SyzygyPath');
+  const main = Object.keys(MAIN)
+    .filter((n) => !PLAY_ONLY.has(n))
+    .map((n) => byName.get(n))
+    .filter((o): o is EngineOption => !!o && o.name !== 'MultiPV' && o.name !== 'SyzygyPath');
   const rest = info.options.filter((o) => !(o.name in MAIN) && o.kind !== 'button');
   const threads = byName.get('Threads');
   const hash = byName.get('Hash');

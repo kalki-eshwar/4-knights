@@ -5121,3 +5121,9 @@ kbd {
 .modal.wide .shortcut-settings > h2:first-child {
   display: none;
 }
+
+/* Analysis: the evaluation of the board is the one big number; each line of
+   play is a single line, its score the size of the moves beside it. */
+.engine .engine-score.minor { font-size: inherit; }
+.pv-score { font-weight: 700; font-variant-numeric: tabular-nums; margin-right: 4px; }
+.engine .pv { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; line-height: 1.6; font-size: 13px; }

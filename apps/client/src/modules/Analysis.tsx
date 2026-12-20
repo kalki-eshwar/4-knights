@@ -70,7 +70,7 @@ export function Analysis({ shell, line, version, active }: Props) {
   // The tree with the position it describes; `data` is null when it could
   // not be read.
   const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
-  const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
+  const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine.on', false));
   /** The latest answer of each engine shown, by engine path ('' is the built-in engine). */
   const [analyses, setAnalyses] = useState<Record<string, { fen: string; result: AnalysisJson; final: boolean }>>({});
   // Other UCI engines the user has added (desktop app), the one in use ('' is
@@ -234,7 +234,7 @@ export function Analysis({ shell, line, version, active }: Props) {
   // the board has moved on.
   const optionsKey = JSON.stringify(shown.map((p) => store.options[p] ?? {}));
   useEffect(() => {
-    storageSet('sq.engine', engineOn);
+    storageSet('sq.engine.on', engineOn);
     if (!engineOn || !active) return;
     let cancelled = false;
     const path = moves.slice(0, ply).map((m) => m.uci);
@@ -652,25 +652,29 @@ export function Analysis({ shell, line, version, active }: Props) {
               <>
                 <div className="panel-head">
                   <strong>
-                    <Icon name="cpu" /> {current?.result.engine ?? engineName(chosenEngine)}
+                    <Icon name="cpu" /> {engineOn ? (current?.result.engine ?? engineName(chosenEngine)) : 'Engine'}
                   </strong>
                   <div className="engine-head-actions">
-                    <button className="button small" onClick={() => setAskPlay(true)} title="Play against the engine from this position">
-                      Play from here
-                    </button>
+                    {engineOn && (
+                      <button className="button small" onClick={() => setAskPlay(true)} title="Play against the engine from this position">
+                        Play from here
+                      </button>
+                    )}
                     <Switch on={engineOn} onChange={setEngineOn} label={engineOn ? 'Turn the engine off' : 'Turn the engine on'} />
-                    <button
-                      className={`icon-button ${showSettings ? 'active' : ''}`}
-                      onClick={() => setShowSettings(!showSettings)}
-                      aria-expanded={showSettings}
-                      aria-label="Engine settings"
-                      title="Engine settings"
-                    >
-                      <RIcon name="cog" size={18} />
-                    </button>
+                    {engineOn && (
+                      <button
+                        className={`icon-button ${showSettings ? 'active' : ''}`}
+                        onClick={() => setShowSettings(!showSettings)}
+                        aria-expanded={showSettings}
+                        aria-label="Engine settings"
+                        title="Engine settings"
+                      >
+                        <RIcon name="cog" size={18} />
+                      </button>
+                    )}
                   </div>
                 </div>
-                {showSettings && (
+                {engineOn && showSettings && (
                   <div className="engine-popover">
                     <label className="field-row">
                       <span>Think time</span>
@@ -694,6 +698,16 @@ export function Analysis({ shell, line, version, active }: Props) {
                         </select>
                       </label>
                     )}
+                    {shell.info?.external_engines === true && (
+                      <button
+                        className="button ghost"
+                        onClick={() => {
+                          store.add().catch((e: Error) => shell.notify(e.message, 'error'));
+                        }}
+                      >
+                        Add engine…
+                      </button>
+                    )}
                     <button className="button ghost" onClick={() => shell.go('engines', 'analyse')}>
                       Manage engines…
                     </button>
@@ -709,13 +723,13 @@ export function Analysis({ shell, line, version, active }: Props) {
                         {cur ? (
                           <>
                             <div className="engine-line">
-                              <span className="engine-score">{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, fen)}</span>
+                              <span className={`engine-score ${p === chosenEngine ? '' : 'minor'}`}>{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, fen)}</span>
                               <EngineStats line={(cur.result.lines?.[0] ?? cur.result) as never} />
                               {!cur.final && <span className="muted small">thinking…</span>}
                             </div>
                             {(cur.result.lines && cur.result.lines.length > 0 ? cur.result.lines : [{ ...cur.result, mate: cur.result.mate }]).map((l, n) => (
                               <p key={n} className="pv">
-                                <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong> {pvLine(fen, l.pv_san, l.pv_uci)}
+                                <strong className="pv-score">{evalText(l.text, l.mate, fen)}</strong> {pvLine(fen, l.pv_san, l.pv_uci)}
                               </p>
                             ))}
                           </>
