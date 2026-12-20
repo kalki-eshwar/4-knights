@@ -419,6 +419,7 @@ impl App {
             }
             "import_progress" => to_json(lock(&self.import).clone()),
             "engine_probe" => self.engine_probe(parse(args)?),
+            "engine_options" => self.engine_options(parse(args)?),
             "import_pgn_text" => {
                 let a: TextArgs = parse(args)?;
                 to_json(self.import_pgn_text(&a.name, &a.text)?)
@@ -625,6 +626,14 @@ impl App {
         } else {
             Err("Other chess engines can only be used in the desktop app.".into())
         }
+    }
+
+    /// The options the engine at `path` declares, for the settings screen.
+    fn engine_options(&self, a: PathArgs) -> Result<Value, String> {
+        self.require_engines()?;
+        let path = full_path(&a.path)?;
+        let engine = uci::UciEngine::start(&path)?;
+        Ok(json!({ "name": engine.name, "options": engine.declared }))
     }
 
     /// Starts the program at `path` as a UCI engine to see that it is one,
@@ -870,6 +879,11 @@ impl App {
             text: text.clone(),
             depth: info.depth,
             nodes: info.nodes,
+            seldepth: 0,
+            nps: 0,
+            hashfull: 0,
+            tbhits: 0,
+            time: 0,
             pv_uci: pv_uci.clone(),
             pv_san: pv_san.clone(),
         };
@@ -912,7 +926,13 @@ impl App {
         }
         let engine = guard.as_mut().ok_or("The engine is not running.")?;
         let name = engine.name.clone();
-        if let Err(e) = engine.set_syzygy(a.syzygy.as_deref().map(str::trim).unwrap_or("")) {
+        let mut settings = a.options.clone();
+        // The tablebase folder from Settings, unless the engine's own
+        // settings name one.
+        settings
+            .entry("SyzygyPath".into())
+            .or_insert_with(|| a.syzygy.as_deref().map(str::trim).unwrap_or("").to_owned());
+        if let Err(e) = engine.apply_options(&settings) {
             *guard = None;
             return Err(e);
         }
@@ -937,6 +957,11 @@ impl App {
                     text,
                     depth: i.depth,
                     nodes: i.nodes,
+                    seldepth: i.seldepth,
+                    nps: i.nps,
+                    hashfull: i.hashfull,
+                    tbhits: i.tbhits,
+                    time: i.time,
                     pv_uci,
                     pv_san,
                 }
@@ -1357,6 +1382,27 @@ done
         assert_eq!(r["lines"][1]["pv_san"], json!(["d4", "d5"]));
         // The same engine answers again without restarting.
         assert_eq!(ask(&app).unwrap()["engine"], "FakeFish 1");
+        // The engine's options are listed for the settings screen.
+        let o = app
+            .call(
+                "engine_options",
+                json!({ "path": engine.display().to_string() }),
+            )
+            .unwrap();
+        assert_eq!(o["name"], "FakeFish 1");
+        assert_eq!(o["options"][0]["name"], "Hash");
+        assert_eq!(o["options"][0]["kind"], "spin");
+        assert_eq!(o["options"][0]["max"], 1024);
+        // Settings are accepted with an analysis (an unknown one is ignored).
+        let r = app
+            .call(
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "ms": 100,
+                        "engine": engine.display().to_string(),
+                        "options": { "Hash": "128", "Nonsense": "1" } }),
+            )
+            .unwrap();
+        assert_eq!(r["engine"], "FakeFish 1");
         // A program that is not an engine is reported, not hung on.
         let err = app
             .call("engine_probe", json!({ "path": "/bin/echo" }))
@@ -1364,6 +1410,25 @@ done
         assert!(err.contains("UCI") || err.contains("uci"), "{err}");
         drop(app);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn engine_options_are_read_in_full() {
+        let o = uci::parse_option("Hash type spin default 16 min 1 max 33554432").unwrap();
+        assert_eq!(
+            (o.kind.as_str(), o.default.as_str(), o.min, o.max),
+            ("spin", "16", Some(1), Some(33_554_432))
+        );
+        let o = uci::parse_option("Style type combo default Normal var Solid var Normal var Risky")
+            .unwrap();
+        assert_eq!(o.vars, ["Solid", "Normal", "Risky"]);
+        let o = uci::parse_option("EvalFile type string default nn file.nnue").unwrap();
+        assert_eq!(o.default, "nn file.nnue");
+        assert_eq!(
+            uci::parse_option("Clear Hash type button").unwrap().name,
+            "Clear Hash"
+        );
+        assert!(uci::parse_option("nonsense").is_none());
     }
 
     #[test]

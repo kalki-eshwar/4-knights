@@ -28,10 +28,75 @@ pub struct Info {
     pub multipv: u32,
     pub depth: u32,
     pub nodes: u64,
+    pub seldepth: u32,
+    pub nps: u64,
+    /// Hash table fill, in tenths of a percent (UCI's `hashfull`).
+    pub hashfull: u32,
+    pub tbhits: u64,
+    /// Engine's own search time in milliseconds.
+    pub time: u64,
     /// From the point of view of the side to move.
     pub score: Score,
     /// Moves in UCI notation.
     pub pv: Vec<String>,
+}
+
+/// An option an engine declares with `option name ... type ...`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct EngineOption {
+    pub name: String,
+    /// "spin", "check", "combo", "string" or "button".
+    pub kind: String,
+    pub default: String,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub vars: Vec<String>,
+}
+
+/// Reads the text after `option name `, such as
+/// `Hash type spin default 16 min 1 max 33554432`.
+pub fn parse_option(rest: &str) -> Option<EngineOption> {
+    let (name, tail) = rest.split_once(" type ")?;
+    let mut words = tail.split_whitespace();
+    let kind = words.next()?.to_owned();
+    let mut opt = EngineOption {
+        name: name.trim().to_owned(),
+        kind,
+        default: String::new(),
+        min: None,
+        max: None,
+        vars: Vec::new(),
+    };
+    #[derive(PartialEq)]
+    enum Field {
+        None,
+        Default,
+    }
+    let mut field = Field::None;
+    let mut default: Vec<&str> = Vec::new();
+    while let Some(w) = words.next() {
+        match w {
+            "default" => field = Field::Default,
+            "min" => {
+                opt.min = words.next().and_then(|v| v.parse().ok());
+                field = Field::None;
+            }
+            "max" => {
+                opt.max = words.next().and_then(|v| v.parse().ok());
+                field = Field::None;
+            }
+            "var" => {
+                if let Some(v) = words.next() {
+                    opt.vars.push(v.to_owned());
+                }
+                field = Field::None;
+            }
+            other if field == Field::Default => default.push(other),
+            _ => {}
+        }
+    }
+    opt.default = default.join(" ");
+    Some(opt)
 }
 
 /// What a finished (or stopped) search found.
@@ -51,8 +116,10 @@ pub struct UciEngine {
     pub name: String,
     /// Options the engine says it has.
     options: Vec<String>,
-    /// The tablebase folder last given to the engine ('' for none).
-    syzygy: String,
+    /// The options in full, for the engine settings screen.
+    pub declared: Vec<EngineOption>,
+    /// The values last sent for options set by the user.
+    applied: std::collections::HashMap<String, String>,
     multipv: u32,
     /// A search was started and its `bestmove` has not been read yet.
     searching: bool,
@@ -103,7 +170,8 @@ impl UciEngine {
                 .file_stem()
                 .map_or_else(|| "UCI engine".into(), |n| n.to_string_lossy().into_owned()),
             options: Vec::new(),
-            syzygy: String::new(),
+            declared: Vec::new(),
+            applied: std::collections::HashMap::new(),
             multipv: 1,
             searching: false,
         };
@@ -135,6 +203,9 @@ impl UciEngine {
                 // "option name Hash type spin ..."
                 let name = rest.split(" type ").next().unwrap_or(rest);
                 self.options.push(name.trim().to_owned());
+                if let Some(o) = parse_option(rest) {
+                    self.declared.push(o);
+                }
             }
         }
         // The usual strength settings, where the engine has them.
@@ -151,17 +222,42 @@ impl UciEngine {
         self.ready()
     }
 
-    /// Points the engine at a folder of Syzygy tablebases (or away from
-    /// one with ''), for engines that have the option. Sent only on change.
-    pub fn set_syzygy(&mut self, path: &str) -> Result<(), String> {
-        if path == self.syzygy || !self.has_option("SyzygyPath") {
-            return Ok(());
+    /// Sends the options the user chose that differ from what the engine
+    /// has been given. Unknown names and `button` options are skipped.
+    pub fn apply_options(
+        &mut self,
+        wanted: &std::collections::HashMap<String, String>,
+    ) -> Result<(), String> {
+        let mut changed = false;
+        let mut names: Vec<&String> = wanted.keys().collect();
+        names.sort();
+        for name in names {
+            let value = &wanted[name];
+            let Some(decl) = self.declared.iter().find(|o| &o.name == name) else {
+                continue;
+            };
+            if decl.kind == "button" || self.applied.get(name) == Some(value) {
+                continue;
+            }
+            // Keep a line break out of the command.
+            if name.contains(['\n', '\r']) || value.contains(['\n', '\r']) {
+                continue;
+            }
+            if !changed {
+                self.finish_search()?;
+                changed = true;
+            }
+            let shown = if value.is_empty() { "<empty>" } else { value };
+            self.send(&format!("setoption name {name} value {shown}"))?;
+            if name == "MultiPV" {
+                self.multipv = value.parse().unwrap_or(self.multipv);
+            }
+            self.applied.insert(name.clone(), value.clone());
         }
-        self.finish_search()?;
-        let value = if path.is_empty() { "<empty>" } else { path };
-        self.send(&format!("setoption name SyzygyPath value {value}"))?;
-        self.syzygy = path.to_owned();
-        self.ready()
+        if changed {
+            self.ready()?;
+        }
+        Ok(())
     }
 
     fn has_option(&self, name: &str) -> bool {
@@ -317,6 +413,11 @@ pub fn parse_info(line: &str) -> Option<Info> {
         multipv: 1,
         depth: 0,
         nodes: 0,
+        seldepth: 0,
+        nps: 0,
+        hashfull: 0,
+        tbhits: 0,
+        time: 0,
         score: Score::Cp(0),
         pv: Vec::new(),
     };
@@ -326,6 +427,11 @@ pub fn parse_info(line: &str) -> Option<Info> {
             "depth" => info.depth = words.next()?.parse().ok()?,
             "multipv" => info.multipv = words.next()?.parse::<u32>().ok()?.max(1),
             "nodes" => info.nodes = words.next()?.parse().ok()?,
+            "seldepth" => info.seldepth = words.next()?.parse().ok()?,
+            "nps" => info.nps = words.next()?.parse().ok()?,
+            "hashfull" => info.hashfull = words.next()?.parse().ok()?,
+            "tbhits" => info.tbhits = words.next()?.parse().ok()?,
+            "time" => info.time = words.next()?.parse().ok()?,
             "score" => {
                 let kind = words.next()?;
                 let value: i32 = words.next()?.parse().ok()?;

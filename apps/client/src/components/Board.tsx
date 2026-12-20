@@ -5,12 +5,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FILES, GLYPH, parseBoard, squareName } from '../chess';
+import { toggleShape, type Shape, type ShapeColor } from '../annotations';
 import type { Color, Legal } from '../types';
 
 export interface Arrow {
   from: string;
   to: string;
-  kind?: 'engine' | 'hint' | 'good' | 'bad';
+  kind?: 'engine' | 'hint' | 'good' | 'bad' | 'G' | 'R' | 'B' | 'Y';
 }
 
 interface Props {
@@ -24,6 +25,9 @@ interface Props {
   arrows?: Arrow[];
   /** Square to flash, e.g. a wrong puzzle move. */
   flash?: { square: string; kind: 'good' | 'bad' } | null;
+  /** Arrows and highlights the user drew; right-drag (Shift red, Ctrl blue, Alt yellow) draws more. */
+  shapes?: Shape[];
+  onShapes?: (shapes: Shape[]) => void;
 }
 
 /** When a pointer last went down anywhere in the app (see `onClick`). */
@@ -55,7 +59,7 @@ interface Drag {
   wasSelected: boolean;
 }
 
-export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows = [], flash }: Props) {
+export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes }: Props) {
   const boardRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(480);
   const [selected, setSelected] = useState<string | null>(null);
@@ -75,6 +79,22 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     setPromotionState(p);
   };
   const promotionReady = () => performance.now() - promotionOpenedAt.current > 400;
+
+  // A shape being drawn with the right button.
+  const [drawing, setDrawingState] = useState<{ from: string; to: string; color: ShapeColor } | null>(null);
+  const drawingRef = useRef<typeof drawing>(null);
+  const setDrawing = (d: typeof drawing) => {
+    drawingRef.current = d;
+    setDrawingState(d);
+  };
+  const arrows: Arrow[] = [
+    ...given,
+    ...shapes.filter((x) => x.to && x.to !== x.from).map((x) => ({ from: x.from, to: x.to!, kind: x.color })),
+    ...(drawing && drawing.to !== drawing.from ? [{ from: drawing.from, to: drawing.to, kind: drawing.color }] : []),
+  ];
+  const lit = new Map<string, ShapeColor>();
+  for (const x of shapes) if (!x.to || x.to === x.from) lit.set(x.from, x.color);
+  if (drawing && drawing.to === drawing.from) lit.set(drawing.from, drawing.color);
 
   const pieces = useMemo(() => parseBoard(fen), [fen]);
   const turn: Color = fen.split(' ')[1] === 'b' ? 'b' : 'w';
@@ -216,6 +236,18 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     lastPointerDown.current = performance.now();
     if (e.pointerType !== 'mouse') touchOnBoard.current = true;
     releaseButtonFocus();
+    if (e.button === 2 && onShapes) {
+      const from = squareAt(e.clientX, e.clientY);
+      if (!from) return;
+      const color: ShapeColor = e.shiftKey ? 'R' : e.ctrlKey || e.metaKey ? 'B' : e.altKey ? 'Y' : 'G';
+      setDrawing({ from, to: from, color });
+      try {
+        boardRef.current!.setPointerCapture(e.pointerId);
+      } catch {
+        // Capture is a nicety for drawing outside the board.
+      }
+      return;
+    }
     if (e.button !== 0 || promotion || legal.length === 0) return;
     const square = squareAt(e.clientX, e.clientY);
     if (!square) return;
@@ -255,6 +287,12 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   }
 
   function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = drawingRef.current;
+    if (d) {
+      const to = squareAt(e.clientX, e.clientY);
+      if (to && to !== d.to) setDrawing({ ...d, to });
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || e.pointerId !== drag.pointerId) return;
     const rect = boardRef.current!.getBoundingClientRect();
@@ -263,6 +301,12 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   }
 
   function onPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = drawingRef.current;
+    if (d) {
+      setDrawing(null);
+      onShapes?.(toggleShape(shapes, { from: d.from, to: d.to === d.from ? undefined : d.to, color: d.color }));
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || e.pointerId !== drag.pointerId) return;
     const target = squareAt(e.clientX, e.clientY);
@@ -301,6 +345,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={(e) => {
+        setDrawing(null);
         if (dragRef.current?.pointerId === e.pointerId) setDrag(null);
       }}
       // Capture can also end without a pointerup reaching the board (the
@@ -321,6 +366,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
         if (selected === name) classes.push('selected');
         if (checkSquare === name) classes.push('check');
         if (flash?.square === name) classes.push(`flash-${flash.kind}`);
+        if (lit.has(name)) classes.push(`lit-${lit.get(name)}`);
         const isTarget = targets.has(name);
         const row = Math.floor(i / 8);
         const col = i % 8;
@@ -346,7 +392,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
       {arrows.length > 0 && (
         <svg className="arrows" viewBox="0 0 8 8" aria-hidden>
           <defs>
-            {(['engine', 'hint', 'good', 'bad'] as const).map((k) => (
+            {(['engine', 'hint', 'good', 'bad', 'G', 'R', 'B', 'Y'] as const).map((k) => (
               <marker key={k} id={`head-${k}`} viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto">
                 <path d="M0,0 L10,5 L0,10 z" className={`arrow-${k}`} />
               </marker>

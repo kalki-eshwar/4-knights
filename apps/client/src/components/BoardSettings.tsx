@@ -1,9 +1,10 @@
 // Board picker: a grid of small boards to choose from, and the coordinates
 // switch. Opened from the sidebar, the game buttons and the analysis board.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BOARD_THEMES, type BoardPrefs } from '../boardTheme';
-import { PIECE_SETS } from '../pieceSets';
+import { readTextFiles } from '../api';
+import { clearCustomPieces, customPieces, loadCustomPieces, PIECE_SETS } from '../pieceSets';
 import { GLYPH } from '../chess';
 import { Icon } from './Icon';
 
@@ -16,6 +17,7 @@ export function BoardSettings({
   onChange: (p: BoardPrefs) => void;
   onClose: () => void;
 }) {
+  const [customError, setCustomError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   /** Whether the press began on the backdrop itself. */
   const downOnBackdrop = useRef(false);
@@ -78,7 +80,7 @@ export function BoardSettings({
           ))}
         </div>
         <div className="piece-sets" role="radiogroup" aria-label="Piece style">
-          {PIECE_SETS.map((set) => (
+          {PIECE_SETS.filter((set) => set.id !== 'custom' || customPieces()).map((set) => (
             <button
               key={set.id}
               role="radio"
@@ -97,6 +99,37 @@ export function BoardSettings({
               <span className="swatch-name">{set.name}</span>
             </button>
           ))}
+        </div>
+        <div className="custom-pieces">
+          <button
+            className="button ghost small"
+            onClick={async () => {
+              try {
+                const files = await readTextFiles('.svg,image/svg+xml', true);
+                if (!files.length) return;
+                loadCustomPieces(files);
+                setCustomError(null);
+                onChange({ ...prefs, pieces: 'custom' });
+              } catch (e) {
+                setCustomError((e as Error).message);
+              }
+            }}
+          >
+            Load your own pieces…
+          </button>
+          {customPieces() && (
+            <button
+              className="button ghost small"
+              onClick={() => {
+                clearCustomPieces();
+                onChange({ ...prefs, pieces: prefs.pieces === 'custom' ? 'classic' : prefs.pieces });
+              }}
+            >
+              Remove them
+            </button>
+          )}
+          <span className="muted small">Pick twelve SVG files named wK.svg to bP.svg, such as a set you downloaded from Lichess. They stay on this device.</span>
+          {customError && <span className="muted small" role="alert">{customError}</span>}
         </div>
         <label className="toggle-row">
           <input

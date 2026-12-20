@@ -87,8 +87,7 @@ export const SECTIONS: Section[] = [
       {
         label: 'Board',
         items: [
-          m('Analysis board', 'board', 'Engine, opening tree, notation and position search', 'analysis'),
-          m('Annotate', 'pen', 'Comments, symbols, arrows and coloured squares', 'annotate'),
+          m('Analysis board', 'board', 'Variations, annotation, engines, book and database', 'analysis'),
         ],
       },
       {
@@ -225,7 +224,6 @@ export function sectionOf(module: string): SectionId | null {
     case 'analysis':
     case 'review':
     case 'print':
-    case 'annotate':
     case 'compare':
     case 'deep':
     case 'cloud':

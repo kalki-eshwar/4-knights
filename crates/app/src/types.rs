@@ -83,6 +83,9 @@ pub struct AnalyseArgs {
     /// A folder of Syzygy tablebases for an external engine to use.
     #[serde(default)]
     pub syzygy: Option<String>,
+    /// Settings chosen on the engine settings screen, by option name.
+    #[serde(default)]
+    pub options: std::collections::HashMap<String, String>,
     /// How many candidate lines an external engine reports (1 to 5).
     #[serde(default)]
     pub lines: Option<u32>,
@@ -327,6 +330,11 @@ pub struct AnalysisLine {
     pub text: String,
     pub depth: u32,
     pub nodes: u64,
+    pub seldepth: u32,
+    pub nps: u64,
+    pub hashfull: u32,
+    pub tbhits: u64,
+    pub time: u64,
     pub pv_uci: Vec<String>,
     pub pv_san: Vec<String>,
 }

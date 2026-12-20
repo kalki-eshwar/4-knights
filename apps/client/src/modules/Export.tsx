@@ -4,7 +4,6 @@
 import { useState } from 'react';
 import type { Shell } from '../App';
 import { call, saveText } from '../api';
-import { readNotes } from '../annotations';
 import { buildPgn } from '../shell/pgn';
 import type { GameJson, SearchReport } from '../types';
 
@@ -23,7 +22,7 @@ export function Export({ shell }: { shell: Shell }) {
     }
   }
 
-  const current = line.moves.length ? buildPgn({ header: line.header, startFen: line.startFen, moves: line.moves, notes: readNotes(line.startFen, line.moves.map((m) => m.uci)) }) : '';
+  const current = line.pgn ?? (line.moves.length ? buildPgn({ header: line.header, startFen: line.startFen, moves: line.moves }) : '');
 
   async function exportFound() {
     try {

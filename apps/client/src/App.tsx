@@ -16,7 +16,6 @@ import { Export } from './modules/Export';
 import { Match } from './modules/Match';
 import { Openings } from './modules/Openings';
 import { Players } from './modules/Players';
-import { Annotate } from './modules/Annotate';
 import { Books } from './modules/Books';
 import { Compare } from './modules/Compare';
 import { Deep } from './modules/Deep';
@@ -63,7 +62,6 @@ export type ModuleId =
   | 'openings'
   | 'match'
   | 'lichess'
-  | 'annotate'
   | 'compare'
   | 'deep'
   | 'cloud'
@@ -113,7 +111,7 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'annotate', 'compare', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'compare', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
 
 let toastId = 0;
 
@@ -364,11 +362,6 @@ export default function App() {
         <section hidden={module !== 'lichess'} className="module">
           <ErrorBoundary name="lichess">
             <Lichess shell={shell} />
-          </ErrorBoundary>
-        </section>
-        <section hidden={module !== 'annotate'} className="module">
-          <ErrorBoundary name="annotate">
-            <Annotate shell={shell} />
           </ErrorBoundary>
         </section>
         <section hidden={module !== 'compare'} className="module">
