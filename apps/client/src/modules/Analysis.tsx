@@ -78,6 +78,8 @@ export function Analysis({ shell, line, version, active }: Props) {
   const store = useEngines();
   const { engines, lines: engineLines, think } = store;
   const request = useRef(0);
+  /** The last evaluation shown, kept on the bar while the next position is being searched. */
+  const lastEval = useRef<{ share: number; text: string } | null>(null);
   const [tab, setTab] = useState<Tab>('notation');
   const [dbView, setDbView] = useState<'tree' | 'games'>('tree');
   const [showSettings, setShowSettings] = useState(false);
@@ -470,6 +472,8 @@ export function Analysis({ shell, line, version, active }: Props) {
           text: evalText(current.result.text, current.result.mate, fen),
         }
       : null;
+  if (evalShown) lastEval.current = evalShown;
+  const barEval = evalShown ?? (engineOn ? lastEval.current : null);
   const engineArrow =
     current?.result.best_uci && engineOn
       ? [{ from: current.result.best_uci.slice(0, 2), to: current.result.best_uci.slice(2, 4), kind: 'engine' as const }]
@@ -508,7 +512,7 @@ export function Analysis({ shell, line, version, active }: Props) {
         </div>
         <div className="board-row">
           {engineOn && (
-            <EvalBar share={evalShown?.share ?? 50} text={evalShown?.text ?? ''} orientation={orientation} />
+            <EvalBar share={barEval?.share ?? 50} text={barEval?.text ?? ''} orientation={orientation} />
           )}
           <Board
             fen={fen}
@@ -655,11 +659,6 @@ export function Analysis({ shell, line, version, active }: Props) {
                     <Icon name="cpu" /> {engineOn ? (current?.result.engine ?? engineName(chosenEngine)) : 'Engine'}
                   </strong>
                   <div className="engine-head-actions">
-                    {engineOn && (
-                      <button className="button small" onClick={() => setAskPlay(true)} title="Play against the engine from this position">
-                        Play from here
-                      </button>
-                    )}
                     <Switch on={engineOn} onChange={setEngineOn} label={engineOn ? 'Turn the engine off' : 'Turn the engine on'} />
                     {engineOn && (
                       <button
