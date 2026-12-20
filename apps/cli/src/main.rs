@@ -44,7 +44,7 @@ enum Command {
         db: PathBuf,
         #[command(flatten)]
         position: PositionArgs,
-        /// Replay every game if the index (first 40 plies) has nothing.
+        /// Replay every game if the index has nothing (a check on the index).
         #[arg(long)]
         deep: bool,
         /// Show at most this many moves.
@@ -185,7 +185,7 @@ struct SearchArgs {
     /// Exact material, e.g. "KRPkr" or "RPvR".
     #[arg(long)]
     material: Option<String>,
-    /// Replay every game for the position instead of using the index.
+    /// Replay every game for the position instead of using the index (a check on it).
     #[arg(long)]
     deep: bool,
     #[arg(long, default_value_t = 25)]
@@ -374,7 +374,7 @@ fn tree(db: PathBuf, position: PositionArgs, deep: bool, top: usize) -> Result<(
         elapsed
     );
     if tree.games == 0 && tree.source == TreeSource::Index && !deep {
-        println!("Not in the first 40 plies of any game. Add --deep to replay every game.");
+        println!("No game in the database reaches this position.");
         return Ok(());
     }
     println!(

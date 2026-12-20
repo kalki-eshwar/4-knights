@@ -4,8 +4,9 @@
 //! - `games.sqlite`: headers (with interned player, event and site names),
 //!   the main line of every game at about one byte per move (see
 //!   `encode`), and the original text of annotated games;
-//! - `meta.bin`: eight bytes per game (result, Elos, year) kept in memory
-//!   for fast aggregation; it is a cache and is rebuilt if out of step;
+//! - `meta2.bin`: ten bytes per game (result, Elos, year, ECO code) kept
+//!   in memory for fast aggregation and header searches; it is a cache and
+//!   is rebuilt if out of step;
 //! - `positions/*.idx`: segments of the position index, mapping the
 //!   Zobrist hash of every position in the first 40 plies of each game to
 //!   the games that reach it and the move played next.

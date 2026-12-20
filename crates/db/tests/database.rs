@@ -207,7 +207,7 @@ fn import_search_tree_and_reopen() {
     for entry in std::fs::read_dir(dir.join("positions")).unwrap() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
     }
-    std::fs::remove_file(dir.join("meta.bin")).unwrap();
+    std::fs::remove_file(dir.join("meta2.bin")).unwrap();
     let db = Database::open(&dir).unwrap();
     assert_eq!(db.game_count(), 5);
     let tree = db.tree(&Position::startpos(), false).unwrap();

@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS annotations (
 CREATE INDEX IF NOT EXISTS games_white ON games(white);
 CREATE INDEX IF NOT EXISTS games_black ON games(black);
 CREATE INDEX IF NOT EXISTS games_event ON games(event);
+-- Added later: an older database gets it (built once) when next opened.
+CREATE INDEX IF NOT EXISTS games_site ON games(site);
 CREATE INDEX IF NOT EXISTS games_date ON games(date);
 CREATE INDEX IF NOT EXISTS games_dedup ON games(dedup_key);
 ";

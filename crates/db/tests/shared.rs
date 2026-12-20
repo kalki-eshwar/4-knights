@@ -53,7 +53,7 @@ fn games(seed: u64, count: usize) -> Vec<Vec<Move>> {
 }
 
 /// PGN for `games`, named from `first` so every game is distinct, with
-/// results and ratings that vary (they go into `meta.bin`).
+/// results and ratings that vary (they go into `meta2.bin`).
 fn pgn(games: &[Vec<Move>], first: usize) -> String {
     let mut out = String::new();
     for (i, g) in games.iter().enumerate() {
@@ -92,7 +92,7 @@ fn import(db: &mut Database, text: &str) -> sq_db::Result<()> {
 
 type Answer = (u64, Vec<u32>, u64, Vec<(String, u64, u64, u64, u64)>);
 
-/// What the index and `meta.bin` answer for positions from `games`.
+/// What the index and `meta2.bin` answer for positions from `games`.
 fn answers(db: &Database, games: &[Vec<Move>]) -> Vec<Answer> {
     let mut out = Vec::new();
     for g in games.iter().step_by(7) {
@@ -117,7 +117,7 @@ fn answers(db: &Database, games: &[Vec<Move>]) -> Vec<Answer> {
 }
 
 /// The index built while programs took turns matches one built from
-/// scratch, and `meta.bin` matches one rebuilt from the stored games.
+/// scratch, and `meta2.bin` matches one rebuilt from the stored games.
 fn check_against_rebuilt(dir: &Path, games: &[Vec<Move>], expected_games: u64) {
     let mut db = Database::open(dir).unwrap();
     assert_eq!(db.game_count(), expected_games);
@@ -131,12 +131,12 @@ fn check_against_rebuilt(dir: &Path, games: &[Vec<Move>], expected_games: u64) {
         "index differs from a rebuilt one"
     );
     drop(db);
-    std::fs::remove_file(dir.join("meta.bin")).unwrap();
+    std::fs::remove_file(dir.join("meta2.bin")).unwrap();
     let db = Database::open(dir).unwrap();
     assert_eq!(
         answers(&db, games),
         built,
-        "meta.bin differs from a rebuilt one"
+        "meta2.bin differs from a rebuilt one"
     );
 }
 

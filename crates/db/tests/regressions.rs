@@ -495,11 +495,12 @@ fn tree_and_position_search_match_brute_force() {
     assert!(promotions > 0, "no position after a promotion is checked");
     for pos in &probes {
         let hash = pos.hash();
-        // Opening tree, from the index.
+        // Opening tree, from the index: every game reaching the position,
+        // early or late, with the move played at its first visit.
         let mut by_move: HashMap<Option<Move>, (u64, [u64; 3])> = HashMap::new();
         let mut reached = 0;
         for g in &games {
-            if let Some(next) = first_visit(g, hash, INDEX_PLIES) {
+            if let Some(next) = first_visit(g, hash, usize::MAX) {
                 reached += 1;
                 let e = by_move.entry(next).or_default();
                 e.0 += 1;
@@ -528,12 +529,8 @@ fn tree_and_position_search_match_brute_force() {
             tree.moves.len(),
             by_move.keys().filter(|k| k.is_some()).count()
         );
-        // Position search: the index answers for the first 40 plies, the
-        // replay for every ply.
-        let early: Vec<u32> = (0..games.len())
-            .filter(|&i| first_visit(&games[i], hash, INDEX_PLIES).is_some())
-            .map(|i| i as u32 + 1)
-            .collect();
+        // Position search: the index finds every game, as the replay of
+        // every ply does.
         let any: Vec<u32> = (0..games.len())
             .filter(|&i| first_visit(&games[i], hash, usize::MAX).is_some())
             .map(|i| i as u32 + 1)
@@ -544,13 +541,8 @@ fn tree_and_position_search_match_brute_force() {
                 ..Query::default()
             })
             .unwrap();
-        if early.is_empty() {
-            assert_eq!(quick.method, SearchMethod::Scan);
-            assert_eq!(quick.ids, any);
-        } else {
-            assert_eq!(quick.method, SearchMethod::PositionIndex);
-            assert_eq!(quick.ids, early, "{}", pos.to_fen());
-        }
+        assert_eq!(quick.method, SearchMethod::PositionIndex);
+        assert_eq!(quick.ids, any, "{}", pos.to_fen());
         let deep = db
             .search(&Query {
                 position: Some(pos.clone()),
@@ -559,12 +551,8 @@ fn tree_and_position_search_match_brute_force() {
             })
             .unwrap();
         assert_eq!(deep.ids, any, "{}", pos.to_fen());
-        // Scanning when the index has nothing gives the same tree counts.
-        if tree.games == 0 && !any.is_empty() {
-            let scanned = db.tree(pos, true).unwrap();
-            assert_eq!(scanned.source, TreeSource::Scan);
-            assert_eq!(scanned.games, any.len() as u64);
-        }
+        assert_eq!(deep.method, SearchMethod::Scan);
+        assert_eq!(tree.source, TreeSource::Index);
     }
 
     // Material search agrees with a replay of every ply.
@@ -931,13 +919,16 @@ fn header_searches_match_brute_force_whichever_way_they_are_answered() {
             result: results[rng.below(4)],
             white_elo,
             black_elo,
-            eco: (rng.below(2) == 0).then(|| {
-                format!(
+            eco: match rng.below(12) {
+                0..=5 => None,
+                // Tags of unusual form, compared as stored.
+                6 => Some(["B9", "b90a", "X01", "c", "E99/A00"][rng.below(5)].to_owned()),
+                _ => Some(format!(
                     "{}{:02}",
-                    ["A", "B", "C", "D", "E"][rng.below(5)],
+                    ["A", "B", "C", "D", "E", "a", "e"][rng.below(7)],
                     rng.below(100)
-                )
-            }),
+                )),
+            },
         };
         pgn.push_str(&format!(
             "[Event \"{}\"]\n[Site \"{}\"]\n[White \"{}\"]\n[Black \"{}\"]\n[Result \"{}\"]\n",
@@ -1033,7 +1024,7 @@ fn header_searches_match_brute_force_whichever_way_they_are_answered() {
             && q.eco.as_deref().is_none_or(|p| {
                 h.eco
                     .as_deref()
-                    .is_some_and(|e| e.to_lowercase().starts_with(&p.to_lowercase()))
+                    .is_some_and(|e| e.to_lowercase().starts_with(&p.trim().to_lowercase()))
             })
     };
     let expected = |q: &Query| -> Vec<u32> {
@@ -1053,7 +1044,12 @@ fn header_searches_match_brute_force_whichever_way_they_are_answered() {
         q.player = needle(&mut rng, 2);
         q.event = needle(&mut rng, 1);
         q.site = needle(&mut rng, 1);
-        q.eco = pick(&mut rng, 1).then(|| ["A", "b1", "C0", "E99", "Z"][rng.below(5)].to_owned());
+        q.eco = pick(&mut rng, 2).then(|| {
+            [
+                "A", "b1", "C0", "E99", "Z", "B9", "b90", "B90a", "x", "c", "E99/", " e",
+            ][rng.below(12)]
+            .to_owned()
+        });
         q.result = pick(&mut rng, 3).then(|| results[rng.below(4)]);
         q.min_elo = pick(&mut rng, 3).then(|| [0, 1, 1500, 2000, 2400, 2700][rng.below(6)]);
         q.year_from = pick(&mut rng, 4).then(|| years[rng.below(years.len())]);
@@ -1126,5 +1122,150 @@ fn header_searches_match_brute_force_whichever_way_they_are_answered() {
         ..Query::default()
     };
     assert_eq!(ids(&db, late), vec![1501]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn records_of_earlier_versions_are_rebuilt_with_eco_codes() {
+    // Databases made before ECO codes were kept in memory have 8-byte
+    // records in `meta.bin`; opening one builds `meta2.bin` from the games.
+    let dir = temp_db("old-records");
+    {
+        let mut db = Database::open(&dir).unwrap();
+        let pgn = "[White \"A\"]\n[ECO \"B90\"]\n[WhiteElo \"2700\"]\n[BlackElo \"2650\"]\n[Result \"1-0\"]\n\n1. e4 c5 1-0\n\n\
+                   [White \"B\"]\n[ECO \"C42\"]\n[Result \"0-1\"]\n\n1. e4 e5 0-1\n\n\
+                   [White \"C\"]\n[ECO \"B9\"]\n[WhiteElo \"2700\"]\n[BlackElo \"2700\"]\n[Result \"*\"]\n\n1. d4 *\n";
+        import(&mut db, pgn.as_bytes());
+    }
+    std::fs::remove_file(dir.join("meta2.bin")).unwrap();
+    std::fs::write(dir.join("meta.bin"), [0u8; 24]).unwrap();
+    let db = Database::open(&dir).unwrap();
+    assert!(!dir.join("meta.bin").exists());
+    assert_eq!(std::fs::metadata(dir.join("meta2.bin")).unwrap().len(), 30);
+    let eco = |prefix: &str, min_elo: Option<u16>| {
+        ids(
+            &db,
+            Query {
+                eco: Some(prefix.into()),
+                min_elo,
+                ..Query::default()
+            },
+        )
+    };
+    assert_eq!(eco("B9", None), vec![1, 3]);
+    assert_eq!(eco("b90", None), vec![1]);
+    assert_eq!(eco("C", None), vec![2]);
+    assert_eq!(eco("B", Some(2600)), vec![1, 3]);
+    assert_eq!(eco("B", Some(2680)), vec![3]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positions_reached_after_the_first_plies_are_found_through_the_index() {
+    // Knights out and back return to the start every four plies, so the
+    // same position comes early in one game and late in another.
+    let dir = temp_db("late");
+    let mut db = Database::open(&dir).unwrap();
+    let shuffle = "Nf3 Nf6 Ng1 Ng8 ".repeat(11);
+    let games = [
+        // 1: e4 e5 at plies 1-2, then shuffling into the late plies.
+        format!("e4 e5 {}Ke2", "Nf3 Nf6 Ng1 Ng8 ".repeat(12)),
+        // 2: e4 e5 only after 44 plies of shuffling, then Nf3.
+        format!("{shuffle}e4 e5 Nf3"),
+        // 3: same pawns and material as after e4 e5, but the knight is on
+        // f3 first: never the position itself, only its late key.
+        format!("{shuffle}Nf3 e5 e4"),
+        // 4: e4 e5 late, and the game ends there.
+        format!("{shuffle}e4 e5"),
+        // 5: neither.
+        format!("{shuffle}d4 d5"),
+    ];
+    let mut pgn = String::new();
+    for (i, moves) in games.iter().enumerate() {
+        pgn.push_str(&format!(
+            "[White \"P{i}\"]\n[Result \"1-0\"]\n[WhiteElo \"{elo}\"]\n[BlackElo \"{elo}\"]\n\n{moves} 1-0\n\n",
+            elo = 2000 + 100 * i
+        ));
+    }
+    import(&mut db, pgn.as_bytes());
+    assert_eq!(db.game_count(), 5);
+
+    let mut target = Position::startpos();
+    for san in ["e4", "e5"] {
+        let m = target.parse_san(san).unwrap();
+        target.play(m);
+    }
+    let found = db
+        .search(&Query {
+            position: Some(target.clone()),
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(found.method, SearchMethod::PositionIndex);
+    assert_eq!(found.ids, vec![1, 2, 4]);
+    let deep = db
+        .search(&Query {
+            position: Some(target.clone()),
+            deep: true,
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(deep.ids, found.ids);
+    // Header filters apply to the games found late as well.
+    let rated = db
+        .search(&Query {
+            position: Some(target.clone()),
+            min_elo: Some(2150),
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(rated.ids, vec![4]);
+    let named = db
+        .search(&Query {
+            position: Some(target.clone()),
+            white: Some("P1".into()),
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(named.ids, vec![2]);
+
+    // The tree counts each game once, with the move from its first visit.
+    let tree = db.tree(&target, false).unwrap();
+    assert_eq!(tree.source, TreeSource::Index);
+    assert_eq!((tree.games, tree.ended_here), (3, 1));
+    let moves: Vec<(&str, u64)> = tree
+        .moves
+        .iter()
+        .map(|m| (m.san.as_str(), m.games))
+        .collect();
+    assert_eq!(moves, vec![("Nf3", 2)]);
+
+    // A position no game reaches in its first plies: only game 5, at ply 46.
+    let mut late = Position::startpos();
+    for san in ["d4", "d5"] {
+        let m = late.parse_san(san).unwrap();
+        late.play(m);
+    }
+    let only_late = db
+        .search(&Query {
+            position: Some(late.clone()),
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(only_late.ids, vec![5]);
+    let tree = db.tree(&late, false).unwrap();
+    assert_eq!((tree.games, tree.ended_here), (1, 1));
+
+    // Rebuilt from the stored games, the index answers the same.
+    db.rebuild_index().unwrap();
+    let again = db
+        .search(&Query {
+            position: Some(target),
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(again.ids, vec![1, 2, 4]);
+    drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -16,8 +16,8 @@ use sq_rules::Position;
 use crate::db::Database;
 use crate::encode::encode_move;
 use crate::error::{Error, Result};
-use crate::index::{INDEX_PLIES, Posting};
-use crate::meta::{GameMeta, GameResult, flags};
+use crate::index::{GamePostings, Posting};
+use crate::meta::{self, GameMeta, GameResult, flags};
 use crate::names::normalize_name;
 
 #[derive(Clone, Debug)]
@@ -274,7 +274,7 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
     let mut game_flags = 0u8;
     let mut moves = Vec::with_capacity(raw.sans.len());
     let mut plies: u32 = 0;
-    let mut postings: Vec<(u64, u16)> = Vec::with_capacity(INDEX_PLIES + 1);
+    let mut postings = GamePostings::new();
     // A FEN tag holding the standard start is not a set-up position: the
     // game is stored like any other, so it is found as a duplicate of the
     // same game without the tag and exports without SetUp/FEN.
@@ -308,17 +308,12 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
                     game_flags |= flags::TRUNCATED;
                     break;
                 };
-                if plies as usize <= INDEX_PLIES && !postings.iter().any(|&(h, _)| h == pos.hash())
-                {
-                    postings.push((pos.hash(), m.raw()));
-                }
+                postings.add(&pos, m.raw());
                 encode_move(&pos, m, &mut moves);
                 plies += 1;
                 pos.play(m);
             }
-            if plies as usize <= INDEX_PLIES && !postings.iter().any(|&(h, _)| h == pos.hash()) {
-                postings.push((pos.hash(), 0));
-            }
+            postings.add(&pos, 0);
         }
     }
     if raw.stopped {
@@ -360,7 +355,7 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
         extra_tags: Some(extra).filter(|e| !e.is_empty()),
         flags: game_flags,
         dedup_key,
-        postings,
+        postings: postings.finish(),
         annotated_pgn,
     }
 }
@@ -584,6 +579,7 @@ impl Database {
                     white_elo: p.white_elo.unwrap_or(0),
                     black_elo: p.black_elo.unwrap_or(0),
                     year: (p.date / 10_000) as u16,
+                    eco: meta::eco_code(p.eco.as_deref()),
                 });
             }
         }

@@ -1,6 +1,8 @@
-//! Searching: header filters in SQL, exact positions through the index,
-//! and a parallel replay of every game for anything else.
+//! Searching: header filters from the records in memory and the name
+//! indexes (in SQL when those cannot answer), exact positions through the
+//! index, and a parallel replay of every game for anything else.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use rusqlite::params_from_iter;
@@ -10,7 +12,8 @@ use sq_rules::{Color, Position, Role};
 use crate::db::Database;
 use crate::encode::decode_moves;
 use crate::error::{Error, Result};
-use crate::meta::{GameMeta, GameResult};
+use crate::index::late_key;
+use crate::meta::{ECO_OTHER, GameMeta, GameResult, eco_range};
 
 /// A game search. Empty fields match everything; set fields must all match.
 #[derive(Clone, Debug, Default)]
@@ -32,8 +35,8 @@ pub struct Query {
     /// Games reaching this exact position (pieces, side to move, castling
     /// and en passant rights).
     pub position: Option<Position>,
-    /// Replay every game for the position even when the index has hits
-    /// (the index covers the first 40 plies).
+    /// Replay every game for the position instead of using the index
+    /// (which finds the same games: a check on it).
     pub deep: bool,
     /// Games reaching this exact material balance.
     pub material: Option<Material>,
@@ -112,32 +115,21 @@ impl Query {
             || self.eco.is_some()
     }
 
-    /// Whether a filter needs SQL: names and ECO codes are not in the
-    /// per-game records kept in memory.
-    fn has_text_filters(&self) -> bool {
-        self.white.is_some()
-            || self.black.is_some()
-            || self.player.is_some()
-            || self.event.is_some()
-            || self.site.is_some()
-            || self.eco.is_some()
-    }
-
-    /// The header filters as a test on the per-game records kept in memory,
-    /// when those answer them all: result, rating and years only. Matches
-    /// exactly what `header_sql` does (ratings are stored only when above
-    /// zero, so a minimum of 0 is left to SQL).
-    pub(crate) fn meta_filter(&self) -> Option<impl Fn(&GameMeta) -> bool + use<>> {
-        if self.has_text_filters() || !self.has_header_filters() || self.min_elo == Some(0) {
-            return None;
-        }
-        let (result, min_elo) = (self.result, self.min_elo);
-        let (from, to) = (self.year_from, self.year_to);
-        Some(move |m: &GameMeta| {
-            result.is_none_or(|r| m.result == r)
-                && min_elo.is_none_or(|e| m.white_elo >= e && m.black_elo >= e)
-                && from.is_none_or(|y| m.year >= y)
-                && to.is_none_or(|y| m.year >= 1 && m.year <= y)
+    /// The filters on result, rating, years and ECO code as a test on the
+    /// records in memory, which with the name indexes answer every header
+    /// filter. `None` for an ECO prefix other than a letter from A to E and
+    /// at most two digits (left to SQL's `LIKE`).
+    pub(crate) fn meta_filter(&self) -> Option<MetaFilter> {
+        let eco = match &self.eco {
+            Some(prefix) => Some(eco_range(prefix)?),
+            None => None,
+        };
+        Some(MetaFilter {
+            result: self.result,
+            min_elo: self.min_elo,
+            from: self.year_from,
+            to: self.year_to,
+            eco,
         })
     }
 
@@ -171,7 +163,7 @@ impl Query {
         // matches from the index alone, which is fast however many there
         // are; the estimates are needed only to choose between conditions.
         let choosing = filters.iter().filter(|&&f| f).count() > 1 || self.player.is_some();
-        // `columns` are indexed ones (none is for the site).
+        // `columns` are indexed ones.
         let mut names = |columns: &[&str], table: &str, needle: &str| -> Result<()> {
             let indexed = columns.iter().all(|c| c.starts_with('@'));
             let (set, value, share) = name_ids(db, table, needle, choosing && indexed)?;
@@ -197,7 +189,7 @@ impl Query {
             names(&["@event"], "events", e)?;
         }
         if let Some(s) = &self.site {
-            names(&["site"], "sites", s)?;
+            names(&["@site"], "sites", s)?;
         }
         if let Some(p) = &self.player {
             names(&["@white", "@black"], "players", p)?;
@@ -234,7 +226,7 @@ impl Query {
                     ..Query::default()
                 };
                 let keep = years.meta_filter().expect("a year filter");
-                let n = db.meta.iter().filter(|m| keep(m)).count();
+                let n = db.meta.iter().filter(|m| keep.keeps(m)).count();
                 n as f64 / db.meta.len().max(1) as f64
             });
             conds.push(Cond {
@@ -276,6 +268,38 @@ impl Query {
             params.extend(c.params);
         }
         Ok((clauses.join(" AND "), params))
+    }
+}
+
+/// The header filters the records in memory answer.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct MetaFilter {
+    result: Option<GameResult>,
+    /// Both players rated at least this. Ratings are stored only when above
+    /// zero (an unrated side is 0 here, NULL in SQL), so a minimum of 0
+    /// still asks for both sides to be rated, as `white_elo >= 0` does.
+    min_elo: Option<u16>,
+    from: Option<u16>,
+    to: Option<u16>,
+    /// Inclusive range of `eco_code` values.
+    eco: Option<(u16, u16)>,
+}
+
+impl MetaFilter {
+    /// Whether the game can match. With an ECO filter, a game whose tag has
+    /// an unusual form (`ECO_OTHER`) passes, to be checked against the tag
+    /// itself.
+    pub(crate) fn keeps(&self, m: &GameMeta) -> bool {
+        self.result.is_none_or(|r| m.result == r)
+            && self.min_elo.is_none_or(|e| {
+                let e = e.max(1);
+                m.white_elo >= e && m.black_elo >= e
+            })
+            && self.from.is_none_or(|y| m.year >= y)
+            && self.to.is_none_or(|y| m.year >= 1 && m.year <= y)
+            && self
+                .eco
+                .is_none_or(|(lo, hi)| m.eco == ECO_OTHER || (lo..=hi).contains(&m.eco))
     }
 }
 
@@ -405,7 +429,156 @@ fn finish(mut ids: Vec<u32>, limit: usize, method: SearchMethod) -> SearchResult
 }
 
 impl Database {
-    /// Ids of games whose first plies reach the position with this hash.
+    /// Ids, in increasing order, of the games whose `column` (`white`,
+    /// `black`, `event` or `site`) holds a name from `table` containing `needle`.
+    /// Read from the column's index alone: no game's row is fetched.
+    fn ids_by_name(&self, column: &str, table: &str, needle: &str) -> Result<Vec<u32>> {
+        let (set, value, _) = name_ids(self, table, needle, false)?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id FROM games INDEXED BY games_{column} WHERE {column} IN ({set})"
+        ))?;
+        let mut ids = stmt
+            .query_map([value], |r| r.get::<_, u32>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// The games, in increasing order, that match the query's header
+    /// filters, from among `within` (sorted) if given: names through their
+    /// indexes, everything else from the records in memory, so no game's
+    /// row is read (but for the rare ECO tag of unusual form). `None` when
+    /// that cannot answer: a filter `Query::meta_filter` leaves to SQL, or
+    /// records that do not cover every game (another program has added some
+    /// since they were loaded).
+    fn header_ids(&self, q: &Query, within: Option<&[u32]>) -> Result<Option<Vec<u32>>> {
+        let Some(filter) = q.meta_filter() else {
+            return Ok(None);
+        };
+        if self.max_game_id()? as usize != self.meta.len() {
+            return Ok(None);
+        }
+        let names: [(&Option<String>, &[&str], &str); 5] = [
+            (&q.white, &["white"], "players"),
+            (&q.black, &["black"], "players"),
+            (&q.event, &["event"], "events"),
+            (&q.site, &["site"], "sites"),
+            (&q.player, &["white", "black"], "players"),
+        ];
+        let mut named: Option<Vec<u32>> = None;
+        for (needle, columns, table) in names {
+            let Some(needle) = needle else { continue };
+            let mut ids = Vec::new();
+            for column in columns {
+                ids.extend(self.ids_by_name(column, table, needle)?);
+            }
+            if columns.len() > 1 {
+                ids.sort_unstable();
+                ids.dedup();
+            }
+            named = Some(match (named, within) {
+                (Some(prev), _) => intersect(&prev, &ids),
+                (None, Some(within)) => intersect(within, &ids),
+                (None, None) => ids,
+            });
+        }
+        let record = |id: u32| (id as usize).checked_sub(1).and_then(|i| self.meta.get(i));
+        let mut ids = Vec::new();
+        match named.as_deref().or(within) {
+            Some(candidates) => {
+                for &id in candidates {
+                    // Stored after the count above: answered by SQL instead.
+                    let Some(m) = record(id) else { return Ok(None) };
+                    if filter.keeps(m) {
+                        ids.push(id);
+                    }
+                }
+            }
+            None => {
+                for (i, m) in self.meta.iter().enumerate() {
+                    if filter.keeps(m) {
+                        ids.push(i as u32 + 1);
+                    }
+                }
+            }
+        }
+        // ECO tags of unusual form are compared as stored, as SQL does.
+        if let Some(prefix) = &q.eco {
+            let odd: Vec<String> = ids
+                .iter()
+                .filter(|&&id| record(id).is_some_and(|m| m.eco == ECO_OTHER))
+                .map(u32::to_string)
+                .collect();
+            if !odd.is_empty() {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT id FROM games WHERE id IN (SELECT value FROM json_each(?1)) AND eco LIKE ?2 ESCAPE '\\'",
+                )?;
+                let matching = stmt
+                    .query_map(
+                        [
+                            format!("[{}]", odd.join(",")),
+                            format!("{}%", escape_like(prefix.trim())),
+                        ],
+                        |r| r.get::<_, u32>(0),
+                    )?
+                    .collect::<std::result::Result<HashSet<_>, _>>()?;
+                ids.retain(|&id| {
+                    record(id).is_some_and(|m| m.eco != ECO_OTHER) || matching.contains(&id)
+                });
+            }
+        }
+        Ok(Some(ids))
+    }
+
+    /// Games that reach `pos` only after the plies indexed by hash, other
+    /// than those in `skip`, and among `within` if given (both sorted): the
+    /// games under the position's late key, replayed to find the position
+    /// itself. Each with the move played from its first occurrence, or 0
+    /// if the game ended there; in increasing id order.
+    pub(crate) fn late_hits(
+        &self,
+        pos: &Position,
+        skip: &[u32],
+        within: Option<&[u32]>,
+    ) -> Result<Vec<(u32, u16)>> {
+        let mut candidates = self.games_with_position(late_key(pos));
+        candidates.retain(|id| skip.binary_search(id).is_err());
+        if let Some(within) = within {
+            candidates = intersect(&candidates, within);
+        }
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = format!(
+            "[{}]",
+            candidates
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let hash = pos.hash();
+        self.scan_games(
+            "id IN (SELECT value FROM json_each(?))",
+            vec![Value::Text(list)],
+            |id, start, moves| {
+                let mut next = None;
+                let end = decode_moves(start, moves, |p, m| {
+                    if p.hash() == hash {
+                        next = Some(m.raw());
+                    }
+                    next.is_none()
+                });
+                match next {
+                    Some(n) => Some((id, n)),
+                    None => end.filter(|e| e.hash() == hash).map(|_| (id, 0)),
+                }
+            },
+        )
+    }
+
+    /// Ids of games whose first plies reach the position with this hash
+    /// (or, given a `late_key`, whose later plies have that key).
     pub fn games_with_position(&self, hash: u64) -> Vec<u32> {
         let mut ids: Vec<u32> = self
             .segments
@@ -421,53 +594,41 @@ impl Database {
 
     pub fn search(&self, q: &Query) -> Result<SearchResult> {
         let limit = q.limit.unwrap_or(usize::MAX);
-        // The records in memory answer result, rating and year filters
-        // without SQL, as long as they cover every game (another process
-        // may have added some since they were loaded).
-        let in_memory = match q.meta_filter() {
-            Some(keep) if self.max_game_id()? as usize == self.meta.len() => Some(keep),
-            _ => None,
-        };
 
         if let (Some(pos), false) = (&q.position, q.deep) {
             if q.material.is_some_and(|m| m != Material::of(pos)) {
                 return Ok(finish(Vec::new(), limit, SearchMethod::PositionIndex));
             }
+            // Games reaching it in their first plies, straight from the
+            // index; those reaching it later, by replaying the games under
+            // its late key (after the header filters, which leave fewer).
             let hits = self.games_with_position(pos.hash());
-            if !hits.is_empty() {
-                let ids = if let Some(keep) = &in_memory {
-                    hits.into_iter()
-                        .filter(|&id| self.meta.get(id as usize - 1).is_some_and(keep))
-                        .collect()
-                } else if q.has_header_filters() {
-                    let (where_sql, params) = q.header_sql(self)?;
-                    intersect(&hits, &self.sql_ids(&where_sql, &params)?)
-                } else {
-                    hits
-                };
-                return Ok(finish(ids, limit, SearchMethod::PositionIndex));
+            let headers = if !q.has_header_filters() {
+                None
+            } else if let Some(ids) = self.header_ids(q, None)? {
+                Some(ids)
+            } else {
+                let (where_sql, params) = q.header_sql(self)?;
+                Some(self.sql_ids(&where_sql, &params)?)
+            };
+            let late = self.late_hits(pos, &hits, headers.as_deref())?;
+            let mut ids = match &headers {
+                Some(headers) => intersect(&hits, headers),
+                None => hits,
+            };
+            if !late.is_empty() {
+                ids.extend(late.into_iter().map(|(id, _)| id));
+                ids.sort_unstable();
             }
+            return Ok(finish(ids, limit, SearchMethod::PositionIndex));
         }
 
         if q.position.is_none()
             && q.material.is_none()
-            && let Some(keep) = &in_memory
+            && q.has_header_filters()
+            && let Some(ids) = self.header_ids(q, None)?
         {
-            let mut ids = Vec::new();
-            let mut total = 0;
-            for (i, m) in self.meta.iter().enumerate() {
-                if keep(m) {
-                    total += 1;
-                    if ids.len() < limit {
-                        ids.push(i as u32 + 1);
-                    }
-                }
-            }
-            return Ok(SearchResult {
-                ids,
-                total,
-                method: SearchMethod::Headers,
-            });
+            return Ok(finish(ids, limit, SearchMethod::Headers));
         }
 
         let (where_sql, params) = q.header_sql(self)?;

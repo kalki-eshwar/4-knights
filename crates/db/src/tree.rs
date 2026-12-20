@@ -74,8 +74,11 @@ struct Counts {
 }
 
 impl Database {
-    /// The opening tree for `pos`. Uses the index (first 40 plies); when the
-    /// index has nothing and `allow_scan` is set, replays every game.
+    /// The opening tree for `pos`, from the index: the games reaching it in
+    /// their first plies directly, and those reaching it later by replaying
+    /// the games under its late key. When the index has nothing and
+    /// `allow_scan` is set, replays every game (which finds nothing more
+    /// unless the index is damaged).
     pub fn tree(&self, pos: &Position, allow_scan: bool) -> Result<Tree> {
         let hash = pos.hash();
         let mover = pos.turn();
@@ -100,14 +103,20 @@ impl Database {
         };
 
         let mut source = TreeSource::Index;
-        let mut found = false;
+        let mut early = Vec::new();
         for seg in &self.segments {
             if let Some(postings) = seg.lookup(hash) {
-                found = true;
                 for (gid, next) in postings {
+                    early.push(gid);
                     record(gid, next);
                 }
             }
+        }
+        early.sort_unstable();
+        let late = self.late_hits(pos, &early, None)?;
+        let found = !early.is_empty() || !late.is_empty();
+        for (gid, next) in late {
+            record(gid, next);
         }
         if !found && allow_scan {
             source = TreeSource::Scan;
