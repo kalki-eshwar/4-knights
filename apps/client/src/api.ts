@@ -103,6 +103,10 @@ export function watchWork(listener: (labels: string[]) => void): () => void {
   return () => void listeners.delete(listener);
 }
 
+/** Set once the page starts to go away (reload, close, navigation). */
+let leaving = false;
+globalThis.addEventListener?.('pagehide', () => (leaving = true));
+
 export async function call<T>(cmd: string, args: object = {}): Promise<T> {
   if (QUIET.has(cmd)) return run<T>(cmd, args);
   const id = ++workId;
@@ -155,6 +159,10 @@ async function run<T>(cmd: string, args: object): Promise<T> {
           signal: controller.signal,
         });
       } catch {
+        // The page is being reloaded or closed, which cancels its requests:
+        // that is no failure to report or act on (the analysis board took
+        // it for a broken engine and switched Stockfish off for good).
+        if (leaving) return new Promise<never>(() => {});
         if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
         // The browser's own words ("Failed to fetch", "Load failed") say nothing.
         throw new Error(`Could not reach the chess backend for ${cmd}.`);
@@ -166,6 +174,7 @@ async function run<T>(cmd: string, args: object): Promise<T> {
     try {
       data = await response.json();
     } catch {
+      if (leaving) return new Promise<never>(() => {});
       if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
       throw new Error(`The ${cmd} request failed (${response.status}).`);
     }
