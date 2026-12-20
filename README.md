@@ -8,8 +8,12 @@ projects' display names, interface text, crate doc comments, CI artifact
 names and this file; crates and binaries use neutral names (`sq-*`, `sq`)
 so a rename touches no code paths.
 
-Proprietary. All rights reserved. See `deny.toml` for the licence policy on
-dependencies (no GPL/AGPL/LGPL code linked into the product).
+Free software under the **GNU Affero General Public License, version 3 or
+later** (see `LICENSE` and `NOTICE.md`). You may use, study, change and share it;
+if you distribute it, or run a modified copy as a network service (the online
+play server), you must offer your users the matching source under the same
+licence. `deny.toml` is the licence policy for dependencies: they must be
+compatible with the AGPL.
 
 ## Brand
 
@@ -48,7 +52,7 @@ dependencies (no GPL/AGPL/LGPL code linked into the product).
 
 **Other chess engines (desktop app).** In Analysis, *Add engine…* takes any UCI engine program
 (Stockfish, Lc0 and so on) you have installed. 4Knights runs it as a separate program and talks to
-it over the UCI protocol; it never bundles or links an engine, so each keeps its own licence. The
+it over the UCI protocol, so each keeps its own licence. The
 engine can report up to five candidate lines. Phones cannot run other programs, and `sq serve`
 does not offer this, because it would let anything that can reach its port start a program.
 

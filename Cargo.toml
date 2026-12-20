@@ -5,7 +5,7 @@ members = ["crates/rules", "crates/pgn", "crates/db", "crates/engine", "crates/a
 [workspace.package]
 version = "0.6.1"
 edition = "2024"
-license = "LicenseRef-Proprietary"
+license = "AGPL-3.0-or-later"
 publish = false
 
 # Fast enough to run deep perft and import tests in debug builds.

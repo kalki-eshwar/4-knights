@@ -1,7 +1,10 @@
 # Licence policy for dependencies (checked with `cargo deny check licenses`).
-# The product is closed source: copyleft licences that would require
-# releasing our code are not allowed in anything linked into it. Engines
-# under the GPL (Stockfish, Lc0) are only ever run as separate processes.
+# The product is free software under the AGPL-3.0-or-later, so everything
+# linked into it must be compatible with that: the permissive licences below,
+# and copyleft ones that the AGPLv3 can combine with (GPLv3, LGPLv3).
+# Not allowed: GPLv2-only, and anything with terms the AGPL cannot satisfy.
+# Stockfish and Lc0 (GPLv3) are not Rust crates; they are built separately and
+# listed in NOTICE.md.
 
 [licenses]
 allow = [
@@ -14,7 +17,12 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "Unicode-DFS-2016",
-    "MPL-2.0", # file-level copyleft only; unmodified use is fine (CSS parser in Tauri)
+    "MPL-2.0", # file-level copyleft; allows combination with the AGPLv3 (section 3.3)
+    "AGPL-3.0-or-later", # our own crates
+    "GPL-3.0-or-later",
+    "GPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "LGPL-3.0-only",
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
