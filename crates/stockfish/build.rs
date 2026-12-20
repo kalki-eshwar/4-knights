@@ -210,7 +210,8 @@ fn main() {
     sources(&src, &mut files);
     files.sort();
 
-    for v in list {
+    for (n, v) in list.iter().enumerate() {
+        let first = n == 0;
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(v.name);
         fs::create_dir_all(&out).unwrap();
         let mut build = cc::Build::new();
@@ -232,8 +233,18 @@ fn main() {
         }
         if os == "android" {
             // One native library, so the C++ library goes inside it rather
-            // than needing libc++_shared.so in the package.
-            build.cpp_link_stdlib_static(true);
+            // than needing libc++_shared.so in the package. Only the first
+            // CPU level asks for it: rustc refuses a library named twice
+            // with link modifiers ("overriding linking modifiers from
+            // command line is not supported"), and each level is a Build
+            // of its own.
+            if first {
+                build
+                    .cpp_link_stdlib("c++_static")
+                    .cpp_link_stdlib_static(true);
+            } else {
+                build.cpp_link_stdlib(None);
+            }
         }
         for f in v.flags {
             if let Some(d) = f.strip_prefix("-D") {
@@ -251,5 +262,10 @@ fn main() {
         }
         build.compile(&format!("stockfish_{}", v.name));
         println!("cargo:rustc-cfg=sq_sf_{}", v.name);
+    }
+    if os == "android" {
+        // libc++_static leaves the C++ ABI (exceptions, RTTI, operator new)
+        // to libc++abi, which the NDK ships beside it.
+        println!("cargo:rustc-link-lib=static:-bundle=c++abi");
     }
 }
