@@ -12,6 +12,7 @@ export function runTarget(shell: Shell, target: Target, section: SectionId): voi
   else if (target.action === 'copyPgn') void shell.copyGame();
   else if (target.action === 'paste') void shell.pasteFromClipboard(section);
   else if (target.action === 'savePgn') void shell.saveGame();
+  else if (target.action === 'buildBook') shell.openBuildBook();
   else if (target.action === 'searchHere') shell.showInAnalysis('database', section);
   else if (target.action === 'engineHere') shell.showInAnalysis('engine', section);
   else shell.openBoardSettings();

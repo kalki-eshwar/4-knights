@@ -68,7 +68,53 @@ function noAnswer(cmd: string, ms: number): Error {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// ---- Work in progress: any command that takes more than a moment is shown
+// at the top of the window, so a wait never looks like a frozen app. ----
+
+const SLOW_MS = 700;
+/** Commands that run all the time or have a progress display of their own. */
+const QUIET = new Set(['analyse', 'import_progress', 'game_state', 'position', 'play', 'bot_move', 'engine_options']);
+const LABELS: Record<string, string> = {
+  search_games: 'Searching the games',
+  tree: 'Reading the opening tree',
+  import_pgn: 'Importing games',
+  import_pgn_text: 'Importing games',
+  merge_database: 'Merging databases',
+  export_database: 'Exporting games',
+  open_database: 'Opening the database',
+  load_game: 'Loading the game',
+  parse_pgn: 'Reading the game',
+  engine_probe: 'Checking the engine',
+  stats: 'Gathering statistics',
+};
+const working = new Map<number, string>();
+const listeners = new Set<(labels: string[]) => void>();
+let workId = 0;
+const announceWork = () => listeners.forEach((l) => l([...new Set(working.values())]));
+
+/** Calls `listener` with what is taking a while, now and whenever it changes. */
+export function watchWork(listener: (labels: string[]) => void): () => void {
+  listeners.add(listener);
+  listener([...new Set(working.values())]);
+  return () => void listeners.delete(listener);
+}
+
 export async function call<T>(cmd: string, args: object = {}): Promise<T> {
+  if (QUIET.has(cmd)) return run<T>(cmd, args);
+  const id = ++workId;
+  const timer = setTimeout(() => {
+    working.set(id, LABELS[cmd] ?? 'Working');
+    announceWork();
+  }, SLOW_MS);
+  try {
+    return await run<T>(cmd, args);
+  } finally {
+    clearTimeout(timer);
+    if (working.delete(id)) announceWork();
+  }
+}
+
+async function run<T>(cmd: string, args: object): Promise<T> {
   const limit = UNLIMITED.has(cmd) ? null : TIME_LIMIT_MS;
   if (inNativeApp) {
     const { invoke } = await import('@tauri-apps/api/core');

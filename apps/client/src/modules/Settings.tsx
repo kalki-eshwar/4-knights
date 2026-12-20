@@ -8,6 +8,7 @@ import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
 import { storageSet } from '../chess';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
+import { ShortcutSettings } from '../components/ShortcutSettings';
 import { coverage } from '../shell/sections';
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -45,6 +46,8 @@ export function Settings({ shell }: { shell: Shell }) {
           </button>
         </p>
       </section>
+
+      <ShortcutSettings />
 
       <section className="setting-block">
         <h2>Engines</h2>

@@ -1,7 +1,7 @@
 // Application shell: sidebar navigation, shared state (open database,
 // analysis line), notifications and theme.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
@@ -40,6 +40,9 @@ import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
+import { BuildBook } from './components/BuildBook';
+import { WorkBar } from './components/WorkBar';
+import { comboFromEvent, owner } from './shortcuts';
 import { DatabaseView } from './modules/Database';
 import { Home } from './modules/Home';
 import { Online } from './modules/Online';
@@ -105,6 +108,8 @@ export interface Shell {
   showInAnalysis: (tab: PaneTab, section?: SectionId) => void;
   /** A pane asked for with `showInAnalysis`; `n` changes with every request. */
   paneRequest: { tab: PaneTab; n: number } | null;
+  /** Opens the window that builds an opening book from the main database. */
+  openBuildBook: () => void;
   copyPosition: () => Promise<void>;
   copyGame: () => Promise<void>;
   saveGame: () => Promise<void>;
@@ -168,6 +173,8 @@ export default function App() {
   const [paneRequest, setPaneRequest] = useState<{ tab: PaneTab; n: number } | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
+  const [buildOpen, setBuildOpen] = useState(false);
+  const openBuildBook = useCallback(() => setBuildOpen(true), []);
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     const id = ++toastId;
@@ -388,8 +395,69 @@ export default function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [openText, section]);
 
+  // Keyboard shortcuts. The app-wide ones are done here; the others go to
+  // the screen that has the board (it says whether it used the key).
+  const keys = useRef<(id: string) => boolean>(() => false);
+  keys.current = (id: string) => {
+    const at = (m: ModuleId, sec?: SectionId) => (go(m, sec), true);
+    switch (id) {
+      case 'nav.home':
+        return at('home');
+      case 'nav.play':
+        return at('play', 'play');
+      case 'nav.analyse':
+        return at('analysis', 'analyse');
+      case 'nav.prepare':
+        return at('tactics', 'prepare');
+      case 'nav.database':
+        return at('database', 'database');
+      case 'nav.settings':
+        return at('settings');
+      case 'help.shortcuts':
+        go('settings');
+        setTimeout(() => document.getElementById('shortcuts')?.scrollIntoView(), 60);
+        return true;
+      case 'db.open':
+        return void openDatabase(), true;
+      case 'db.new':
+        return void newDatabase(), true;
+      case 'game.save':
+        return void saveGame(), true;
+      case 'game.copy':
+        return void copyGame(), true;
+      case 'position.copy':
+        return void copyPosition(), true;
+      case 'db.search':
+        return showInAnalysis('database', section ?? undefined), true;
+      case 'game.review':
+        return at('review', 'analyse');
+      case 'board.style':
+        return openBoardSettings(), true;
+      default: {
+        const detail = { id, handled: false };
+        window.dispatchEvent(new CustomEvent('sq-action', { detail }));
+        return detail.handled;
+      }
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const typing = !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]');
+      // Plain keys belong to the box being typed in.
+      if (typing && !/^(Mod|Alt|Ctrl|Meta)\+/.test(combo)) return;
+      const id = owner(combo);
+      if (id && keys.current(id)) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const shell: Shell = {
     paneRequest,
+    openBuildBook,
     showInAnalysis,
     copyPosition,
     copyGame,
@@ -422,6 +490,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <WorkBar />
       {phone ? (
         <PhoneBar shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />
       ) : (
@@ -589,6 +658,7 @@ export default function App() {
         </section>
       </main>
 
+      {buildOpen && <BuildBook shell={shell} onClose={() => setBuildOpen(false)} />}
       {pasteBox !== false && (
         <PasteDialog
           onClose={() => setPasteBox(false)}

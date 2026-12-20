@@ -13,6 +13,7 @@ import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, t
 import { Board, EvalBar } from '../components/Board';
 import { EngineSettings, EngineStats } from '../components/EngineSettings';
 import { Icon } from '../components/Icon';
+import { MaterialRow } from '../components/Material';
 import { Notation, NoteEditor } from '../components/Notation';
 import { endingText, positionEnding } from '../game/ending';
 import {
@@ -68,7 +69,6 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
   const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
-  const [fenInput, setFenInput] = useState('');
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
@@ -84,6 +84,10 @@ export function Analysis({ shell, line, version, active }: Props) {
   // Drawing mode: a plain drag draws an arrow in the chosen colour (a
   // trackpad has no easy right button).
   const [pen, setPen] = useState(false);
+  const [blind, setBlind] = useState(() => storageGet('sq.blindfold', false));
+  const [notationView, setNotationView] = useState<'moves' | 'sheet'>(() => (storageGet<string>('sq.notation.view', 'moves') === 'sheet' ? 'sheet' : 'moves'));
+  useEffect(() => storageSet('sq.blindfold', blind), [blind]);
+  useEffect(() => storageSet('sq.notation.view', notationView), [notationView]);
   const [penColor, setPenColor] = useState<ShapeColor>('G');
   // A pane another screen asked for ("Engine here", "Search database").
   const answered = useRef(0);
@@ -306,48 +310,72 @@ export function Analysis({ shell, line, version, active }: Props) {
     [fen, cur, shell],
   );
 
-  // Keyboard: arrows move through the line, F flips the board.
+  // Keyboard shortcuts for the board and the notation (the keys come from
+  // the settings; the app-wide ones are handled in the shell).
+  const act = useRef<(id: string) => boolean>(() => false);
+  act.current = (id: string) => {
+    switch (id) {
+      case 'board.prev':
+        return setPly(ply - 1), true;
+      case 'board.next':
+        return setPly(ply + 1), true;
+      case 'board.first':
+        return setPly(0), true;
+      case 'board.last':
+        return setPly(moves.length), true;
+      case 'board.flip':
+        return setOrientation((o) => (o === 'w' ? 'b' : 'w')), true;
+      case 'board.blindfold':
+        return setBlind((v) => !v), true;
+      case 'board.new':
+        return newBoard(), true;
+      case 'engine.toggle':
+        return setEngineOn((v) => !v), true;
+      case 'notation.draw':
+        return setTab('notation'), setPen((v) => !v), true;
+      case 'notation.view':
+        return setNotationView((v) => (v === 'moves' ? 'sheet' : 'moves')), true;
+      case 'notation.delete': {
+        if (cur === 0) return true;
+        const r = remove(tree, cur);
+        return setGame({ tree: r.tree, cur: r.at }), true;
+      }
+      case 'notation.promote': {
+        const t = cur === 0 ? null : promote(tree, cur);
+        if (t) setGame({ tree: t, cur });
+        return true;
+      }
+      case 'pane.notation':
+      case 'pane.engine':
+      case 'pane.book':
+      case 'pane.database': {
+        const want = id.slice(5) as Tab;
+        if (want === 'engine') setEngineOn(true);
+        if (want === 'book' && library.books.length === 0) return true;
+        return setTab(want), true;
+      }
+      default:
+        if (id === 'sym.clear' && cur !== 0) return setNote(here, note ? { ...note, symbol: '' } : null), true;
+        if (id.startsWith('sym.') && cur !== 0) {
+          const sym = id.slice(4);
+          setNote(here, { symbol: note?.symbol === sym ? '' : sym, comment: note?.comment ?? '', shapes: note?.shapes ?? [] });
+          return true;
+        }
+        return false;
+    }
+  };
   useEffect(() => {
     if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      // Leave shortcuts such as Cmd/Ctrl+F (find) and Alt+arrows alone.
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return;
-      if (e.key === 'ArrowLeft') setPly(ply - 1);
-      else if (e.key === 'ArrowRight') setPly(ply + 1);
-      else if (e.key === 'ArrowUp' || e.key === 'Home') setPly(0);
-      else if (e.key === 'ArrowDown' || e.key === 'End') setPly(moves.length);
-      else if (e.key === 'f') setOrientation((o) => (o === 'w' ? 'b' : 'w'));
-      else return;
-      e.preventDefault();
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; handled: boolean }>).detail;
+      if (act.current(d.id)) d.handled = true;
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [active, moves.length, ply, setPly]);
-
-  async function loadFen(text: string) {
-    const f = text.trim();
-    if (!f) return;
-    try {
-      const p = await call<PositionJson>('position', { fen: f });
-      openLine(p.fen, [], undefined, 'Position from FEN', p.turn);
-      setFenInput('');
-    } catch (e) {
-      shell.notify((e as Error).message, 'error');
-    }
-  }
+    window.addEventListener('sq-action', on);
+    return () => window.removeEventListener('sq-action', on);
+  }, [active]);
 
   function newBoard() {
     openLine(START_FEN, [], undefined, undefined, 'w');
-  }
-
-  async function copy(text: string, what: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      shell.notify(`${what} copied`, 'success');
-    } catch {
-      shell.notify(`Could not copy the ${what.toLowerCase()}`, 'error');
-    }
   }
 
   const setNote = (key: string, n: Note | null) =>
@@ -469,6 +497,9 @@ export function Analysis({ shell, line, version, active }: Props) {
   return (
     <div className="workspace">
       <div className="board-column">
+        <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
+          <MaterialRow fen={fen} side={orientation === 'w' ? 'b' : 'w'} />
+        </div>
         <div className="board-row">
           {engineOn && (
             <EvalBar share={evalShown?.share ?? 50} text={evalShown?.text ?? ''} orientation={orientation} />
@@ -482,9 +513,13 @@ export function Analysis({ shell, line, version, active }: Props) {
             checkSquare={status?.check_square}
             arrows={engineArrow}
             shapes={note?.shapes}
-            onShapes={drawShapes}
-            draw={pen ? penColor : null}
+            onShapes={activeTab === 'notation' ? drawShapes : undefined}
+            draw={pen && activeTab === 'notation' ? penColor : null}
+            blindfold={blind}
           />
+        </div>
+        <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
+          <MaterialRow fen={fen} side={orientation === 'w' ? 'w' : 'b'} />
         </div>
         <div className="board-controls">
           <button className="icon-button" onClick={() => setPly(0)} disabled={ply === 0} title="Start (↑)">
@@ -503,51 +538,20 @@ export function Analysis({ shell, line, version, active }: Props) {
           <button className="icon-button" onClick={() => setOrientation(orientation === 'w' ? 'b' : 'w')} title="Flip board (F)">
             <Icon name="flip" />
           </button>
+          <button
+            className={`icon-button ${blind ? 'on' : ''}`}
+            onClick={() => setBlind((v) => !v)}
+            aria-pressed={blind}
+            title={blind ? 'Show the pieces again' : 'Blindfold: hide the pieces'}
+          >
+            <Icon name={blind ? 'eyeoff' : 'eye'} />
+          </button>
           <button className="icon-button" onClick={shell.openBoardSettings} title="Board style">
             <Icon name="palette" />
           </button>
           <button className="button ghost" onClick={newBoard}>
             New board
           </button>
-        </div>
-        <div className="board-tools" role="group" aria-label="Position tools">
-          <button className="button ghost small" onClick={() => copy(fen, 'Position')} title="Copy the position as FEN">
-            <Icon name="copy" /> Copy position
-          </button>
-          <button className="button ghost small" onClick={() => copy(pgn, 'Game')} title="Copy the game as PGN, with variations and comments">
-            <Icon name="copy" /> Copy game
-          </button>
-          <button className="button ghost small" onClick={() => void shell.pasteFromClipboard()} title="Open a FEN or a PGN from the clipboard (Cmd/Ctrl+V)">
-            Paste
-          </button>
-          <span className="controls-gap" />
-          <button
-            className={`button ghost small ${pen ? 'active' : ''}`}
-            aria-pressed={pen}
-            onClick={() => setPen((v) => !v)}
-            title="Draw arrows by dragging on the board. Without drawing mode: right-drag, or Ctrl-click and drag."
-          >
-            Draw
-          </button>
-          {pen && (
-            <span className="pen-colors" role="radiogroup" aria-label="Drawing colour">
-              {(['G', 'R', 'B', 'Y'] as const).map((c) => (
-                <button
-                  key={c}
-                  role="radio"
-                  aria-checked={penColor === c}
-                  aria-label={{ G: 'Green', R: 'Red', B: 'Blue', Y: 'Yellow' }[c]}
-                  className={`pen-color pen-${c} ${penColor === c ? 'on' : ''}`}
-                  onClick={() => setPenColor(c)}
-                />
-              ))}
-            </span>
-          )}
-          {note && note.shapes.length > 0 && (
-            <button className="button ghost small" onClick={() => drawShapes([])}>
-              Clear drawings
-            </button>
-          )}
         </div>
         {over && <div className="result-banner">{over}</div>}
       </div>
@@ -592,7 +596,18 @@ export function Analysis({ shell, line, version, active }: Props) {
                   )}
                   <span className="muted small">{status ? (status.turn === 'w' ? 'White to move' : 'Black to move') : ''}</span>
                 </div>
+                <div className="notation-bar">
+                  <div className="view-switch" role="group" aria-label="Notation view">
+                    <button className={notationView === 'moves' ? 'active' : ''} aria-pressed={notationView === 'moves'} onClick={() => setNotationView('moves')}>
+                      Notation
+                    </button>
+                    <button className={notationView === 'sheet' ? 'active' : ''} aria-pressed={notationView === 'sheet'} onClick={() => setNotationView('sheet')}>
+                      Scoresheet
+                    </button>
+                  </div>
+                </div>
                 <Notation
+                  view={notationView}
                   tree={tree}
                   startFen={startFen}
                   current={cur}
@@ -607,6 +622,10 @@ export function Analysis({ shell, line, version, active }: Props) {
                   </button>
                 )}
                 <NoteEditor
+                  pen={pen}
+                  setPen={setPen}
+                  penColor={penColor}
+                  setPenColor={setPenColor}
                   tree={tree}
                   current={cur}
                   notes={notes}
@@ -620,24 +639,6 @@ export function Analysis({ shell, line, version, active }: Props) {
                     setGame({ tree: r.tree, cur: r.at });
                   }}
                 />
-                <form
-                  className="fen-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    loadFen(fenInput);
-                  }}
-                >
-                  <input
-                    value={fenInput}
-                    onChange={(e) => setFenInput(e.target.value)}
-                    placeholder="Paste a FEN to set up a position"
-                    spellCheck={false}
-                    aria-label="FEN"
-                  />
-                  <button className="button" type="submit" disabled={!fenInput.trim()}>
-                    Set up
-                  </button>
-                </form>
               </>
             )}
 

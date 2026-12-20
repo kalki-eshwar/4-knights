@@ -30,6 +30,8 @@ interface Props {
   onShapes?: (shapes: Shape[]) => void;
   /** Drawing mode: a plain drag draws in this colour instead of moving a piece (for trackpads and touch, which have no right button). */
   draw?: ShapeColor | null;
+  /** Hide the pieces (blindfold play and training). */
+  blindfold?: boolean;
 }
 
 /** When a pointer last went down anywhere in the app (see `onClick`). */
@@ -61,7 +63,7 @@ interface Drag {
   wasSelected: boolean;
 }
 
-export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null }: Props) {
+export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null, blindfold = false }: Props) {
   const boardRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(480);
   const [selected, setSelected] = useState<string | null>(null);
@@ -340,7 +342,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
 
   return (
     <div
-      className="board"
+      className={`board ${blindfold ? 'blindfold' : ''}`}
       ref={boardRef}
       style={{ ['--sq' as string]: `${sq}px` }}
       onPointerDown={onPointerDown}
