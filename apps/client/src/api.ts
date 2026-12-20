@@ -63,8 +63,7 @@ const UNLIMITED = new Set([
 const TIME_LIMIT_MS = 90_000;
 
 function noAnswer(cmd: string, ms: number): Error {
-  const where = inNativeApp ? '' : ' Is `sq serve` still running?';
-  return new Error(`The ${cmd} request got no answer in ${Math.round(ms / 1000)} s.${where}`);
+  return new Error(`The ${cmd} request got no answer in ${Math.round(ms / 1000)} s.`);
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -108,7 +107,7 @@ export async function call<T>(cmd: string, args: object = {}): Promise<T> {
       } catch {
         if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
         // The browser's own words ("Failed to fetch", "Load failed") say nothing.
-        throw new Error(`Could not reach the chess backend for ${cmd}. Is \`sq serve\` running?`);
+        throw new Error(`Could not reach the chess backend for ${cmd}.`);
       }
       if (response.status !== 503) break;
     }
@@ -118,7 +117,7 @@ export async function call<T>(cmd: string, args: object = {}): Promise<T> {
       data = await response.json();
     } catch {
       if (controller.signal.aborted && limit !== null) throw noAnswer(cmd, limit);
-      throw new Error(`The ${cmd} request failed (${response.status}). Is \`sq serve\` running?`);
+      throw new Error(`The ${cmd} request failed (${response.status}).`);
     }
     if (!response.ok) {
       const error = (data as { error?: unknown } | null)?.error;

@@ -1,15 +1,20 @@
 // Application shell: sidebar navigation, shared state (open database,
 // analysis line), notifications and theme.
 
-import { Logo } from './components/Logo';
 import { useCallback, useEffect, useState } from 'react';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
 import { BoardSettings } from './components/BoardSettings';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Icon, type IconName } from './components/Icon';
+import { PhoneBar, PhoneTabs, ToolsSheet } from './components/Phone';
+import { TopBar } from './components/Ribbon';
+import { usePhone } from './shell/usePhone';
 import { Analysis } from './modules/Analysis';
+import { Engines } from './modules/Engines';
+import { Settings } from './modules/Settings';
+import { Soon } from './modules/Soon';
+import { sectionOf, type SectionId } from './shell/sections';
 import { DatabaseView } from './modules/Database';
 import { Home } from './modules/Home';
 import { Online } from './modules/Online';
@@ -17,7 +22,16 @@ import { Play } from './modules/Play';
 import { Tactics } from './modules/Tactics';
 import type { DbInfo, Info, Line } from './types';
 
-export type ModuleId = 'home' | 'database' | 'analysis' | 'play' | 'online' | 'tactics';
+export type ModuleId =
+  | 'home'
+  | 'database'
+  | 'analysis'
+  | 'play'
+  | 'online'
+  | 'tactics'
+  | 'engines'
+  | 'settings'
+  | 'soon';
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Toast {
@@ -30,7 +44,10 @@ export interface Shell {
   info: Info | null;
   db: DbInfo | null;
   setDb: (db: DbInfo | null) => void;
-  go: (module: ModuleId) => void;
+  /** Opens a screen; `section` says which ribbon to show beside it. */
+  go: (module: ModuleId, section?: SectionId) => void;
+  /** Opens the page for a feature that is not built yet. */
+  goSoon: (feature: string, section?: SectionId) => void;
   openInAnalysis: (line: Line) => void;
   notify: (text: string, kind?: Toast['kind']) => void;
   openDatabase: () => Promise<void>;
@@ -39,18 +56,13 @@ export interface Shell {
   setTheme: (t: Theme) => void;
   /** Opens the board picker. */
   openBoardSettings: () => void;
+  /** Why the chess backend cannot be reached, or null. Shown in Settings only. */
+  backendError: string | null;
   /** On phones: why the app's games database could not be opened. */
   dbError: string | null;
 }
 
-const NAV: { id: ModuleId; label: string; icon: IconName }[] = [
-  { id: 'home', label: 'Home', icon: 'home' },
-  { id: 'database', label: 'Database', icon: 'database' },
-  { id: 'analysis', label: 'Analysis', icon: 'board' },
-  { id: 'play', label: 'Play', icon: 'play' },
-  { id: 'online', label: 'Online', icon: 'globe' },
-  { id: 'tactics', label: 'Tactics', icon: 'target' },
-];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings'];
 
 let toastId = 0;
 
@@ -58,8 +70,12 @@ export default function App() {
   const [module, setModule] = useState<ModuleId>(() => {
     // A stored value from an older version may name a screen that is gone.
     const stored = storageGet<string>('sq.module', 'home');
-    return NAV.find((n) => n.id === stored)?.id ?? 'home';
+    return SCREENS.find((n) => n === stored) ?? 'home';
   });
+  const [section, setSection] = useState<SectionId | null>(() => sectionOf(storageGet<string>('sq.module', 'home')));
+  const [soon, setSoon] = useState<string | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const phone = usePhone();
   const [dbError, setDbError] = useState<string | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
   const [db, setDb] = useState<DbInfo | null>(null);
@@ -143,10 +159,21 @@ export default function App() {
   const openBoardSettings = useCallback(() => setBoardSettingsOpen(true), []);
   const closeBoardSettings = useCallback(() => setBoardSettingsOpen(false), []);
 
-  const go = useCallback((m: ModuleId) => {
+  const go = useCallback((m: ModuleId, sec?: SectionId) => {
     setModule(m);
-    storageSet('sq.module', m);
+    // Home and Settings have no ribbon; a screen keeps the section it was opened from.
+    setSection(m === 'home' || m === 'settings' ? null : (sec ?? sectionOf(m)));
+    setToolsOpen(false);
+    storageSet('sq.module', m === 'soon' ? 'home' : m);
   }, []);
+
+  const goSoon = useCallback(
+    (feature: string, sec?: SectionId) => {
+      setSoon(feature);
+      go('soon', sec);
+    },
+    [go],
+  );
 
   const openInAnalysis = useCallback(
     (l: Line) => {
@@ -198,6 +225,7 @@ export default function App() {
     db,
     setDb,
     go,
+    goSoon,
     openInAnalysis,
     notify,
     openDatabase,
@@ -205,68 +233,25 @@ export default function App() {
     theme,
     setTheme,
     openBoardSettings,
+    backendError,
     dbError,
   };
 
   return (
     <div className="app">
-      <nav className="sidebar">
-        <div className="brand">
-          <Logo />
-          <span className="brand-name">{info?.name ?? '4Knights'}</span>
-        </div>
-        {NAV.map((n) => (
-          <button
-            key={n.id}
-            className={`nav-item ${module === n.id ? 'active' : ''}`}
-            onClick={() => go(n.id)}
-            aria-current={module === n.id ? 'page' : undefined}
-          >
-            <Icon name={n.icon} />
-            <span>{n.label}</span>
-          </button>
-        ))}
-        <div className="sidebar-spacer" />
-        <div className="sidebar-db" title={db?.path}>
-          {db ? (
-            <>
-              <span className="sidebar-db-name">{db.name}</span>
-              <span className="muted">{db.games.toLocaleString()} games</span>
-            </>
-          ) : (
-            <span className="muted">No database open</span>
-          )}
-        </div>
-        <button className="nav-item sidebar-board" onClick={openBoardSettings}>
-          <Icon name="palette" />
-          <span>Board</span>
-        </button>
-        <div className="theme-switch" role="radiogroup" aria-label="Theme">
-          {(['system', 'light', 'dark'] as Theme[]).map((t) => (
-            <button
-              key={t}
-              role="radio"
-              aria-checked={theme === t}
-              className={theme === t ? 'active' : ''}
-              onClick={() => setTheme(t)}
-              title={`${t[0].toUpperCase()}${t.slice(1)} theme`}
-            >
-              <Icon name={t === 'system' ? 'auto' : t === 'light' ? 'sun' : 'moon'} />
-            </button>
-          ))}
-        </div>
-      </nav>
+      {phone ? (
+        <PhoneBar shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />
+      ) : (
+        <TopBar shell={shell} module={module} section={section} soon={soon} />
+      )}
 
       <main className="main">
-        {backendError && (
+        {backendError && module !== 'settings' && (
           <div className="banner error">
-            The chess backend is not reachable: {backendError}
-            {!inNativeApp && (
-              <>
-                {' '}
-                Start it with <code>sq serve</code>.
-              </>
-            )}
+            Not connected to the chess backend.{' '}
+            <button className="link" onClick={() => go('settings')}>
+              Details
+            </button>
           </div>
         )}
         <section hidden={module !== 'home'} className="module">
@@ -294,12 +279,32 @@ export default function App() {
             <Online shell={shell} active={module === 'online'} />
           </ErrorBoundary>
         </section>
+        <section hidden={module !== 'engines'} className="module">
+          <ErrorBoundary name="Engines">
+            <Engines shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'settings'} className="module">
+          <ErrorBoundary name="Settings">
+            <Settings shell={shell} />
+          </ErrorBoundary>
+        </section>
+        <section hidden={module !== 'soon'} className="module">
+          <ErrorBoundary name="Planned feature">
+            <Soon shell={shell} feature={soon} />
+          </ErrorBoundary>
+        </section>
         <section hidden={module !== 'tactics'} className="module">
           <ErrorBoundary name="Tactics">
             <Tactics shell={shell} active={module === 'tactics'} />
           </ErrorBoundary>
         </section>
       </main>
+
+      {phone && <PhoneTabs shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />}
+      {phone && toolsOpen && section && (
+        <ToolsSheet shell={shell} section={section} soon={soon} module={module} onClose={() => setToolsOpen(false)} />
+      )}
 
       {boardSettingsOpen && (
         <BoardSettings prefs={boardPrefs} onChange={setBoardPrefs} onClose={closeBoardSettings} />

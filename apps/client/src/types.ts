@@ -205,3 +205,9 @@ export interface Line {
   /** The side to show at the bottom: the player's, for their own games. */
   orientation?: Color;
 }
+
+/** A UCI engine program the user has added. */
+export interface ExternalEngine {
+  name: string;
+  path: string;
+}

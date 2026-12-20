@@ -3,7 +3,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
-import { call, inMobileApp, pickFile } from '../api';
+import { call, inMobileApp } from '../api';
+import { useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { Icon } from '../components/Icon';
@@ -47,9 +48,10 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [fenInput, setFenInput] = useState('');
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
-  const [engines, setEngines] = useState<ExternalEngine[]>(() => storageGet('sq.engines', []));
-  const [engineUse, setEngineUse] = useState(() => storageGet('sq.engine.use', ''));
-  const [engineLines, setEngineLines] = useState(() => storageGet('sq.engine.lines', 1));
+  const store = useEngines();
+  const { engines, use: engineUse, lines: engineLines } = store;
+  const setEngineUse = store.setUse;
+  const setEngineLines = store.setLines;
   const request = useRef(0);
   // The right-hand pane shows the opening tree or the games that reached
   // this position.
@@ -111,28 +113,17 @@ export function Analysis({ shell, line, version, active }: Props) {
   const canAddEngines = shell.info?.external_engines === true;
   const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
 
-  useEffect(() => {
-    storageSet('sq.engines', engines);
-    storageSet('sq.engine.use', engineUse);
-    storageSet('sq.engine.lines', engineLines);
-  }, [engines, engineUse, engineLines]);
-
   /** Lets the user pick a UCI engine program, checks that it is one, and uses it. */
   async function addEngine() {
     try {
-      const path = await pickFile('Choose a UCI engine (for example Stockfish)', 'Engine', []);
-      if (!path) return;
-      const found = await call<{ name: string; path: string }>('engine_probe', { path });
-      setEngines((all) => [...all.filter((e) => e.path !== found.path), { name: found.name, path: found.path }]);
-      setEngineUse(found.path);
+      await store.add();
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     }
   }
 
   function removeEngine() {
-    setEngines((all) => all.filter((e) => e.path !== engineUse));
-    setEngineUse('');
+    store.remove(engineUse);
   }
 
   // Engine: a quick look first, then a deeper search, both dropped if
@@ -669,12 +660,6 @@ export function Analysis({ shell, line, version, active }: Props) {
       </div>
     </div>
   );
-}
-
-/** A UCI engine program the user has added. */
-interface ExternalEngine {
-  name: string;
-  path: string;
 }
 
 /** Games listed for a position. */
