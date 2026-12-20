@@ -3,7 +3,7 @@
 #
 # Desktop and Android builds are uploaded as workflow artifacts. Pushing a tag
 # such as v0.1.0 also publishes them as a GitHub release. Store builds
-# need signing keys that only the owner has; see "Signing" in the README.
+# need signing keys that only the owner has; see "Signing and stores" in docs/DEVELOPMENT.md.
 
 name: Build
 
