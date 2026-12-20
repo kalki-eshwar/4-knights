@@ -14,7 +14,61 @@ export const PIECE_SETS: PieceSet[] = [
   { id: 'bold', name: 'Bold' },
   { id: 'geometric', name: 'Geometric' },
   { id: 'letters', name: 'Letters' },
+  { id: 'neo', name: 'Neo' },
+  { id: 'ivory', name: 'Ivory and ebony' },
+  { id: 'wood', name: 'Boxwood' },
+  { id: 'steel', name: 'Steel' },
+  { id: 'glass', name: 'Glass' },
+  { id: 'custom', name: 'Your own' },
 ];
+
+const CUSTOM_KEY = 'sq.pieces.custom';
+const ROLES = 'kqrbnp';
+
+/** The twelve pictures of a piece set the user loaded, as CSS `url(...)` values by piece code (wk, bn, ...). */
+export function customPieces(): Record<string, string> | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_KEY) ?? 'null') as Record<string, string> | null;
+    if (!raw) return null;
+    for (const c of 'wb') for (const r of ROLES) if (typeof raw[c + r] !== 'string') return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turns the files of a piece set (SVG pictures named like Lichess's: wK.svg,
+ * bN.svg, ...) into the stored custom set. Throws a message that names
+ * what is missing.
+ */
+export function loadCustomPieces(files: { name: string; text: string }[]): void {
+  const found: Record<string, string> = {};
+  for (const f of files) {
+    const m = /^([wb])([kqrbnp])\.svg$/i.exec(f.name.trim());
+    if (!m) continue;
+    if (!/<svg[\s>]/i.test(f.text)) throw new Error(`${f.name} is not an SVG picture.`);
+    found[m[1].toLowerCase() + m[2].toLowerCase()] = `url("data:image/svg+xml,${encodeURIComponent(f.text)}")`;
+  }
+  const missing: string[] = [];
+  for (const c of 'wb') for (const r of ROLES) if (!found[c + r]) missing.push(`${c}${r.toUpperCase()}.svg`);
+  if (missing.length) throw new Error(`Choose all twelve files at once, named wK.svg to bP.svg. Missing: ${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ', …' : ''}.`);
+  try {
+    localStorage.setItem(CUSTOM_KEY, JSON.stringify(found));
+  } catch {
+    throw new Error('These pictures are too big to keep. Try a lighter set.');
+  }
+}
+
+export function clearCustomPieces(): void {
+  localStorage.removeItem(CUSTOM_KEY);
+}
+
+/** The set to use: "Your own" only once files have been loaded. */
+export function usablePieceSet(id: string): string {
+  if (!PIECE_SETS.some((x) => x.id === id)) return DEFAULT_PIECE_SET;
+  return id === 'custom' && !customPieces() ? DEFAULT_PIECE_SET : id;
+}
 
 export const DEFAULT_PIECE_SET = 'classic';
 
@@ -70,6 +124,14 @@ export function pieceImage(color: 'w' | 'b', role: string): string {
 
 /** Sets the CSS variables the "geometric" style draws from. */
 export function applyPieceImages(root: HTMLElement) {
+  const own = customPieces();
+  for (const color of ['w', 'b'] as const) {
+    for (const role of Object.keys(SHAPES)) {
+      const v = `--custom-img-${color}${role}`;
+      if (own) root.style.setProperty(v, own[color + role]);
+      else root.style.removeProperty(v);
+    }
+  }
   for (const color of ['w', 'b'] as const) {
     for (const role of Object.keys(SHAPES)) {
       root.style.setProperty(`--piece-img-${color}${role}`, pieceImage(color, role));

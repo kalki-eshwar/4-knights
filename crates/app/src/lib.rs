@@ -39,7 +39,7 @@ const DB_WAIT: Duration = Duration::from_secs(2);
 /// What a command holding the database may be doing for minutes; behind
 /// anything else (a search, a game, the opening tree) a command waits its
 /// turn, up to [`SHORT_WAIT`], rather than hearing that the database is busy.
-const LONG_TASKS: [&str; 2] = ["importing games", "looking for puzzles"];
+const LONG_TASKS: [&str; 3] = ["importing games", "exporting games", "looking for puzzles"];
 
 /// The longest a command waits behind a short one: a search through every
 /// game of a big database takes seconds, not minutes.
@@ -117,6 +117,52 @@ impl Drop for Busy<'_> {
 /// app, `System32` for a Windows one, wherever `sq serve` was started), and
 /// `~` is not expanded by anything else here, so `~/games` would become a
 /// folder named `~`.
+/// Reads the games of a PGN text as trees: header tags and, for each game,
+/// every move with its position, symbols and comments, so the interface can
+/// show variations and annotation.
+fn parse_pgn(text: &str) -> Result<Value, String> {
+    let mut games = Vec::new();
+    for g in sq_pgn::read_games(text).into_iter().take(500) {
+        let mut positions: Vec<Option<Position>> = vec![None; g.node_count()];
+        positions[0] = Some(g.start_position().clone());
+        let mut nodes = Vec::new();
+        for id in 1..g.node_count() {
+            let n = g.node(id as u32);
+            let (Some(mv), Some(parent)) = (n.mv, n.parent) else {
+                continue;
+            };
+            let Some(before) = positions[parent as usize].clone() else {
+                continue;
+            };
+            let (san, uci) = (before.san(mv), before.uci(mv));
+            let mut after = before;
+            after.play(mv);
+            let comment = [n.pre_comment.clone(), n.comment.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            nodes.push(json!({
+                "id": id,
+                "parent": parent,
+                "uci": uci,
+                "san": san,
+                "fen": after.to_fen(),
+                "nags": n.nags,
+                "comment": comment,
+            }));
+            positions[id] = Some(after);
+        }
+        games.push(json!({
+            "tags": g.tags,
+            "start_fen": g.start_position().to_fen(),
+            "nodes": nodes,
+            "errors": g.errors,
+        }));
+    }
+    Ok(json!({ "games": games }))
+}
+
 fn full_path(path: &str) -> Result<PathBuf, String> {
     if path.trim().is_empty() {
         return Err("No path was given.".into());
@@ -418,7 +464,11 @@ impl App {
                 Ok(Value::Null)
             }
             "import_progress" => to_json(lock(&self.import).clone()),
+            "parse_pgn" => parse_pgn(&parse::<PgnArgs>(args)?.text),
+            "merge_database" => to_json(self.merge_database(&parse::<PathArg>(args)?.path)?),
+            "export_database" => to_json(self.export_database(&parse::<PathArg>(args)?.path)?),
             "engine_probe" => self.engine_probe(parse(args)?),
+            "engine_options" => self.engine_options(parse(args)?),
             "import_pgn_text" => {
                 let a: TextArgs = parse(args)?;
                 to_json(self.import_pgn_text(&a.name, &a.text)?)
@@ -627,6 +677,14 @@ impl App {
         }
     }
 
+    /// The options the engine at `path` declares, for the settings screen.
+    fn engine_options(&self, a: PathArgs) -> Result<Value, String> {
+        self.require_engines()?;
+        let path = full_path(&a.path)?;
+        let engine = uci::UciEngine::start(&path)?;
+        Ok(json!({ "name": engine.name, "options": engine.declared }))
+    }
+
     /// Starts the program at `path` as a UCI engine to see that it is one,
     /// and returns its name.
     fn engine_probe(&self, a: PathArgs) -> Result<Value, String> {
@@ -709,6 +767,101 @@ impl App {
                 games_per_second: stats.games_per_second(),
                 database: App::db_info(db)?,
             })
+        })
+    }
+
+    /// Adds every game of the database in `path` to the open one. Games
+    /// the open database already has are skipped, as with any import.
+    fn merge_database(&self, path: &str) -> Result<ImportReport, String> {
+        let source = full_path(path)?;
+        self.with_db("importing games", |db| {
+            let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => a == b,
+            };
+            if same(&source, db.dir()) {
+                return Err("A database cannot be merged into itself.".into());
+            }
+            let from = Database::open_existing(&source).map_err(|e| e.to_string())?;
+            let name = source
+                .file_name()
+                .map_or_else(|| "database".into(), |n| n.to_string_lossy().into_owned());
+            let _progress = self.start_import(&name);
+            let started = Instant::now();
+            let (mut games, mut duplicates, mut errors) = (0u64, 0u64, 0u64);
+            let mut chunk = String::new();
+            let total = from.game_count() as u32;
+            let mut id = 1u32;
+            loop {
+                let last = id > total;
+                if !last {
+                    // A game that cannot be read is left out, not fatal.
+                    if let Ok(g) = from.game(id) {
+                        chunk.push_str(&g.to_pgn());
+                        chunk.push('\n');
+                    }
+                    id += 1;
+                }
+                if !chunk.is_empty() && (last || chunk.len() > 16 << 20) {
+                    let stats = db
+                        .import_pgn_bytes(chunk.as_bytes(), &ImportOptions::default(), &mut |_| {})
+                        .map_err(|e| e.to_string())?;
+                    games += stats.games;
+                    duplicates += stats.duplicates;
+                    errors += stats.with_errors;
+                    chunk.clear();
+                    *lock(&self.import) = ImportProgress {
+                        active: true,
+                        file: name.clone(),
+                        games,
+                        duplicates,
+                        bytes_done: u64::from(id),
+                        bytes_total: u64::from(total),
+                        seconds: started.elapsed().as_secs_f64(),
+                        unpacking: false,
+                    };
+                }
+                if last {
+                    break;
+                }
+            }
+            let seconds = started.elapsed().as_secs_f64();
+            Ok(ImportReport {
+                file: name,
+                games,
+                duplicates,
+                errors,
+                seconds,
+                games_per_second: if seconds > 0.0 {
+                    games as f64 / seconds
+                } else {
+                    0.0
+                },
+                database: App::db_info(db)?,
+            })
+        })
+    }
+
+    /// Writes every game of the open database to a PGN file.
+    fn export_database(&self, path: &str) -> Result<Value, String> {
+        let target = full_path(path)?;
+        self.with_db("exporting games", |db| {
+            let file = std::fs::File::create(&target)
+                .map_err(|e| format!("Could not create {}: {e}", target.display()))?;
+            let mut out = std::io::BufWriter::new(file);
+            let mut games = 0u64;
+            for id in 1..=db.game_count() as u32 {
+                if let Ok(g) = db.game(id) {
+                    use std::io::Write;
+                    out.write_all(g.to_pgn().as_bytes())
+                        .and_then(|()| out.write_all(b"\n"))
+                        .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+                    games += 1;
+                }
+            }
+            std::io::Write::flush(&mut out)
+                .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+            Ok(json!({ "games": games, "path": target.display().to_string() }))
         })
     }
 
@@ -870,6 +1023,11 @@ impl App {
             text: text.clone(),
             depth: info.depth,
             nodes: info.nodes,
+            seldepth: 0,
+            nps: 0,
+            hashfull: 0,
+            tbhits: 0,
+            time: 0,
             pv_uci: pv_uci.clone(),
             pv_san: pv_san.clone(),
         };
@@ -912,7 +1070,13 @@ impl App {
         }
         let engine = guard.as_mut().ok_or("The engine is not running.")?;
         let name = engine.name.clone();
-        if let Err(e) = engine.set_syzygy(a.syzygy.as_deref().map(str::trim).unwrap_or("")) {
+        let mut settings = a.options.clone();
+        // The tablebase folder from Settings, unless the engine's own
+        // settings name one.
+        settings
+            .entry("SyzygyPath".into())
+            .or_insert_with(|| a.syzygy.as_deref().map(str::trim).unwrap_or("").to_owned());
+        if let Err(e) = engine.apply_options(&settings) {
             *guard = None;
             return Err(e);
         }
@@ -937,6 +1101,11 @@ impl App {
                     text,
                     depth: i.depth,
                     nodes: i.nodes,
+                    seldepth: i.seldepth,
+                    nps: i.nps,
+                    hashfull: i.hashfull,
+                    tbhits: i.tbhits,
+                    time: i.time,
                     pv_uci,
                     pv_san,
                 }
@@ -1357,6 +1526,27 @@ done
         assert_eq!(r["lines"][1]["pv_san"], json!(["d4", "d5"]));
         // The same engine answers again without restarting.
         assert_eq!(ask(&app).unwrap()["engine"], "FakeFish 1");
+        // The engine's options are listed for the settings screen.
+        let o = app
+            .call(
+                "engine_options",
+                json!({ "path": engine.display().to_string() }),
+            )
+            .unwrap();
+        assert_eq!(o["name"], "FakeFish 1");
+        assert_eq!(o["options"][0]["name"], "Hash");
+        assert_eq!(o["options"][0]["kind"], "spin");
+        assert_eq!(o["options"][0]["max"], 1024);
+        // Settings are accepted with an analysis (an unknown one is ignored).
+        let r = app
+            .call(
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "ms": 100,
+                        "engine": engine.display().to_string(),
+                        "options": { "Hash": "128", "Nonsense": "1" } }),
+            )
+            .unwrap();
+        assert_eq!(r["engine"], "FakeFish 1");
         // A program that is not an engine is reported, not hung on.
         let err = app
             .call("engine_probe", json!({ "path": "/bin/echo" }))
@@ -1364,6 +1554,25 @@ done
         assert!(err.contains("UCI") || err.contains("uci"), "{err}");
         drop(app);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn engine_options_are_read_in_full() {
+        let o = uci::parse_option("Hash type spin default 16 min 1 max 33554432").unwrap();
+        assert_eq!(
+            (o.kind.as_str(), o.default.as_str(), o.min, o.max),
+            ("spin", "16", Some(1), Some(33_554_432))
+        );
+        let o = uci::parse_option("Style type combo default Normal var Solid var Normal var Risky")
+            .unwrap();
+        assert_eq!(o.vars, ["Solid", "Normal", "Risky"]);
+        let o = uci::parse_option("EvalFile type string default nn file.nnue").unwrap();
+        assert_eq!(o.default, "nn file.nnue");
+        assert_eq!(
+            uci::parse_option("Clear Hash type button").unwrap().name,
+            "Clear Hash"
+        );
+        assert!(uci::parse_option("nonsense").is_none());
     }
 
     #[test]
@@ -2282,5 +2491,61 @@ done
                 t.join().unwrap().unwrap();
             }
         });
+    }
+
+    #[test]
+    fn databases_merge_and_export() {
+        let (a, b) = (scratch("merge-a"), scratch("merge-b"));
+        let app = App::new();
+        open(&app, &a);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "a.pgn", "text": pgn_games(3, "A") }),
+        )
+        .unwrap();
+        open(&app, &b);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "b.pgn", "text": pgn_games(2, "A") }),
+        )
+        .unwrap();
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "b.pgn", "text": pgn_games(2, "B") }),
+        )
+        .unwrap();
+        // Merging a into the open database b: A 0 and A 1 are already there.
+        let report = app.call("merge_database", json!({ "path": a })).unwrap();
+        assert_eq!(report["games"], 1, "{report}");
+        assert_eq!(report["duplicates"], 2, "{report}");
+        assert_eq!(report["database"]["games"], 5, "{report}");
+        assert!(app.call("merge_database", json!({ "path": b })).is_err());
+        let out = a.join("all.pgn");
+        let done = app.call("export_database", json!({ "path": out })).unwrap();
+        assert_eq!(done["games"], 5);
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(text.matches("[White ").count(), 5);
+        app.call("close_database", Value::Null).unwrap();
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn pgn_text_is_read_as_a_tree() {
+        let app = App::new();
+        let pgn = "[White \"W\"]\n[Black \"B\"]\n\n1. e4 $1 {Best} e5 (1... c5 2. Nf3) 2. Nf3 *";
+        let r = app.call("parse_pgn", json!({ "text": pgn })).unwrap();
+        let game = &r["games"][0];
+        assert_eq!(game["tags"][0][1], "W");
+        let nodes = game["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 5, "{game}");
+        assert_eq!(nodes[0]["san"], "e4");
+        assert_eq!(nodes[0]["nags"][0], 1);
+        assert_eq!(nodes[0]["comment"], "Best");
+        // c5 is a sibling of e5, both after e4.
+        assert_eq!(nodes[1]["parent"], nodes[0]["id"]);
+        assert_eq!(nodes[2]["parent"], nodes[0]["id"]);
+        assert_eq!(nodes[2]["san"], "c5");
+        assert!(r["games"][0]["errors"].as_array().unwrap().is_empty());
     }
 }

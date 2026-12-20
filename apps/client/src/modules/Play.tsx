@@ -358,6 +358,18 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     };
   };
 
+  // The ribbon's copy and save actions work on the game being played.
+  const publishLine = shell.setBoardLine;
+  const publishFen = shell.setBoardFen;
+  const playedMoves = game?.moves;
+  const playedStart = game?.startFen;
+  const playedFen = game?.position.fen;
+  useEffect(() => {
+    if (!active || !playedMoves || !playedStart || !playedFen) return;
+    publishLine({ startFen: playedStart, moves: playedMoves, title: 'Game from the play board' });
+    publishFen(playedFen);
+  }, [active, playedMoves, playedStart, playedFen, publishLine, publishFen]);
+
   const top: Color = orientation === 'w' ? 'b' : 'w';
   const bottom: Color = orientation;
 

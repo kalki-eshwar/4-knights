@@ -114,7 +114,7 @@ export function ToolsSheet({
           {sec.groups.map((g) => (
             <div key={g.label}>
               <div className="sheet-group">{g.label}</div>
-              {g.items.map((item) => {
+              {g.items.flatMap((it) => it.menu ?? [it]).map((item) => {
                 const planned = 'soon' in item.target;
                 const current =
                   ('module' in item.target && item.target.module === module) ||

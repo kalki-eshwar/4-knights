@@ -1,13 +1,16 @@
 // Engines: the built-in engine and any UCI engine the user has added. The
 // choice made here is the one the analysis board uses.
 
+import { useState } from 'react';
 import type { Shell } from '../App';
 import { RIcon } from '../components/Art';
+import { EngineSettings } from '../components/EngineSettings';
 import { useEngines } from '../engines';
 
 export function Engines({ shell }: { shell: Shell }) {
   const store = useEngines();
   const canAdd = shell.info?.external_engines === true;
+  const [open, setOpen] = useState<string | null>(null);
   const using = canAdd && store.engines.some((e) => e.path === store.use) ? store.use : '';
 
   async function add() {
@@ -52,12 +55,22 @@ export function Engines({ shell }: { shell: Shell }) {
                 Use
               </button>
             )}
+            <button className="button ghost" onClick={() => setOpen(open === e.path ? null : e.path)} aria-expanded={open === e.path}>
+              Settings
+            </button>
             <button className="button ghost" onClick={() => store.remove(e.path)}>
               Remove
             </button>
           </li>
         ))}
       </ul>
+
+      {open && store.engines.some((e) => e.path === open) && (
+        <section className="setting-block">
+          <h2>{store.engines.find((e) => e.path === open)!.name}: settings</h2>
+          <EngineSettings path={open} />
+        </section>
+      )}
 
       {canAdd ? (
         <>
@@ -69,7 +82,7 @@ export function Engines({ shell }: { shell: Shell }) {
           <label className="field-row">
             <span>Lines shown for an added engine</span>
             <select value={store.lines} onChange={(e) => store.setLines(Number(e.target.value))}>
-              {[1, 2, 3, 4, 5].map((n) => (
+              {[1, 2, 3, 4, 5, 6, 8].map((n) => (
                 <option key={n} value={n}>
                   {n}
                 </option>

@@ -10,7 +10,18 @@ import type { RName, SectionKey } from '../components/Art';
 import type { ModuleId } from '../App';
 
 export type SectionId = Exclude<SectionKey, 'home'>;
-export type ShellAction = 'openDatabase' | 'newDatabase' | 'boardStyle' | 'settings';
+export type ShellAction =
+  | 'openDatabase'
+  | 'newDatabase'
+  | 'boardStyle'
+  | 'settings'
+  | 'copyFen'
+  | 'copyPgn'
+  | 'paste'
+  | 'savePgn'
+  | 'searchHere'
+  | 'engineHere'
+  | 'buildBook';
 export type ScreenId = Exclude<ModuleId, 'home' | 'soon'>;
 
 export type Target = { module: ScreenId } | { action: ShellAction } | { soon: string };
@@ -19,7 +30,12 @@ export interface RibbonItem {
   label: string;
   icon: RName;
   hint: string;
+  /** For a drop-down this is its first entry; the button itself opens the list. */
   target: Target;
+  /** A small button: icon and label on one line, three to a column. */
+  small?: boolean;
+  /** Entries of a drop-down. */
+  menu?: RibbonItem[];
 }
 
 export interface RibbonGroup {
@@ -39,6 +55,28 @@ export interface Section {
 const m = (label: string, icon: RName, hint: string, module: ScreenId): RibbonItem => ({ label, icon, hint, target: { module } });
 const s = (label: string, icon: RName, hint: string, soon: string): RibbonItem => ({ label, icon, hint, target: { soon } });
 const x = (label: string, icon: RName, hint: string, action: ShellAction): RibbonItem => ({ label, icon, hint, target: { action } });
+/** The same item as a small button. */
+const sm = (item: RibbonItem): RibbonItem => ({ ...item, small: true });
+/** A drop-down of items, as a small button. */
+const dd = (label: string, icon: RName, hint: string, menu: RibbonItem[]): RibbonItem => ({
+  label,
+  icon,
+  hint,
+  target: menu[0].target,
+  menu,
+  small: true,
+});
+
+const copyMenu = () =>
+  dd('Copy', 'copy', 'Copy the position or the game, or save the game as a file', [
+    x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
+    x('Copy game', 'list', 'Copy the game as PGN, with variations, comments and drawings', 'copyPgn'),
+    x('Save game as PGN…', 'save', 'Save the game as a PGN file', 'savePgn'),
+  ]);
+
+const paste = () => sm(x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'));
+const search = () => x('Search database', 'search', 'Find games that reached this position', 'searchHere');
+const engineHere = () => x('Engine here', 'bolt', 'Run the engine on this position', 'engineHere');
 
 export const SECTIONS: Section[] = [
   {
@@ -52,28 +90,27 @@ export const SECTIONS: Section[] = [
         items: [
           m('Computer', 'computer', 'Eight engine levels, with clocks', 'play'),
           m('Online', 'globe', 'Rated and casual games against people', 'online'),
-          m('Lichess', 'link', 'Play on lichess.org from here', 'lichess'),
-          s('Correspondence', 'clock', 'Days-per-move games', 'correspondence'),
+          sm(m('Lichess', 'link', 'Play on lichess.org from here', 'lichess')),
+          sm(s('Correspondence', 'clock', 'Days-per-move games', 'correspondence')),
         ],
       },
+      { label: 'Position', items: [paste(), copyMenu(), search()] },
       {
-        label: 'Training partner',
-        items: [
-          m('Sparring', 'swords', 'Adapting strength and handicap odds', 'play'),
-        ],
+        label: 'Training',
+        items: [m('Sparring', 'swords', 'Adapting strength and handicap odds', 'play')],
       },
       {
         label: 'Events',
         items: [
-          m('Engine match', 'bolt', 'Two engines play each other', 'match'),
-          s('Tournaments', 'trophy', 'Arenas and Swiss events', 'tournaments'),
+          sm(m('Engine match', 'bolt', 'Two engines play each other', 'match')),
+          sm(s('Tournaments', 'trophy', 'Arenas and Swiss events', 'tournaments')),
         ],
       },
       {
         label: 'Setup',
         items: [
-          m('Engines', 'cog', 'Add and choose UCI engines', 'engines'),
-          x('Board', 'palette', 'Board and piece style', 'boardStyle'),
+          sm(m('Engines', 'cog', 'Add and choose UCI engines', 'engines')),
+          sm(x('Board', 'palette', 'Board and piece style', 'boardStyle')),
         ],
       },
     ],
@@ -86,30 +123,24 @@ export const SECTIONS: Section[] = [
     groups: [
       {
         label: 'Board',
-        items: [
-          m('Analysis board', 'board', 'Engine, opening tree, notation and position search', 'analysis'),
-          m('Annotate', 'pen', 'Comments, symbols, arrows and coloured squares', 'annotate'),
-        ],
+        items: [m('Analysis board', 'board', 'Variations, annotation, engines, book and database', 'analysis')],
       },
+      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere()] },
       {
         label: 'Engines',
         items: [
-          m('Engines', 'cog', 'Add and choose UCI engines', 'engines'),
-          m('Multi-engine', 'layers', 'Several engines on the same position', 'compare'),
-          m('Deep analysis', 'target', 'Long background analysis of a position', 'deep'),
-          m('Cloud', 'cloud', 'Shared engine results for a position', 'cloud'),
-          m('Tablebases', 'table', 'Perfect play with seven pieces or fewer', 'tablebases'),
+          m('Engines', 'cog', 'Add and choose UCI engines and set threads and hash', 'engines'),
+          sm(m('Deep analysis', 'target', 'Long background analysis of a position', 'deep')),
+          sm(m('Cloud', 'cloud', 'Shared engine results for a position', 'cloud')),
+          sm(m('Tablebases', 'table', 'Perfect play with seven pieces or fewer', 'tablebases')),
         ],
       },
       {
-        label: 'Review a game',
+        label: 'Review',
         items: [
           m('Game review', 'chart', 'Evaluation graph, mistakes, accuracy and critical moments', 'review'),
+          sm(m('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF', 'print')),
         ],
-      },
-      {
-        label: 'Share',
-        items: [m('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF', 'print')],
       },
     ],
   },
@@ -119,14 +150,15 @@ export const SECTIONS: Section[] = [
     tagline: 'Openings, opponents and training for your next game.',
     start: 'tactics',
     groups: [
+      { label: 'Position', items: [paste(), copyMenu(), search(), engineHere()] },
       {
         label: 'Openings',
         items: [
           m('Books', 'book', 'Open Polyglot (.bin) opening books', 'books'),
-          m('Build a book', 'plus', 'Make a book from your database', 'books'),
           m('Repertoire', 'tree', 'Lines you play, with training', 'repertoire'),
-          m('Opening report', 'bars', 'Results, players and games for an opening', 'openings'),
-          m('ECO', 'list', 'Classify games by opening', 'eco'),
+          sm(x('Build a book', 'plus', 'Make a book from your database', 'buildBook')),
+          sm(m('Opening report', 'bars', 'Results, players and games for an opening', 'openings')),
+          sm(m('ECO', 'list', 'Classify games by opening', 'eco')),
         ],
       },
       {
@@ -140,9 +172,9 @@ export const SECTIONS: Section[] = [
         label: 'Train',
         items: [
           m('Puzzles', 'target', 'Mating patterns and finishes from your games', 'tactics'),
-          m('Opening trainer', 'star', 'Drill your repertoire', 'trainer'),
-          m('Endgames', 'flag', 'Practise the technique that wins and saves games', 'endgames'),
-          m('Crowd check', 'users', 'See what others found in a position', 'crowd'),
+          sm(m('Opening trainer', 'star', 'Drill your repertoire', 'trainer')),
+          sm(m('Endgames', 'flag', 'Practise the technique that wins and saves games', 'endgames')),
+          sm(m('Crowd check', 'users', 'See what others found in a position', 'crowd')),
         ],
       },
     ],
@@ -156,10 +188,10 @@ export const SECTIONS: Section[] = [
       {
         label: 'File',
         items: [
-          x('Open', 'folder', 'Open a database folder', 'openDatabase'),
-          x('New', 'plus', 'Create an empty database', 'newDatabase'),
-          m('Import', 'import', 'Import PGN files, also .zst and .gz', 'database'),
-          m('Export', 'export', 'Save games as PGN', 'export'),
+          x('Open', 'folder', 'Open a database folder and make it the main one', 'openDatabase'),
+          sm(x('New', 'plus', 'Create an empty database', 'newDatabase')),
+          sm(m('Import', 'import', 'Import PGN files, also .zst and .gz', 'database')),
+          sm(m('Export', 'export', 'Save games or a whole database as PGN', 'export')),
         ],
       },
       {
@@ -169,17 +201,17 @@ export const SECTIONS: Section[] = [
       {
         label: 'Look up',
         items: [
-          m('Players', 'user', 'Look a player up: record, openings, rating', 'players'),
-          m('Tournaments', 'trophy', 'Events with standings and crosstables', 'tournaments'),
-          m('Statistics', 'bars', 'Results by period and rating', 'stats'),
+          sm(m('Players', 'user', 'Look a player up: record, openings, rating', 'players')),
+          sm(m('Tournaments', 'trophy', 'Events with standings and crosstables', 'tournaments')),
+          sm(m('Statistics', 'bars', 'Results by period and rating', 'stats')),
         ],
       },
       {
         label: 'Manage',
         items: [
-          m('Manager', 'layers', 'Merge, deduplicate and compact databases', 'manager'),
-          m('Reference', 'database', 'Large curated reference databases', 'reference'),
-          s('Cloud sync', 'sync', 'Share databases across devices', 'cloud'),
+          m('Databases', 'layers', 'All your databases: choose the main one, merge, export', 'manager'),
+          sm(m('Reference', 'database', 'Large curated reference databases', 'reference')),
+          sm(s('Cloud sync', 'sync', 'Share databases across devices', 'cloud')),
         ],
       },
     ],
@@ -225,8 +257,6 @@ export function sectionOf(module: string): SectionId | null {
     case 'analysis':
     case 'review':
     case 'print':
-    case 'annotate':
-    case 'compare':
     case 'deep':
     case 'cloud':
     case 'tablebases':
@@ -261,7 +291,7 @@ export function coverage(): { built: number; planned: number } {
   let planned = 0;
   for (const sec of SECTIONS)
     for (const g of sec.groups)
-      for (const i of g.items) {
+      for (const i of g.items.flatMap((it) => it.menu ?? [it])) {
         const t = i.target;
         const key = 'module' in t ? `m:${t.module}:${i.label}` : 'soon' in t ? `s:${t.soon}` : `a:${t.action}`;
         if (seen.has(key)) continue;

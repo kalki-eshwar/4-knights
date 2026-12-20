@@ -1,21 +1,41 @@
-// Analysis board: move through a game or line, try moves, see the
-// built-in engine's evaluation and the open database's opening tree.
+// Analysis board: move through a game, try moves and variations, annotate
+// them, see the engine's lines and what the database or an opening book
+// knows. Everything on the right sits in one tabbed pane.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PaneTab } from '../shell/pane';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
+import { bookKey, useBooks } from '../books';
+import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
 import { externalArgs, useEngines } from '../engines';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
+import { EngineSettings, EngineStats } from '../components/EngineSettings';
 import { Icon } from '../components/Icon';
-import { MoveList } from '../components/MoveList';
+import { MaterialRow } from '../components/Material';
+import { Notation, NoteEditor } from '../components/Notation';
 import { endingText, positionEnding } from '../game/ending';
+import {
+  addMove,
+  fromMoves,
+  isMain,
+  keyOf,
+  lineThrough,
+  mainline,
+  movesOf,
+  pathTo,
+  promote,
+  remove,
+  sameMain,
+  type GTree,
+} from '../shell/gametree';
+import { buildTreePgn } from '../shell/pgn';
 import type {
   Analysis as AnalysisJson,
   Color,
   GameJson,
   Line,
-  MoveJson,
   PlayResult,
   PositionJson,
   SearchReport,
@@ -29,68 +49,137 @@ interface Props {
   active: boolean;
 }
 
+type Tab = PaneTab;
+interface Game {
+  tree: GTree;
+  cur: number;
+}
+
 export function Analysis({ shell, line, version, active }: Props) {
   const [startFen, setStartFen] = useState(line.startFen);
-  const [moves, setMoves] = useState<MoveJson[]>(line.moves);
-  const [ply, setPly] = useState(0);
+  const [game, setGame] = useState<Game>(() => ({ tree: fromMoves(line.moves), cur: 0 }));
+  const { tree, cur } = game;
+  const [notes, setNotes] = useState<Notes>({});
   const [header, setHeader] = useState(line.header);
   const [title, setTitle] = useState(line.title);
-  // The moves of the game that was opened, kept when the line is changed
-  // so that it can be brought back; null for a new board or a FEN.
-  const [gameMoves, setGameMoves] = useState<MoveJson[] | null>(line.moves.length > 0 ? line.moves : null);
   const [orientation, setOrientation] = useState<Color>('w');
   const [position, setPosition] = useState<PositionJson | null>(null);
   // The tree with the position it describes; `data` is null when it could
   // not be read.
-  const [tree, setTree] = useState<{ fen: string; data: TreeJson | null } | null>(null);
+  const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
   const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
-  const [fenInput, setFenInput] = useState('');
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
-  const { engines, use: engineUse, lines: engineLines } = store;
+  const { engines, use: engineUse, lines: engineLines, think } = store;
   const setEngineUse = store.setUse;
-  const setEngineLines = store.setLines;
   const request = useRef(0);
-  // The right-hand pane shows the opening tree or the games that reached
-  // this position.
-  const [side, setSide] = useState<'tree' | 'games'>('tree');
-  const [found, setFound] = useState<{ fen: string; report: SearchReport | null; error?: string } | null>(null);
+  const [tab, setTab] = useState<Tab>('notation');
+  const [dbView, setDbView] = useState<'tree' | 'games'>('tree');
+  const [showSettings, setShowSettings] = useState(false);
+  const [found, setFound] = useState<{ fen: string; path: string; report: SearchReport | null; error?: string } | null>(null);
   const foundSeq = useRef(0);
+  const library = useBooks();
+  // Drawing mode: a plain drag draws an arrow in the chosen colour (a
+  // trackpad has no easy right button).
+  const [pen, setPen] = useState(false);
+  const [blind, setBlind] = useState(() => storageGet('sq.blindfold', false));
+  const [notationView, setNotationView] = useState<'moves' | 'sheet'>(() => (storageGet<string>('sq.notation.view', 'moves') === 'sheet' ? 'sheet' : 'moves'));
+  useEffect(() => storageSet('sq.blindfold', blind), [blind]);
+  useEffect(() => storageSet('sq.notation.view', notationView), [notationView]);
+  const [penColor, setPenColor] = useState<ShapeColor>('G');
+  // A pane another screen asked for ("Engine here", "Search database").
+  const answered = useRef(0);
+  const paneRequest = shell.paneRequest;
+  useEffect(() => {
+    if (!paneRequest || paneRequest.n === answered.current) return;
+    answered.current = paneRequest.n;
+    if (paneRequest.tab === 'engine') setEngineOn(true);
+    if (paneRequest.tab === 'database') setDbView('games');
+    setTab(paneRequest.tab === 'book' && library.books.length === 0 ? 'notation' : paneRequest.tab);
+  }, [paneRequest, library.books.length]);
+  const [bookName, setBookName] = useState<string | null>(null);
+
+  // The line shown: the way to the current move, then on along main moves.
+  const lineIds = useMemo(() => lineThrough(tree, cur), [tree, cur]);
+  const moves = useMemo(() => movesOf(tree, lineIds), [tree, lineIds]);
+  const ply = useMemo(() => pathTo(tree, cur).length, [tree, cur]);
+  const mainMoves = useMemo(() => movesOf(tree, mainline(tree)), [tree]);
+
+  /** The saved annotations of a database game, if the game is the same one. */
+  const savedKey = header?.id && shell.db ? `${shell.db.path}#${header.id}` : null;
+
+  function openLine(
+    start: string,
+    ms: Line['moves'],
+    h: typeof header,
+    t: string | undefined,
+    nextOrientation: Color,
+    preset?: Line['imported'],
+  ) {
+    let fresh: Game = { tree: preset?.tree ?? fromMoves(ms), cur: 0 };
+    let n: Notes = preset?.notes ?? {};
+    const key = !preset && h?.id && shell.db ? `${shell.db.path}#${h.id}` : null;
+    const kept = key ? loadSaved(key) : null;
+    if (kept && sameMain(kept.tree, fresh.tree)) {
+      fresh = { tree: kept.tree, cur: 0 };
+      n = kept.notes;
+    }
+    setStartFen(start);
+    setGame(fresh);
+    setNotes(n);
+    setHeader(h);
+    setTitle(t);
+    setOrientation(nextOrientation);
+  }
 
   // A new game or line from elsewhere in the app replaces the board.
   useEffect(() => {
     if (version === 0) return;
-    setStartFen(line.startFen);
-    setMoves(line.moves);
-    setPly(0);
-    setHeader(line.header);
-    setTitle(line.title);
-    setGameMoves(line.moves.length > 0 ? line.moves : null);
-    setOrientation(line.orientation ?? (turnOf(line.startFen) === 'b' && !line.header ? 'b' : 'w'));
-  }, [version, line]);
+    openLine(
+      line.startFen,
+      line.moves,
+      line.header,
+      line.title,
+      line.orientation ?? (turnOf(line.startFen) === 'b' && !line.header ? 'b' : 'w'),
+      line.imported,
+    );
+  }, [version, line]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fen = ply === 0 ? startFen : moves[ply - 1].fen;
-  const lastMove = ply > 0 ? { from: moves[ply - 1].uci.slice(0, 2), to: moves[ply - 1].uci.slice(2, 4) } : null;
+  // Variations and notes on a database game are kept for next time.
+  useEffect(() => {
+    if (!savedKey) return;
+    const plain = tree.nodes.every((n) => n.children.length <= 1) && Object.keys(notes).length === 0;
+    save(savedKey, plain ? null : { tree, notes });
+  }, [savedKey, tree, notes]);
+
+  const fen = cur === 0 ? startFen : tree.nodes[cur].move!.fen;
+  const here = keyOf(tree, cur);
+  const note: Note | undefined = notes[here];
+  const lastMove = cur > 0 ? { from: tree.nodes[cur].move!.uci.slice(0, 2), to: tree.nodes[cur].move!.uci.slice(2, 4) } : null;
   // The board as last rendered, for answers that arrive after the user may
   // have moved on.
   const shownFen = useRef(fen);
-  const shownPly = useRef(ply);
+  const shownCur = useRef(cur);
   shownFen.current = fen;
-  shownPly.current = ply;
+  shownCur.current = cur;
 
-  // How many moves the line shares with the opened game, and whether it is
-  // still that game (only then is the game's result shown at its end).
-  const shared = useMemo(() => {
-    if (!gameMoves) return 0;
-    let n = 0;
-    while (n < moves.length && n < gameMoves.length && moves[n].uci === gameMoves[n].uci) n++;
-    return n;
-  }, [moves, gameMoves]);
-  const onGameLine = gameMoves !== null && shared === moves.length && shared === gameMoves.length;
+  const setPly = useCallback(
+    (n: number) =>
+      setGame((g) => {
+        const ids = lineThrough(g.tree, g.cur);
+        const clamped = Math.max(0, Math.min(ids.length, n));
+        return { ...g, cur: clamped === 0 ? 0 : ids[clamped - 1] };
+      }),
+    [],
+  );
+  const select = (id: number) => setGame((g) => ({ ...g, cur: id }));
 
-  // Position (legal moves, status) and opening tree for the current board.
+  const onMainLine = isMain(tree, cur);
+  const atGameEnd = onMainLine && ply === mainMoves.length;
+
+  // Position (legal moves, status) for the current board.
   useEffect(() => {
     const token = ++request.current;
     // The line from its start, so that a threefold repetition shows. A
@@ -101,24 +190,33 @@ export function Analysis({ shell, line, version, active }: Props) {
       .catch(() => call<PositionJson>('position', { fen }))
       .then((p) => token === request.current && setPosition(p))
       .catch((e: Error) => token === request.current && shell.notify(e.message, 'error'));
-    if (shell.db) {
-      call<TreeJson>('tree', { fen })
-        .then((t) => token === request.current && setTree({ fen, data: t }))
-        .catch(() => token === request.current && setTree({ fen, data: null }));
-    } else {
-      setTree(null);
-    }
-  }, [fen, startFen, ply, shell.db]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fen, startFen, ply, tree]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The opening tree of the database: read only while its tab is shown.
+  useEffect(() => {
+    if (tab !== 'database' || !shell.db || !active) return;
+    let live = true;
+    const path = shell.db.path;
+    call<TreeJson>('tree', { fen })
+      .then((t) => live && setDbTree({ fen, path, data: t }))
+      .catch(() => live && setDbTree({ fen, path, data: null }));
+    return () => {
+      live = false;
+    };
+  }, [tab, fen, shell.db, active]);
 
   // The screens that review, print, export or train from the game on the
   // board read it from the shell.
+  const pgn = useMemo(() => buildTreePgn({ header, startFen, tree, notes }), [header, startFen, tree, notes]);
   const setBoardLine = shell.setBoardLine;
   useEffect(() => {
-    setBoardLine({ startFen, moves: gameMoves ?? moves, header, title });
-  }, [startFen, moves, gameMoves, header, title, setBoardLine]);
+    if (active) setBoardLine({ startFen, moves: mainMoves, header, title, pgn });
+  }, [active, startFen, mainMoves, header, title, pgn, setBoardLine]);
 
   const setBoardFen = shell.setBoardFen;
-  useEffect(() => setBoardFen(fen), [fen, setBoardFen]);
+  useEffect(() => {
+    if (active) setBoardFen(fen);
+  }, [active, fen, setBoardFen]);
 
   const canAddEngines = shell.info?.external_engines === true;
   const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
@@ -132,21 +230,18 @@ export function Analysis({ shell, line, version, active }: Props) {
     }
   }
 
-  function removeEngine() {
-    store.remove(engineUse);
-  }
-
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
+  const optionsKey = JSON.stringify(store.options[chosenEngine] ?? {});
   useEffect(() => {
     storageSet('sq.engine', engineOn);
     if (!engineOn || !active) return;
     let cancelled = false;
-    const line = moves.slice(0, ply).map((m) => m.uci);
+    const path = moves.slice(0, ply).map((m) => m.uci);
     const timer = setTimeout(async () => {
       for (const [ms, final] of [
         [250, false],
-        [2500, true],
+        [Math.round(think * 1000), true],
       ] as const) {
         try {
           // The moves that led here let the engine see repetitions.
@@ -154,7 +249,7 @@ export function Analysis({ shell, line, version, active }: Props) {
             fen,
             ms,
             start_fen: startFen,
-            moves: line,
+            moves: path,
             ...externalArgs(chosenEngine, engineLines),
           });
           if (cancelled) return;
@@ -175,7 +270,7 @@ export function Analysis({ shell, line, version, active }: Props) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fen, engineOn, active, chosenEngine, engineLines]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fen, engineOn, active, chosenEngine, engineLines, think, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = analysis?.fen === fen ? analysis : null;
 
@@ -183,15 +278,16 @@ export function Analysis({ shell, line, version, active }: Props) {
   // again whenever the board moves on (after a short pause, as a search of
   // positions past the index reads every game).
   useEffect(() => {
-    if (side !== 'games' || !shell.db || !active) return;
+    if (tab !== 'database' || dbView !== 'games' || !shell.db || !active) return;
     const seq = ++foundSeq.current;
+    const path = shell.db.path;
     const timer = setTimeout(() => {
       call<SearchReport>('search_games', { fen, limit: FOUND_LIMIT })
-        .then((report) => seq === foundSeq.current && setFound({ fen, report }))
-        .catch((e: Error) => seq === foundSeq.current && setFound({ fen, report: null, error: e.message }));
+        .then((report) => seq === foundSeq.current && setFound({ fen, path, report }))
+        .catch((e: Error) => seq === foundSeq.current && setFound({ fen, path, report: null, error: e.message }));
     }, 250);
     return () => clearTimeout(timer);
-  }, [side, fen, shell.db, active]);
+  }, [tab, dbView, fen, shell.db, active]);
 
   const playMove = useCallback(
     async (uci: string) => {
@@ -200,81 +296,100 @@ export function Analysis({ shell, line, version, active }: Props) {
         // Dropped if the board moved on meanwhile (another move, stepping
         // through the line, a new game or position): the move was made
         // from a position that is no longer shown.
-        if (shownFen.current !== fen || shownPly.current !== ply) return;
+        if (shownFen.current !== fen || shownCur.current !== cur) return;
+        setGame((g) => {
+          if (g.cur !== cur) return g;
+          const { tree: next, id } = addMove(g.tree, cur, { uci: r.uci, san: r.san, fen: r.position.fen });
+          return { tree: next, cur: id };
+        });
         shownFen.current = r.position.fen;
-        shownPly.current = ply + 1;
-        setMoves((ms) =>
-          ms[ply]?.uci === r.uci ? ms : [...ms.slice(0, ply), { uci: r.uci, san: r.san, fen: r.position.fen }],
-        );
-        setPly(ply + 1);
       } catch (e) {
         if (shownFen.current === fen) shell.notify((e as Error).message, 'error');
       }
     },
-    [fen, ply, shell],
+    [fen, cur, shell],
   );
 
-  // Keyboard: arrows move through the line, F flips the board.
+  // Keyboard shortcuts for the board and the notation (the keys come from
+  // the settings; the app-wide ones are handled in the shell).
+  const act = useRef<(id: string) => boolean>(() => false);
+  act.current = (id: string) => {
+    switch (id) {
+      case 'board.prev':
+        return setPly(ply - 1), true;
+      case 'board.next':
+        return setPly(ply + 1), true;
+      case 'board.first':
+        return setPly(0), true;
+      case 'board.last':
+        return setPly(moves.length), true;
+      case 'board.flip':
+        return setOrientation((o) => (o === 'w' ? 'b' : 'w')), true;
+      case 'board.blindfold':
+        return setBlind((v) => !v), true;
+      case 'board.new':
+        return newBoard(), true;
+      case 'engine.toggle':
+        return setEngineOn((v) => !v), true;
+      case 'notation.draw':
+        return setTab('notation'), setPen((v) => !v), true;
+      case 'notation.view':
+        return setNotationView((v) => (v === 'moves' ? 'sheet' : 'moves')), true;
+      case 'notation.delete': {
+        if (cur === 0) return true;
+        const r = remove(tree, cur);
+        return setGame({ tree: r.tree, cur: r.at }), true;
+      }
+      case 'notation.promote': {
+        const t = cur === 0 ? null : promote(tree, cur);
+        if (t) setGame({ tree: t, cur });
+        return true;
+      }
+      case 'pane.notation':
+      case 'pane.engine':
+      case 'pane.book':
+      case 'pane.database': {
+        const want = id.slice(5) as Tab;
+        if (want === 'engine') setEngineOn(true);
+        if (want === 'book' && library.books.length === 0) return true;
+        return setTab(want), true;
+      }
+      default:
+        if (id === 'sym.clear' && cur !== 0) return setNote(here, note ? { ...note, symbol: '' } : null), true;
+        if (id.startsWith('sym.') && cur !== 0) {
+          const sym = id.slice(4);
+          setNote(here, { symbol: note?.symbol === sym ? '' : sym, comment: note?.comment ?? '', shapes: note?.shapes ?? [] });
+          return true;
+        }
+        return false;
+    }
+  };
   useEffect(() => {
     if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      // Leave shortcuts such as Cmd/Ctrl+F (find) and Alt+arrows alone.
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return;
-      if (e.key === 'ArrowLeft') setPly((p) => Math.max(0, p - 1));
-      else if (e.key === 'ArrowRight') setPly((p) => Math.min(moves.length, p + 1));
-      else if (e.key === 'ArrowUp' || e.key === 'Home') setPly(0);
-      else if (e.key === 'ArrowDown' || e.key === 'End') setPly(moves.length);
-      else if (e.key === 'f') setOrientation((o) => (o === 'w' ? 'b' : 'w'));
-      else return;
-      e.preventDefault();
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; handled: boolean }>).detail;
+      if (act.current(d.id)) d.handled = true;
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [active, moves.length]);
-
-  async function loadFen(text: string) {
-    const f = text.trim();
-    if (!f) return;
-    try {
-      const p = await call<PositionJson>('position', { fen: f });
-      setStartFen(p.fen);
-      setMoves([]);
-      setPly(0);
-      setHeader(undefined);
-      setGameMoves(null);
-      setTitle('Position from FEN');
-      setOrientation(p.turn);
-      setFenInput('');
-    } catch (e) {
-      shell.notify((e as Error).message, 'error');
-    }
-  }
+    window.addEventListener('sq-action', on);
+    return () => window.removeEventListener('sq-action', on);
+  }, [active]);
 
   function newBoard() {
-    setStartFen(START_FEN);
-    setMoves([]);
-    setPly(0);
-    setHeader(undefined);
-    setGameMoves(null);
-    setTitle(undefined);
-    setOrientation('w');
+    openLine(START_FEN, [], undefined, undefined, 'w');
   }
 
-  async function copy(text: string, what: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      shell.notify(`${what} copied`, 'success');
-    } catch {
-      shell.notify(`Could not copy the ${what.toLowerCase()}`, 'error');
-    }
-  }
+  const setNote = (key: string, n: Note | null) =>
+    setNotes((all) => {
+      const { [key]: _old, ...rest } = all;
+      return n ? { ...rest, [key]: n } : rest;
+    });
+  const drawShapes = (shapes: Shape[]) => setNote(here, { symbol: note?.symbol ?? '', comment: note?.comment ?? '', shapes });
 
   const status = position && position.fen === fen ? position : null;
   // Tree rows belong to one position; old rows are not shown (or clicked)
   // once the board has moved on.
-  const treeData = tree?.fen === fen ? tree.data : null;
-  const treeLoading = !!shell.db && tree?.fen !== fen;
+  const treeData = dbTree?.fen === fen && dbTree.path === shell.db?.path ? dbTree.data : null;
+  const treeLoading = !!shell.db && !(dbTree?.fen === fen && dbTree.path === shell.db.path);
 
   /** Opens a game found for this position, at the move that reached it. */
   async function openFound(id: number) {
@@ -282,33 +397,28 @@ export function Analysis({ shell, line, version, active }: Props) {
       const g = await call<GameJson>('load_game', { id });
       const target = fen;
       const at = samePosition(g.start_fen, target) ? 0 : g.moves.findIndex((m) => samePosition(m.fen, target)) + 1;
-      setStartFen(g.start_fen);
-      setMoves(g.moves);
-      setGameMoves(g.moves.length > 0 ? g.moves : null);
-      setHeader(g.header);
-      setTitle(undefined);
-      setPly(at);
+      openLine(g.start_fen, g.moves, g.header, undefined, orientation);
+      if (at > 0) setPlyLater(at);
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     }
   }
-
-  /** Back to the opened game's moves, at the move where the line left them. */
-  function backToGame() {
-    if (!gameMoves) return;
-    setMoves(gameMoves);
-    setPly(Math.min(ply, shared));
+  /** Goes to move `n` of the game just opened (the tree is set on the next render). */
+  function setPlyLater(n: number) {
+    setTimeout(() => setPly(n), 0);
   }
 
-  const foundNow = found?.fen === fen ? found : null;
-  const gamesPane = !shell.db ? (
-    <div className="empty">
-      <p className="muted small">Open a database to see which games reached this position.</p>
-      <button className="button" onClick={shell.openDatabase}>
-        <Icon name="folder" /> Open database
-      </button>
-    </div>
-  ) : !foundNow ? (
+  /** Back to the game's own moves, at the move where the line left them. */
+  function backToGame() {
+    const at = pathTo(tree, cur);
+    for (let i = 0; i < at.length; i++) {
+      const p = tree.nodes[at[i]].parent;
+      if (tree.nodes[p].children[0] !== at[i]) return select(p);
+    }
+  }
+
+  const foundNow = found?.fen === fen && found.path === shell.db?.path ? found : null;
+  const gamesPane = !foundNow ? (
     <p className="muted small">Searching the database…</p>
   ) : foundNow.error ? (
     <p className="muted small">{foundNow.error}</p>
@@ -359,9 +469,37 @@ export function Analysis({ shell, line, version, active }: Props) {
       ? [{ from: current.result.best_uci.slice(0, 2), to: current.result.best_uci.slice(2, 4), kind: 'engine' as const }]
       : [];
 
+  // The book: moves of the chosen opening book for this position.
+  const book = library.books.find((b) => b.name === bookName) ?? library.books[0] ?? null;
+  const bookMoves = book?.positions[bookKey(fen)] ?? [];
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'notation', label: 'Notation' },
+    { id: 'engine', label: 'Engine' },
+    ...(library.books.length > 0 ? [{ id: 'book' as Tab, label: 'Book' }] : []),
+    { id: 'database', label: 'Database' },
+  ];
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : 'notation';
+
+  const pvLine = (fenAt: string, sans: string[], ucis: string[]) =>
+    sans.slice(0, 24).map((san, i) => (
+      <span key={i}>
+        {(i === 0 || (turnOf(fenAt) === 'w') === (i % 2 === 0)) && <span className="muted">{moveLabel(fenAt, i)} </span>}
+        {i === 0 ? (
+          <button className="link" onClick={() => playMove(ucis[0])}>
+            {san}
+          </button>
+        ) : (
+          san
+        )}{' '}
+      </span>
+    ));
+
   return (
     <div className="workspace">
       <div className="board-column">
+        <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
+          <MaterialRow fen={fen} side={orientation === 'w' ? 'b' : 'w'} />
+        </div>
         <div className="board-row">
           {engineOn && (
             <EvalBar share={evalShown?.share ?? 50} text={evalShown?.text ?? ''} orientation={orientation} />
@@ -374,7 +512,14 @@ export function Analysis({ shell, line, version, active }: Props) {
             lastMove={lastMove}
             checkSquare={status?.check_square}
             arrows={engineArrow}
+            shapes={note?.shapes}
+            onShapes={activeTab === 'notation' ? drawShapes : undefined}
+            draw={pen && activeTab === 'notation' ? penColor : null}
+            blindfold={blind}
           />
+        </div>
+        <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
+          <MaterialRow fen={fen} side={orientation === 'w' ? 'w' : 'b'} />
         </div>
         <div className="board-controls">
           <button className="icon-button" onClick={() => setPly(0)} disabled={ply === 0} title="Start (↑)">
@@ -383,32 +528,23 @@ export function Analysis({ shell, line, version, active }: Props) {
           <button className="icon-button" onClick={() => setPly(ply - 1)} disabled={ply === 0} title="Back (←)">
             <Icon name="prev" />
           </button>
-          <button
-            className="icon-button"
-            onClick={() => setPly(ply + 1)}
-            disabled={ply >= moves.length}
-            title="Forward (→)"
-          >
+          <button className="icon-button" onClick={() => setPly(ply + 1)} disabled={ply >= moves.length} title="Forward (→)">
             <Icon name="next" />
           </button>
-          <button
-            className="icon-button"
-            onClick={() => setPly(moves.length)}
-            disabled={ply >= moves.length}
-            title="End (↓)"
-          >
+          <button className="icon-button" onClick={() => setPly(moves.length)} disabled={ply >= moves.length} title="End (↓)">
             <Icon name="last" />
           </button>
           <span className="controls-gap" />
-          <button
-            className="icon-button"
-            onClick={() => setOrientation(orientation === 'w' ? 'b' : 'w')}
-            title="Flip board (F)"
-          >
+          <button className="icon-button" onClick={() => setOrientation(orientation === 'w' ? 'b' : 'w')} title="Flip board (F)">
             <Icon name="flip" />
           </button>
-          <button className="icon-button" onClick={() => copy(fen, 'FEN')} title="Copy FEN">
-            <Icon name="copy" />
+          <button
+            className={`icon-button ${blind ? 'on' : ''}`}
+            onClick={() => setBlind((v) => !v)}
+            aria-pressed={blind}
+            title={blind ? 'Show the pieces again' : 'Blindfold: hide the pieces'}
+          >
+            <Icon name={blind ? 'eyeoff' : 'eye'} />
           </button>
           <button className="icon-button" onClick={shell.openBoardSettings} title="Board style">
             <Icon name="palette" />
@@ -416,255 +552,307 @@ export function Analysis({ shell, line, version, active }: Props) {
           <button className="button ghost" onClick={newBoard}>
             New board
           </button>
-          <button
-            className={`button ${side === 'games' ? 'primary' : 'ghost'}`}
-            onClick={() => setSide('games')}
-            title="Search the database for games that reached this position"
-          >
-            <Icon name="search" /> Search database
-          </button>
         </div>
         {over && <div className="result-banner">{over}</div>}
       </div>
 
       <div className="side-column">
-        <div className="panel">
+        <div className="panel side-pane">
           <div className="panel-head">
-            {header ? (
-              <div className="game-title">
-                <strong>
-                  {header.white}
-                  {header.white_elo ? ` (${header.white_elo})` : ''} – {header.black}
-                  {header.black_elo ? ` (${header.black_elo})` : ''}
-                </strong>
-                <span className="muted small">
-                  {[header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco]
-                    .filter((x) => x && x !== '?')
-                    .join(' · ')}
-                </span>
-              </div>
-            ) : (
-              <strong>{title ?? 'Analysis board'}</strong>
-            )}
-            <span className="tag">{status ? (status.turn === 'w' ? 'White to move' : 'Black to move') : ''}</span>
-          </div>
-          <MoveList
-            startFen={startFen}
-            moves={moves}
-            current={ply}
-            onSelect={setPly}
-            result={header && onGameLine && ply === moves.length ? header.result : null}
-            empty="Make a move on the board, or open a game from the database."
-          />
-          {gameMoves && !onGameLine && (
-            <button className="button ghost small" onClick={backToGame} title="Bring back the moves of the game">
-              Back to the game
-            </button>
-          )}
-          <form
-            className="fen-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              loadFen(fenInput);
-            }}
-          >
-            <input
-              value={fenInput}
-              onChange={(e) => setFenInput(e.target.value)}
-              placeholder="Paste a FEN to set up a position"
-              spellCheck={false}
-              aria-label="FEN"
-            />
-            <button className="button" type="submit" disabled={!fenInput.trim()}>
-              Set up
-            </button>
-          </form>
-        </div>
-
-        <div className="panel">
-          <div className="panel-head">
-            <strong>
-              <Icon name="cpu" /> {current?.result.engine ?? shell.info?.engine ?? 'Engine'}
-            </strong>
-            <label className="switch">
-              <input type="checkbox" checked={engineOn} onChange={(e) => setEngineOn(e.target.checked)} />
-              <span>{engineOn ? 'On' : 'Off'}</span>
-            </label>
-          </div>
-          {engineOn && canAddEngines && (
-            <div className="engine-choice">
-              <select
-                aria-label="Engine"
-                value={chosenEngine}
-                onChange={(e) => setEngineUse(e.target.value)}
-              >
-                <option value="">Built-in engine</option>
-                {engines.map((e) => (
-                  <option key={e.path} value={e.path}>
-                    {e.name}
-                  </option>
-                ))}
-              </select>
-              {chosenEngine && (
-                <select
-                  aria-label="Lines"
-                  value={engineLines}
-                  onChange={(e) => setEngineLines(Number(e.target.value))}
+            <div className="tabs" role="tablist" aria-label="Analysis tools">
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={activeTab === t.id}
+                  className={`tab ${activeTab === t.id ? 'active' : ''}`}
+                  onClick={() => setTab(t.id)}
                 >
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <option key={n} value={n}>
-                      {n} {n === 1 ? 'line' : 'lines'}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button className="button ghost" onClick={addEngine} title="Add a UCI engine such as Stockfish">
-                Add engine…
-              </button>
-              {chosenEngine && (
-                <button className="button ghost" onClick={removeEngine} title="Forget this engine">
-                  Remove
+                  {t.label}
                 </button>
-              )}
+              ))}
             </div>
-          )}
-          {engineOn &&
-            (current ? (
-              <div className="engine">
-                <div className="engine-line">
-                  <span className="engine-score">{evalShown?.text}</span>
-                  <span className="muted small">
-                    depth {current.result.depth} · {formatNodes(current.result.nodes)} nodes
-                    {!current.final && ' · thinking…'}
-                  </span>
-                </div>
-                {current.result.pv_san.length > 0 && (
-                  <p className="pv">
-                    {current.result.pv_san.map((san, i) => (
-                      <span key={i}>
-                        {(i === 0 || (turnOf(fen) === 'w') === (i % 2 === 0)) && (
-                          <span className="muted">{moveLabel(fen, i)} </span>
-                        )}
-                        {i === 0 ? (
-                          <button className="link" onClick={() => playMove(current.result.pv_uci[0])}>
-                            {san}
-                          </button>
-                        ) : (
-                          san
-                        )}{' '}
+          </div>
+
+          <div className="pane-body">
+            {activeTab === 'notation' && (
+              <>
+                <div className="game-title">
+                  {header ? (
+                    <>
+                      <strong>
+                        {header.white}
+                        {header.white_elo ? ` (${header.white_elo})` : ''} – {header.black}
+                        {header.black_elo ? ` (${header.black_elo})` : ''}
+                      </strong>
+                      <span className="muted small">
+                        {[header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco]
+                          .filter((x) => x && !/^[?.\s]*$/.test(x))
+                          .join(' · ')}
                       </span>
+                    </>
+                  ) : (
+                    <strong>{title ?? 'Analysis board'}</strong>
+                  )}
+                  <span className="muted small">{status ? (status.turn === 'w' ? 'White to move' : 'Black to move') : ''}</span>
+                </div>
+                <div className="notation-bar">
+                  <div className="view-switch" role="group" aria-label="Notation view">
+                    <button className={notationView === 'moves' ? 'active' : ''} aria-pressed={notationView === 'moves'} onClick={() => setNotationView('moves')}>
+                      Notation
+                    </button>
+                    <button className={notationView === 'sheet' ? 'active' : ''} aria-pressed={notationView === 'sheet'} onClick={() => setNotationView('sheet')}>
+                      Scoresheet
+                    </button>
+                  </div>
+                </div>
+                <Notation
+                  view={notationView}
+                  tree={tree}
+                  startFen={startFen}
+                  current={cur}
+                  notes={notes}
+                  onSelect={select}
+                  result={header && atGameEnd ? header.result : null}
+                  empty="Make a move on the board, or open a game from the database."
+                />
+                {!onMainLine && (
+                  <button className="button ghost small" onClick={backToGame} title="Go back to the main line, where this variation starts">
+                    Back to the main line
+                  </button>
+                )}
+                <NoteEditor
+                  pen={pen}
+                  setPen={setPen}
+                  penColor={penColor}
+                  setPenColor={setPenColor}
+                  tree={tree}
+                  current={cur}
+                  notes={notes}
+                  onChange={setNote}
+                  onPromote={() => {
+                    const t = promote(tree, cur);
+                    if (t) setGame({ tree: t, cur });
+                  }}
+                  onDelete={() => {
+                    const r = remove(tree, cur);
+                    setGame({ tree: r.tree, cur: r.at });
+                  }}
+                />
+              </>
+            )}
+
+            {activeTab === 'engine' && (
+              <>
+                <div className="panel-head">
+                  <strong>
+                    <Icon name="cpu" /> {current?.result.engine ?? shell.info?.engine ?? 'Engine'}
+                  </strong>
+                  <label className="switch">
+                    <input type="checkbox" checked={engineOn} onChange={(e) => setEngineOn(e.target.checked)} />
+                    <span>{engineOn ? 'On' : 'Off'}</span>
+                  </label>
+                </div>
+                <div className="engine-choice">
+                  {canAddEngines && (
+                    <select aria-label="Engine" value={chosenEngine} onChange={(e) => setEngineUse(e.target.value)}>
+                      <option value="">Built-in engine</option>
+                      {engines.map((e) => (
+                        <option key={e.path} value={e.path}>
+                          {e.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {chosenEngine && (
+                    <select aria-label="Lines" value={engineLines} onChange={(e) => store.setLines(Number(e.target.value))}>
+                      {[1, 2, 3, 4, 5, 6, 8].map((n) => (
+                        <option key={n} value={n}>
+                          {n} {n === 1 ? 'line' : 'lines'}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select aria-label="Think time" value={think} onChange={(e) => store.setThink(Number(e.target.value))} title="How long the engine thinks about each position">
+                    {[1, 2.5, 10, 30, 60, 300].map((n) => (
+                      <option key={n} value={n}>
+                        {n >= 60 ? `${n / 60} min` : `${n} s`}
+                      </option>
                     ))}
+                  </select>
+                  {canAddEngines && (
+                    <button className="button ghost" onClick={addEngine} title="Add a UCI engine such as Stockfish">
+                      Add engine…
+                    </button>
+                  )}
+                  <button className={`button ${showSettings ? 'primary' : 'ghost'}`} onClick={() => setShowSettings(!showSettings)} aria-expanded={showSettings}>
+                    Settings
+                  </button>
+                </div>
+                {showSettings && <EngineSettings path={chosenEngine} />}
+                {engineOn &&
+                  (current ? (
+                    <div className="engine">
+                      <div className="engine-line">
+                        <span className="engine-score">{evalShown?.text}</span>
+                        <EngineStats line={(current.result.lines?.[0] ?? current.result) as never} />
+                        {!current.final && <span className="muted small">thinking…</span>}
+                      </div>
+                      {(current.result.lines && current.result.lines.length > 0
+                        ? current.result.lines
+                        : [{ ...current.result, mate: current.result.mate }]
+                      ).map((l, n) => (
+                        <p key={n} className="pv">
+                          <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong>{' '}
+                          {pvLine(fen, l.pv_san, l.pv_uci)}
+                        </p>
+                      ))}
+                      {over && <p className="muted small">The game is over in this position.</p>}
+                    </div>
+                  ) : (
+                    <p className="muted small">Thinking…</p>
+                  ))}
+              </>
+            )}
+
+            {activeTab === 'book' && (
+              <>
+                <div className="panel-head">
+                  <select aria-label="Book" value={book?.name ?? ''} onChange={(e) => setBookName(e.target.value)}>
+                    {library.books.map((b) => (
+                      <option key={b.name} value={b.name}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="button ghost small" onClick={() => shell.go('books', 'prepare')}>
+                    Manage books
+                  </button>
+                </div>
+                {bookMoves.length > 0 ? (
+                  <table className="tree">
+                    <thead>
+                      <tr>
+                        <th>Move</th>
+                        <th className="num">Games</th>
+                        <th>Share</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bookMoves.map((m) => (
+                        <tr key={m.uci} onClick={() => playMove(m.uci)} title={`Play ${m.san}`}>
+                          <td className="tree-move">{m.san}</td>
+                          <td className="num">{m.games.toLocaleString()}</td>
+                          <td>
+                            <div className="weight-bar" style={{ width: `${Math.max(4, m.weight)}%` }}>
+                              {m.weight.toFixed(0)}%
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="muted small">The book has no move for this position. You are out of book.</p>
+                )}
+              </>
+            )}
+
+            {activeTab === 'database' && (
+              <>
+                <div className="panel-head">
+                  <div className="tabs" role="tablist" aria-label="From the database">
+                    <button role="tab" aria-selected={dbView === 'tree'} className={`tab ${dbView === 'tree' ? 'active' : ''}`} onClick={() => setDbView('tree')}>
+                      Opening tree
+                    </button>
+                    <button role="tab" aria-selected={dbView === 'games'} className={`tab ${dbView === 'games' ? 'active' : ''}`} onClick={() => setDbView('games')}>
+                      Games
+                    </button>
+                  </div>
+                  {shell.db && dbView === 'tree' && treeData?.database_open && (
+                    <span className="muted small">
+                      {treeData.games.toLocaleString()} {treeData.games === 1 ? 'game' : 'games'}
+                    </span>
+                  )}
+                  {shell.db && dbView === 'games' && foundNow?.report && (
+                    <span className="muted small">
+                      {foundNow.report.total.toLocaleString()} {foundNow.report.total === 1 ? 'game' : 'games'}
+                    </span>
+                  )}
+                </div>
+                {shell.known.length > 1 && (
+                  <label className="field-row db-pick">
+                    <span>Database</span>
+                    <select
+                      value={shell.db?.path ?? ''}
+                      onChange={(e) => void shell.switchDatabase(e.target.value)}
+                      aria-label="Database the tree and games come from"
+                    >
+                      {!shell.db && <option value="">None open</option>}
+                      {shell.known.map((d) => (
+                        <option key={d.path} value={d.path}>
+                          {d.name} · {d.games.toLocaleString()} games
+                        </option>
+                      ))}
+                    </select>
+                    <button className="link" onClick={() => shell.go('manager', 'database')}>
+                      Manage…
+                    </button>
+                  </label>
+                )}
+                {!shell.db ? (
+                  inMobileApp ? (
+                    <p className="muted small">{shell.dbError ?? 'The games database is not open.'}</p>
+                  ) : (
+                    <div className="empty">
+                      <p className="muted small">Open a database to see which moves were played here and which games reached this position.</p>
+                      <button className="button" onClick={shell.openDatabase}>
+                        <Icon name="folder" /> Open database
+                      </button>
+                    </div>
+                  )
+                ) : dbView === 'games' ? (
+                  gamesPane
+                ) : treeLoading ? (
+                  <p className="muted small">Reading the database…</p>
+                ) : treeData && treeData.moves.length > 0 ? (
+                  <table className="tree">
+                    <thead>
+                      <tr>
+                        <th>Move</th>
+                        <th className="num">Games</th>
+                        <th>Results</th>
+                        <th className="num">Score</th>
+                        <th className="num">Elo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {treeData.moves.slice(0, 30).map((m) => (
+                        <tr key={m.uci} onClick={() => playMove(m.uci)} title={`Play ${m.san}`}>
+                          <td className="tree-move">{m.san}</td>
+                          <td className="num">{m.games.toLocaleString()}</td>
+                          <td>
+                            <ResultBar w={m.white_wins} d={m.draws} b={m.black_wins} />
+                          </td>
+                          <td className="num">{m.score === null ? '–' : `${Math.round(m.score * 100)}%`}</td>
+                          <td className="num">{m.avg_elo ?? '–'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="muted small">
+                    {!treeData
+                      ? 'The opening tree could not be read.'
+                      : treeData.games > 0
+                        ? `${treeData.games === 1 ? 'The only game' : `All ${treeData.games.toLocaleString()} games`} reaching this position ended here.`
+                        : // The index covers the first 40 plies of each game.
+                          'No game in the database reaches this position in its first 20 moves.'}
                   </p>
                 )}
-                {(current.result.lines ?? []).slice(1).map((l, n) => (
-                  <p key={n} className="pv">
-                    <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong>{' '}
-                    {l.pv_san.map((san, i) => (
-                      <span key={i}>
-                        {(i === 0 || (turnOf(fen) === 'w') === (i % 2 === 0)) && (
-                          <span className="muted">{moveLabel(fen, i)} </span>
-                        )}
-                        {i === 0 ? (
-                          <button className="link" onClick={() => playMove(l.pv_uci[0])}>
-                            {san}
-                          </button>
-                        ) : (
-                          san
-                        )}{' '}
-                      </span>
-                    ))}
-                  </p>
-                ))}
-                {over && <p className="muted small">The game is over in this position.</p>}
-              </div>
-            ) : (
-              <p className="muted small">Thinking…</p>
-            ))}
-        </div>
-
-        <div className="panel grow">
-          <div className="panel-head">
-            <div className="tabs" role="tablist" aria-label="From the database">
-              <button
-                role="tab"
-                aria-selected={side === 'tree'}
-                className={`tab ${side === 'tree' ? 'active' : ''}`}
-                onClick={() => setSide('tree')}
-              >
-                Opening tree
-              </button>
-              <button
-                role="tab"
-                aria-selected={side === 'games'}
-                className={`tab ${side === 'games' ? 'active' : ''}`}
-                onClick={() => setSide('games')}
-              >
-                Games
-              </button>
-            </div>
-            {side === 'tree' && treeData?.database_open && (
-              <span className="muted small">
-                {treeData.games.toLocaleString()} {treeData.games === 1 ? 'game' : 'games'} · {treeData.source}
-              </span>
-            )}
-            {side === 'games' && foundNow?.report && (
-              <span className="muted small">
-                {foundNow.report.total.toLocaleString()} {foundNow.report.total === 1 ? 'game' : 'games'} ·{' '}
-                {foundNow.report.method}
-              </span>
+              </>
             )}
           </div>
-          {side === 'games' ? (
-            gamesPane
-          ) : !shell.db ? (
-            inMobileApp ? (
-              <p className="muted small">{shell.dbError ?? 'The games database is not open.'}</p>
-            ) : (
-              <div className="empty">
-                <p className="muted small">Open a database to see which moves were played here and how they scored.</p>
-                <button className="button" onClick={shell.openDatabase}>
-                  <Icon name="folder" /> Open database
-                </button>
-              </div>
-            )
-          ) : treeLoading ? (
-            <p className="muted small">Reading the database…</p>
-          ) : treeData && treeData.moves.length > 0 ? (
-            <table className="tree">
-              <thead>
-                <tr>
-                  <th>Move</th>
-                  <th className="num">Games</th>
-                  <th>Results</th>
-                  <th className="num">Score</th>
-                  <th className="num">Elo</th>
-                  <th className="num">Last</th>
-                </tr>
-              </thead>
-              <tbody>
-                {treeData.moves.slice(0, 30).map((m) => (
-                  <tr key={m.uci} onClick={() => playMove(m.uci)} title={`Play ${m.san}`}>
-                    <td className="tree-move">{m.san}</td>
-                    <td className="num">{m.games.toLocaleString()}</td>
-                    <td>
-                      <ResultBar w={m.white_wins} d={m.draws} b={m.black_wins} />
-                    </td>
-                    <td className="num">{m.score === null ? '–' : `${Math.round(m.score * 100)}%`}</td>
-                    <td className="num">{m.avg_elo ?? '–'}</td>
-                    <td className="num">{m.last_year ?? '–'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="muted small">
-              {!treeData
-                ? 'The opening tree could not be read.'
-                : treeData.games > 0
-                  ? `${treeData.games === 1 ? 'The only game' : `All ${treeData.games.toLocaleString()} games`} reaching this position ended here.`
-                  : 'No game in the database reaches this position.'}
-            </p>
-          )}
         </div>
       </div>
     </div>
@@ -694,10 +882,4 @@ function ResultBar({ w, d, b }: { w: number; d: number; b: number }) {
       <span className="rb-b" style={{ width: pct(b) }} />
     </div>
   );
-}
-
-function formatNodes(n: number): string {
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
-  return String(n);
 }

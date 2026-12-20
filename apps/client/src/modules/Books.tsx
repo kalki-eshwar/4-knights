@@ -3,9 +3,8 @@
 
 import { useState } from 'react';
 import type { Shell } from '../App';
-import { call, readTextFiles, saveText } from '../api';
-import { bookKey, isBook, useBooks, type Book, type BookMove } from '../books';
-import type { PlayResult, TreeJson } from '../types';
+import { readTextFiles, saveText } from '../api';
+import { bookKey, isBook, useBooks, type BookMove } from '../books';
 
 type Tab = 'browse' | 'build';
 
@@ -100,101 +99,19 @@ export function Books({ shell }: { shell: Shell }) {
           )}
         </>
       ) : (
-        <Builder shell={shell} onBuilt={(b) => (lib.add(b), setChosen(b.name), setTab('browse'))} />
+        <Builder shell={shell} />
       )}
     </div>
   );
 }
 
-function Builder({ shell, onBuilt }: { shell: Shell; onBuilt: (b: Book) => void }) {
-  const [name, setName] = useState('My book');
-  const [depth, setDepth] = useState(12);
-  const [minGames, setMinGames] = useState(10);
-  const [breadth, setBreadth] = useState(3);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  async function build() {
-    const book: Book = { format: '4knights-book', version: 1, name: name.trim() || 'My book', positions: {} };
-    const queue: { fen: string; ply: number }[] = [{ fen: shell.info?.start_fen ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', ply: 0 }];
-    const seen = new Set<string>();
-    let nodes = 0;
-    try {
-      while (queue.length && nodes < 400) {
-        const { fen, ply } = queue.shift()!;
-        const key = bookKey(fen);
-        if (seen.has(key) || ply >= depth) continue;
-        seen.add(key);
-        setBusy(`Reading position ${++nodes}…`);
-        const tree = await call<TreeJson>('tree', { fen });
-        const total = tree.moves.reduce((s, m) => s + m.games, 0) || 1;
-        const picked = tree.moves.filter((m) => m.games >= minGames).sort((a, b) => b.games - a.games).slice(0, breadth);
-        if (!picked.length) continue;
-        book.positions[key] = picked.map((m) => ({ uci: m.uci, san: m.san, games: m.games, weight: (m.games / total) * 100 }));
-        for (const m of picked) {
-          const r = await call<PlayResult>('play', { fen, uci: m.uci });
-          queue.push({ fen: r.position.fen, ply: ply + 1 });
-        }
-      }
-      if (Object.keys(book.positions).length === 0) shell.notify('No position has enough games. Lower the minimum.', 'info');
-      else {
-        shell.notify(`Built ${book.name}: ${Object.keys(book.positions).length} positions`, 'success');
-        onBuilt(book);
-      }
-    } catch (e) {
-      shell.notify((e as Error).message, 'error');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  if (!shell.db) {
-    return (
-      <p className="lead">
-        A book is built from a database's opening tree.{' '}
-        <button className="button" onClick={shell.openDatabase}>
-          Open a database
-        </button>
-      </p>
-    );
-  }
+function Builder({ shell }: { shell: Shell }) {
   return (
     <>
-      <p className="muted">Walks the opening tree of {shell.db.name} from the start and keeps the most played moves. At most 400 positions.</p>
-      <div className="form-grid">
-        <label>
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label>
-          Depth (moves)
-          <select value={depth} onChange={(e) => setDepth(Number(e.target.value))}>
-            {[6, 8, 10, 12, 16, 20].map((n) => (
-              <option key={n} value={n}>{n / 2}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Games at least
-          <select value={minGames} onChange={(e) => setMinGames(Number(e.target.value))}>
-            {[1, 5, 10, 50, 200].map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Moves per position
-          <select value={breadth} onChange={(e) => setBreadth(Number(e.target.value))}>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <p>
-        <button className="button primary" onClick={build} disabled={busy !== null}>
-          {busy ?? 'Build the book'}
-        </button>
-      </p>
+      <p className="lead">Make a book from the opening tree of {shell.db ? shell.db.name : 'a database'}: the most played moves of each position, as deep as you choose.</p>
+      <button className="button primary" onClick={shell.openBuildBook}>
+        Build a book…
+      </button>
     </>
   );
 }

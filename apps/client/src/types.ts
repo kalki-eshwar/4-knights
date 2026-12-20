@@ -171,6 +171,11 @@ export interface AnalysisLine {
   text: string;
   depth: number;
   nodes: number;
+  seldepth?: number;
+  nps?: number;
+  hashfull?: number;
+  tbhits?: number;
+  time?: number;
   pv_uci: string[];
   pv_san: string[];
 }
@@ -204,6 +209,10 @@ export interface Line {
   title?: string;
   /** The side to show at the bottom: the player's, for their own games. */
   orientation?: Color;
+  /** The whole game as PGN with variations and comments, when the board has them. */
+  pgn?: string;
+  /** Variations and notes that came with the game (pasted PGN); the board starts from these instead of the plain line. */
+  imported?: { tree: import('./shell/gametree').GTree; notes: import('./annotations').Notes };
 }
 
 /** A UCI engine program the user has added. */

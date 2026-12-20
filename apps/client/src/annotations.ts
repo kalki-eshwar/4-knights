@@ -1,14 +1,28 @@
-// Comments and evaluation symbols for the moves of a game, kept per game in
-// local storage and written into PGN on export.
+// Comments, symbols and drawn shapes for the positions of a game. They are
+// kept with the node's path (the moves that lead to it) and written into
+// PGN. Games from a database remember their annotations between visits.
 
-import { useSyncExternalStore } from 'react';
 import { storageGet, storageSet } from './chess';
+import type { GTree } from './shell/gametree';
+
+/** Colours of arrows and highlights, as in PGN's %cal and %csl commands. */
+export type ShapeColor = 'G' | 'R' | 'B' | 'Y';
+export interface Shape {
+  from: string;
+  /** Absent for a highlighted square. */
+  to?: string;
+  color: ShapeColor;
+}
 
 export interface Note {
   /** Key into SYMBOLS, or ''. */
   symbol: string;
   comment: string;
+  shapes: Shape[];
 }
+
+export const EMPTY_NOTE: Note = { symbol: '', comment: '', shapes: [] };
+export type Notes = Record<string, Note>;
 
 /** Symbols and their PGN numeric annotation glyphs. */
 export const SYMBOLS: { id: string; text: string; nag: number; label: string }[] = [
@@ -25,41 +39,46 @@ export const SYMBOLS: { id: string; text: string; nag: number; label: string }[]
   { id: '-/+', text: '\u2213', nag: 17, label: 'Black is better' },
   { id: '+-', text: '+\u2212', nag: 18, label: 'White is winning' },
   { id: '-+', text: '\u2212+', nag: 19, label: 'Black is winning' },
+  { id: '~', text: '\u221e', nag: 13, label: 'Unclear' },
+  { id: 'N', text: 'N', nag: 146, label: 'Novelty' },
+  { id: 'cmp', text: '\u21c6', nag: 132, label: 'Counterplay' },
+  { id: 'tempo', text: '\u27f3', nag: 140, label: 'With the idea' },
 ];
 
-type Store = Record<string, Record<number, Note>>;
-let store: Store = storageGet<Store>('sq.annotations', {});
-const listeners = new Set<() => void>();
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  return () => listeners.delete(l);
-};
+export const symbolText = (id: string): string => SYMBOLS.find((s) => s.id === id)?.text ?? '';
 
-/** A key for a game: where it starts and the moves made. */
-export function gameKey(startFen: string, ucis: string[]): string {
-  return `${startFen}|${ucis.join(' ')}`;
+export const isEmptyNote = (n: Note): boolean => !n.symbol && !n.comment.trim() && n.shapes.length === 0;
+
+/** `[%csl Gd4,Rd5][%cal Ge2e4]` for a note's shapes. */
+export function shapeCommands(shapes: Shape[]): string {
+  const squares = shapes.filter((s) => !s.to || s.to === s.from).map((s) => `${s.color}${s.from}`);
+  const arrows = shapes.filter((s) => s.to && s.to !== s.from).map((s) => `${s.color}${s.from}${s.to}`);
+  return (squares.length ? `[%csl ${squares.join(',')}]` : '') + (arrows.length ? `[%cal ${arrows.join(',')}]` : '');
 }
 
-export function useAnnotations(key: string) {
-  const all = useSyncExternalStore(subscribe, () => store);
-  const notes = all[key] ?? {};
-  return {
-    notes,
-    set(index: number, note: Note) {
-      const mine = { ...(store[key] ?? {}) };
-      if (!note.symbol && !note.comment.trim()) delete mine[index];
-      else mine[index] = note;
-      store = { ...store, [key]: mine };
-      if (Object.keys(mine).length === 0) {
-        const { [key]: _gone, ...rest } = store;
-        store = rest;
-      }
-      storageSet('sq.annotations', store);
-      listeners.forEach((l) => l());
-    },
-  };
+/** Toggles a shape: drawing the same one again takes it away; the same squares in another colour change colour. */
+export function toggleShape(shapes: Shape[], s: Shape): Shape[] {
+  const same = (a: Shape) => a.from === s.from && (a.to ?? a.from) === (s.to ?? s.from);
+  const old = shapes.find(same);
+  if (!old) return [...shapes, s];
+  if (old.color === s.color) return shapes.filter((a) => !same(a));
+  return shapes.map((a) => (same(a) ? s : a));
 }
 
-export function readNotes(startFen: string, ucis: string[]): Record<number, Note> {
-  return store[gameKey(startFen, ucis)] ?? {};
+// ---- Keeping the annotations of a database game between visits ----
+
+interface Saved {
+  tree: GTree;
+  notes: Notes;
+}
+
+export function loadSaved(key: string): Saved | null {
+  return storageGet<Record<string, Saved>>('sq.annotated', {})[key] ?? null;
+}
+
+export function save(key: string, data: Saved | null) {
+  const all = storageGet<Record<string, Saved>>('sq.annotated', {});
+  if (data) all[key] = data;
+  else delete all[key];
+  storageSet('sq.annotated', all);
 }

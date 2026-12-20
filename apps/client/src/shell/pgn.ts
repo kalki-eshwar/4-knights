@@ -1,7 +1,8 @@
 // Writing a game as PGN.
 
 import { START_FEN, turnOf } from '../chess';
-import { SYMBOLS, type Note } from '../annotations';
+import { shapeCommands, SYMBOLS, type Notes } from '../annotations';
+import { fromMoves, keyOf, type GTree } from './gametree';
 import type { GameHeader } from '../types';
 
 function tag(name: string, value: string): string {
@@ -12,7 +13,18 @@ export function buildPgn(opts: {
   header?: Partial<GameHeader>;
   startFen: string;
   moves: { san: string }[];
-  notes?: Record<number, Note>;
+}): string {
+  // A plain line has no fens to write; the tree only needs the moves.
+  const moves = opts.moves.map((m) => ({ san: m.san, uci: '', fen: '' }));
+  return buildTreePgn({ header: opts.header, startFen: opts.startFen, tree: fromMoves(moves), notes: {} });
+}
+
+/** A game with its variations, comments, symbols and drawn shapes. */
+export function buildTreePgn(opts: {
+  header?: Partial<GameHeader>;
+  startFen: string;
+  tree: GTree;
+  notes: Notes;
 }): string {
   const h = opts.header ?? {};
   const result = h.result && h.result !== '*' ? h.result : '*';
@@ -31,32 +43,64 @@ export function buildPgn(opts: {
   if (opts.startFen !== START_FEN) {
     tags.push(tag('SetUp', '1'), tag('FEN', opts.startFen));
   }
-  let number = Number(opts.startFen.split(' ')[5]) || 1;
-  let white = turnOf(opts.startFen) === 'w';
+  const t = opts.tree;
+  const firstNumber = Number(opts.startFen.split(' ')[5]) || 1;
+  const startWhite = turnOf(opts.startFen) === 'w';
   const parts: string[] = [];
-  opts.moves.forEach((m, i) => {
-    const note = opts.notes?.[i];
-    const sym = SYMBOLS.find((x) => x.id === note?.symbol);
-    // The common marks are written after the move; the rest as numeric glyphs.
-    const san = m.san + (sym && sym.nag <= 6 ? sym.id : '');
-    const tail = (sym && sym.nag > 6 ? [` $${sym.nag}`] : []).join('') + (note?.comment.trim() ? ` {${note.comment.trim().replace(/[{}]/g, '')}}` : '');
-    if (white) parts.push(`${number}. ${san}${tail}`);
-    else {
-      parts.push(i === 0 ? `${number}... ${san}${tail}` : `${san}${tail}`);
-      number++;
+
+  /** The comment text for a node: shapes first, then the words. */
+  const commentOf = (id: number): string => {
+    const note = opts.notes[keyOf(t, id)];
+    if (!note) return '';
+    const text = `${shapeCommands(note.shapes)}${note.shapes.length && note.comment.trim() ? ' ' : ''}${note.comment.trim().replace(/[{}]/g, '')}`;
+    return text ? ` {${text}}` : '';
+  };
+
+  // `ply` counts moves from the start; `force` writes the number even for Black.
+  const line = (parent: number, only: number | undefined, ply: number, force: boolean) => {
+    let from = parent;
+    let first = true;
+    let forceNumber = force;
+    while (t.nodes[from].children.length) {
+      const kids = t.nodes[from].children;
+      const id = first && only !== undefined ? only : kids[0];
+      const white = (ply % 2 === 0) === startWhite;
+      const number = firstNumber + Math.floor((ply + (startWhite ? 0 : 1)) / 2);
+      const note = opts.notes[keyOf(t, id)];
+      const sym = SYMBOLS.find((x) => x.id === note?.symbol);
+      const san = t.nodes[id].move!.san + (sym && sym.nag <= 6 ? sym.id : '');
+      const nag = sym && sym.nag > 6 ? ` $${sym.nag}` : '';
+      const label = white ? `${number}. ` : forceNumber ? `${number}... ` : '';
+      const comment = commentOf(id);
+      parts.push(`${label}${san}${nag}${comment}`);
+      forceNumber = comment !== '';
+      // The variations of this move come before the next main move.
+      if (!(first && only !== undefined)) {
+        for (const v of kids.slice(1)) {
+          parts.push('(');
+          line(from, v, ply, true);
+          parts.push(')');
+          forceNumber = true;
+        }
+      }
+      from = id;
+      ply++;
+      first = false;
     }
-    white = !white;
-  });
+  };
+  line(0, undefined, 0, !startWhite);
   parts.push(result);
+  // The opening and closing brackets stick to their neighbours.
+  const text = parts.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')');
   // Wrapped at 80 columns, as PGN readers expect.
   const lines: string[] = [];
-  let line = '';
-  for (const p of parts) {
-    if (line && line.length + 1 + p.length > 80) {
-      lines.push(line);
-      line = p;
-    } else line = line ? `${line} ${p}` : p;
+  let cur = '';
+  for (const p of text.split(' ')) {
+    if (cur && cur.length + 1 + p.length > 80) {
+      lines.push(cur);
+      cur = p;
+    } else cur = cur ? `${cur} ${p}` : p;
   }
-  if (line) lines.push(line);
+  if (cur) lines.push(cur);
   return `${tags.join('\n')}\n\n${lines.join('\n')}\n`;
 }

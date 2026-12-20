@@ -3,7 +3,7 @@
 // is kept on this device.
 
 import { storageGet, storageSet } from './chess';
-import { DEFAULT_PIECE_SET, PIECE_SETS, applyPieceImages } from './pieceSets';
+import { DEFAULT_PIECE_SET, PIECE_SETS, applyPieceImages, usablePieceSet } from './pieceSets';
 
 export interface BoardTheme {
   id: string;
@@ -84,7 +84,7 @@ export function applyBoardPrefs(prefs: BoardPrefs) {
   }
   root.dataset.board = theme.id;
   root.dataset.coords = prefs.coords ? 'on' : 'off';
-  root.dataset.pieces = PIECE_SETS.some((x) => x.id === prefs.pieces) ? prefs.pieces : DEFAULT_PIECE_SET;
   applyPieceImages(root);
+  root.dataset.pieces = usablePieceSet(prefs.pieces);
   storageSet('sq.board', prefs);
 }

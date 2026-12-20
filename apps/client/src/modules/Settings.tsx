@@ -9,6 +9,7 @@ import { storageSet } from '../chess';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoCheck, setAutoInstall, useUpdates, type Offer } from '../updates';
+import { ShortcutSettings } from '../components/ShortcutSettings';
 import { coverage } from '../shell/sections';
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -46,6 +47,8 @@ export function Settings({ shell }: { shell: Shell }) {
           </button>
         </p>
       </section>
+
+      <ShortcutSettings />
 
       <section className="setting-block">
         <h2>Engines</h2>
