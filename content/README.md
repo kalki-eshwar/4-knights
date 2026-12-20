@@ -32,3 +32,12 @@ A pack looks like this:
 - The workflow works out each file's `sha256` and `size`; apps refuse a
   download that does not match.
 - Only add programs and files you are allowed to redistribute.
+
+## The Open Chess Database
+
+A `games` pack with `"database": "ocd"` is added to the Open Chess Database
+instead of to the user's own database. The app lists these packs on the
+Database screen with a checkbox and a size for each, so people choose what to
+download. Files can sit in any HTTPS object storage: give each file a `url`.
+`scripts/databases/make-packs.py` splits a big PGN into such packs (by source
+and era) and writes their `packs.json` entries.

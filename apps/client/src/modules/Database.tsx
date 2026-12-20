@@ -89,7 +89,7 @@ function args(f: Filters, offset: number) {
 
 export function DatabaseView({ shell }: { shell: Shell }) {
   const { db } = shell;
-  const masters = useCatalog().list.find((e) => e.installed && e.path) ?? null;
+  const masters = useCatalog().list.find((e) => e.id === 'mcd' && e.installed && e.path) ?? null;
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [report, setReport] = useState<SearchReport | null>(null);
   const [searching, setSearching] = useState(false);

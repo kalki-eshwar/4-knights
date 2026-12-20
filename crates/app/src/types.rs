@@ -42,6 +42,12 @@ pub struct TextArgs {
 }
 
 #[derive(Deserialize)]
+pub struct CatalogAddArgs {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
 pub struct IdStrArgs {
     pub id: String,
 }

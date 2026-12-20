@@ -57,6 +57,7 @@ fn needs_no_database(cmd: &str) -> bool {
     matches!(
         cmd,
         "info"
+            | "catalog"
             | "position"
             | "play"
             | "game_state"
@@ -105,24 +106,43 @@ fn open_phone_database(handle: &tauri::AppHandle, app: &App) -> Result<(), Strin
     app.open_database(&dir.display().to_string()).map(drop)
 }
 
+/// The games of the Masters Chess Database, inside the program itself, so
+/// that every platform has them, phones included (an Android app cannot read
+/// its own resources as plain files).
+static MCD_GAMES: &[u8] = include_bytes!("../../../../data/mcd/mcd.pgn.zst");
+
 /// Sets up the databases that come with the program: where they are kept
-/// (the app's data folder) and where their games ship (the app's resources),
-/// and makes any that is not there yet, off the main thread. The games are
-/// part of the installer; the database made from them is the user's copy.
+/// (the app's data folder), and makes any that is not there yet, off the main
+/// thread. The games are part of the program; the database made from them is
+/// the user's copy, made once.
 fn set_up_bundled_databases(handle: &tauri::AppHandle, app: Arc<App>) {
-    let (Ok(data), Ok(resources)) = (handle.path().app_data_dir(), handle.path().resource_dir())
-    else {
+    let Ok(data) = handle.path().app_data_dir() else {
         return;
     };
-    app.set_catalog(data.join("Databases"), resources.join("data"));
+    let dir = data.join("Databases");
+    let staging = dir.join("staging");
+    app.set_catalog(dir, staging.clone());
     std::thread::spawn(move || {
-        let installed = catch_unwind(AssertUnwindSafe(|| {
+        let installed = |app: &App| {
+            app.call("catalog", serde_json::json!({}))
+                .ok()
+                .and_then(|l| l[0]["installed"].as_bool())
+                .unwrap_or(false)
+        };
+        if installed(&app) {
+            return;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+            std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            std::fs::write(staging.join("mcd.pgn.zst"), MCD_GAMES).map_err(|e| e.to_string())?;
             app.call("catalog_install", serde_json::json!({ "id": "mcd" }))
+                .map(|_| ())
         }));
-        match installed {
+        let _ = std::fs::remove_dir_all(&staging);
+        match result {
             Ok(Err(e)) => eprintln!("the bundled database was not installed: {e}"),
             Err(_) => eprintln!("installing the bundled database failed"),
-            Ok(Ok(_)) => {}
+            Ok(Ok(())) => {}
         }
     });
 }

@@ -88,14 +88,27 @@ struct Builtin {
     name: &'static str,
     about: &'static str,
     license: &'static str,
+    /// Its games ship with the program (and are installed from there); if
+    /// not, it is built from packs the user chooses to download.
+    bundled: bool,
 }
 
-const BUILTIN_DATABASES: &[Builtin] = &[Builtin {
-    id: "mcd",
-    name: "Masters Chess Database",
-    about: "Over-the-board games between players rated 2300 or more, from the Lichess broadcasts of tournaments.",
-    license: "CC BY-SA 4.0, from the Lichess broadcasts (lichess.org)",
-}];
+const BUILTIN_DATABASES: &[Builtin] = &[
+    Builtin {
+        id: "mcd",
+        name: "Masters Chess Database",
+        about: "Over-the-board games between players rated 2300 or more, from the Lichess broadcasts of tournaments.",
+        license: "CC BY-SA 4.0, from the Lichess broadcasts (lichess.org)",
+        bundled: true,
+    },
+    Builtin {
+        id: "ocd",
+        name: "Open Chess Database",
+        about: "The collections you chose to download, from the earliest games to today.",
+        license: "As stated by each pack",
+        bundled: false,
+    },
+];
 
 struct Catalog {
     /// Installed databases live here, one `<id>.sqdb` folder each.
@@ -482,6 +495,10 @@ impl App {
             "database_info" => to_json(self.database_info()?),
             "catalog" => Ok(self.catalog_list()),
             "catalog_install" => self.catalog_install(&parse::<IdStrArgs>(args)?.id),
+            "catalog_add" => {
+                let a: CatalogAddArgs = parse(args)?;
+                self.catalog_add(&a.id, &a.path)
+            }
             "close_database" => {
                 let old = self.lock_db()?.take();
                 drop(old);
@@ -752,7 +769,8 @@ impl App {
                             .ok()
                             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                             .and_then(|v| v["games"].as_u64());
-                        let available = bundled.join(format!("{}.pgn.zst", b.id)).is_file();
+                        let available =
+                            b.bundled && bundled.join(format!("{}.pgn.zst", b.id)).is_file();
                         (
                             installed,
                             Some(folder.display().to_string()),
@@ -777,13 +795,60 @@ impl App {
         Value::Array(list)
     }
 
+    /// Adds the games in the PGN file `path` (a downloaded pack, say) to a
+    /// database that is built from packs, creating it the first time. It
+    /// stays read-only for the user: only packs go into it.
+    fn catalog_add(&self, id: &str, path: &str) -> Result<Value, String> {
+        let b = BUILTIN_DATABASES
+            .iter()
+            .find(|b| b.id == id && !b.bundled)
+            .ok_or("There is no such database.")?;
+        let (dir, _) = self
+            .catalog_paths()
+            .ok_or("This database is only available in the app.")?;
+        let file = full_path(path)?;
+        if !file.is_file() {
+            return Err(format!("{path} is not a file."));
+        }
+        let _one = lock(&self.installing);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let folder = dir.join(format!("{}.sqdb", b.id));
+        let name = file
+            .file_name()
+            .map_or_else(|| b.name.to_owned(), |n| n.to_string_lossy().into_owned());
+        let import = |db: &mut Database| -> Result<u64, String> {
+            let _progress = self.start_import(&name);
+            db.import_pgn_file(&file, &ImportOptions::default(), &mut |s| {
+                self.report_import(&name, s)
+            })
+            .map_err(|e| e.to_string())?;
+            Ok(db.stats().map_err(|e| e.to_string())?.games)
+        };
+        // If the database is the open one, the open handle does the work
+        // (a second one on the same folder would fight over its index).
+        let mut open = self.lock_db()?;
+        let games = match open.as_mut() {
+            Some(db) if same_folder(db.dir(), &folder) => import(db)?,
+            _ => {
+                drop(open);
+                let mut db = Database::open(&folder).map_err(|e| e.to_string())?;
+                import(&mut db)?
+            }
+        };
+        let _ = std::fs::write(
+            dir.join(format!("{}.json", b.id)),
+            json!({ "games": games }).to_string(),
+        );
+        Ok(self.catalog_list())
+    }
+
     /// Makes a bundled database from the games that ship with the program.
     /// Done in a folder of its own, so the open database is not touched, and
     /// moved into place only when complete.
     fn catalog_install(&self, id: &str) -> Result<Value, String> {
         let b = BUILTIN_DATABASES
             .iter()
-            .find(|b| b.id == id)
+            .find(|b| b.id == id && b.bundled)
             .ok_or("There is no such database.")?;
         let (dir, bundled) = self
             .catalog_paths()
@@ -1772,6 +1837,63 @@ done
             json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
         )
         .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn packs_are_added_to_a_database_built_from_packs() {
+        let root = std::env::temp_dir().join(format!("sq-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pack = |name: &str, white: &str| {
+            let path = root.join(name);
+            std::fs::write(
+                &path,
+                format!("[White \"{white}\"]\n[Black \"Z\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0\n\n"),
+            )
+            .unwrap();
+            path.display().to_string()
+        };
+        let app = App::new();
+        app.set_catalog(root.join("installed"), root.join("none"));
+        // Only a database built from packs takes them.
+        assert!(
+            app.call(
+                "catalog_add",
+                json!({ "id": "mcd", "path": pack("a.pgn", "A") })
+            )
+            .is_err()
+        );
+        let list = app
+            .call(
+                "catalog_add",
+                json!({ "id": "ocd", "path": pack("a.pgn", "A") }),
+            )
+            .unwrap();
+        assert_eq!(list[1]["id"], "ocd");
+        assert_eq!(list[1]["installed"], true);
+        assert_eq!(list[1]["games"], 1);
+        let list = app
+            .call(
+                "catalog_add",
+                json!({ "id": "ocd", "path": pack("b.pgn", "B") }),
+            )
+            .unwrap();
+        assert_eq!(list[1]["games"], 2);
+        // Opened, it is read-only for the user; packs can still be added.
+        let info = app
+            .call("open_database", json!({ "path": list[1]["path"] }))
+            .unwrap();
+        assert_eq!(info["name"], "Open Chess Database");
+        assert_eq!(info["read_only"], true);
+        let list = app
+            .call(
+                "catalog_add",
+                json!({ "id": "ocd", "path": pack("c.pgn", "C") }),
+            )
+            .unwrap();
+        assert_eq!(list[1]["games"], 3);
+        assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 

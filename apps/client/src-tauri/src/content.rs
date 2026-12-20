@@ -52,6 +52,10 @@ pub struct Pack {
     /// `games` (a PGN file, optionally .zst or .gz), `book` (a 4knights-book
     /// JSON file) or `engine` (a UCI engine program; desktop only).
     pub kind: String,
+    /// For `games`: the database it is added to (`ocd`, the Open Chess
+    /// Database); without it the games go into the user's own database.
+    #[serde(default)]
+    pub database: Option<String>,
     pub version: String,
     pub files: Vec<File_>,
 }
@@ -69,6 +73,7 @@ pub struct Offer {
     pub name: String,
     pub description: String,
     pub kind: String,
+    pub database: Option<String>,
     pub version: String,
     pub size: u64,
 }
@@ -78,6 +83,7 @@ pub struct Installed {
     pub id: String,
     pub version: String,
     pub kind: String,
+    pub database: Option<String>,
     pub name: String,
     pub path: String,
     /// The file's text, for books.
@@ -296,6 +302,7 @@ pub async fn content_list() -> Result<Vec<Offer>, String> {
                     name: p.name.clone(),
                     description: p.description.clone(),
                     kind: p.kind.clone(),
+                    database: p.database.clone(),
                     version: p.version.clone(),
                     size: f.size,
                 })
@@ -353,6 +360,7 @@ pub async fn content_install(app: tauri::AppHandle, id: String) -> Result<Instal
             id: pack.id.clone(),
             version: pack.version.clone(),
             kind: pack.kind.clone(),
+            database: pack.database.clone(),
             name: pack.name.clone(),
             path: dest.display().to_string(),
             text,
@@ -372,6 +380,7 @@ mod tests {
             name: "P".into(),
             description: String::new(),
             kind: "games".into(),
+            database: None,
             version: "1".into(),
             files,
         }

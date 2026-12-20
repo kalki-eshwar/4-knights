@@ -52,6 +52,8 @@ function errorText(e: unknown): string {
 const UNLIMITED = new Set([
   'import_pgn',
   'import_pgn_text',
+  'catalog_install',
+  'catalog_add',
   'open_database',
   'database_info',
   'search_games',
@@ -79,6 +81,8 @@ const LABELS: Record<string, string> = {
   tree: 'Reading the opening tree',
   import_pgn: 'Importing games',
   import_pgn_text: 'Importing games',
+  catalog_install: 'Setting up the database',
+  catalog_add: 'Adding the games',
   merge_database: 'Merging databases',
   export_database: 'Exporting games',
   open_database: 'Opening the database',

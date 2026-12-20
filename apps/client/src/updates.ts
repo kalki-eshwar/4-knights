@@ -17,6 +17,8 @@ export interface Offer {
   name: string;
   description: string;
   kind: 'games' | 'book' | 'engine';
+  /** For games: the database it is added to (`ocd`); none means the user's own. */
+  database?: string | null;
   version: string;
   size: number;
 }
@@ -25,6 +27,7 @@ interface Installed {
   id: string;
   version: string;
   kind: Offer['kind'];
+  database?: string | null;
   name: string;
   path: string;
   text: string | null;
@@ -128,7 +131,9 @@ export async function installContent(offer: Offer): Promise<void> {
   });
   try {
     const got = await invoke<Installed>('content_install', { id: offer.id });
-    if (got.kind === 'games') {
+    if (got.kind === 'games' && got.database) {
+      await call('catalog_add', { id: got.database, path: got.path });
+    } else if (got.kind === 'games') {
       await call('import_pgn', { path: got.path });
     } else if (got.kind === 'book') {
       const book: unknown = JSON.parse(got.text ?? '');

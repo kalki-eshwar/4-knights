@@ -54,7 +54,8 @@ for (const p of source.packs) {
     files.push({ ...(f.platform ? { platform: f.platform } : {}), name, url, sha256: await hash(local), size: statSync(local).size });
     if (!f.path) (await import('node:fs')).rmSync(local);
   }
-  packs.push({ id: p.id, name: p.name, description: p.description ?? '', kind: p.kind, version: p.version, files });
+  if (p.database !== undefined && !(p.kind === 'games' && SAFE.test(p.database))) throw new Error(`Pack ${p.id}: database is only for games packs and must be a short name.`);
+  packs.push({ id: p.id, name: p.name, description: p.description ?? '', kind: p.kind, ...(p.database ? { database: p.database } : {}), version: p.version, files });
 }
 writeFileSync(join(out, 'content.json'), JSON.stringify({ format: 1, packs }, null, 2));
 console.log(`content.json: ${packs.length} pack(s)`);
