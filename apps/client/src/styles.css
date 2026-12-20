@@ -328,6 +328,26 @@ h2 {
   border-bottom: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
+.banner.info {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--text);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.plain-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.update-check {
+  display: block;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
 /* ---------- Pages ---------- */
 
 .page {

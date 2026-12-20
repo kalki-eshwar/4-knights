@@ -9,6 +9,7 @@ import { BoardSettings } from './components/BoardSettings';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PhoneBar, PhoneTabs, ToolsSheet } from './components/Phone';
 import { TopBar } from './components/Ribbon';
+import { checkAtLaunch, contentDue, installAppUpdate, useUpdates } from './updates';
 import { usePhone } from './shell/usePhone';
 import { Analysis } from './modules/Analysis';
 import { Engines } from './modules/Engines';
@@ -209,6 +210,13 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => applyBoardPrefs(boardPrefs), [boardPrefs]);
+  useEffect(() => {
+    // A little after start-up, so it never competes with opening the database.
+    const t = window.setTimeout(checkAtLaunch, 5000);
+    return () => window.clearTimeout(t);
+  }, []);
+  const updates = useUpdates();
+  const dueContent = contentDue(updates).length;
   const openBoardSettings = useCallback(() => setBoardSettingsOpen(true), []);
   const closeBoardSettings = useCallback(() => setBoardSettingsOpen(false), []);
 
@@ -308,6 +316,19 @@ export default function App() {
             Not connected to the chess backend.{' '}
             <button className="link" onClick={() => go('settings')}>
               Details
+            </button>
+          </div>
+        )}
+        {(updates.app || dueContent > 0) && module !== 'settings' && (
+          <div className="banner info">
+            {updates.app ? `4Knights ${updates.app.version} is available.` : `${dueContent} content update${dueContent === 1 ? '' : 's'} available.`}{' '}
+            {updates.app && !updates.busy && (
+              <button className="link" onClick={() => void installAppUpdate().catch(() => go('settings'))}>
+                Install and restart
+              </button>
+            )}{' '}
+            <button className="link" onClick={() => go('settings')}>
+              {updates.app ? 'Details' : 'Review'}
             </button>
           </div>
         )}

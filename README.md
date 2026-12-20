@@ -173,6 +173,29 @@ Builds are unsigned until keys are added:
 - **Windows**: an Authenticode certificate removes the SmartScreen
   warning.
 
+### Updates
+
+Desktop apps update themselves (Tauri's updater); phones update through the
+stores. Content (game collections, opening books, engines) is downloaded
+separately, so it can change without a new app. Both are checked once a day
+at launch and from Settings > Updates, and nothing is installed unasked,
+except new versions of books and engines the user already downloaded, if
+they turn that on.
+
+- **App**: a release (tag `v*`) also publishes `latest.json`, which the app
+  reads from `releases/latest/download/latest.json`. The updater only
+  installs packages signed with our update key.
+- **Content**: edit `content/packs.json` (see `content/README.md`); the
+  *Content* workflow publishes a signed `content.json` to the release
+  tagged `content`. The app checks the signature and every file's SHA-256.
+- **Key**: one minisign key signs both. The public half is in
+  `tauri.conf.json` and `src-tauri/src/content.rs`. Make the secrets with
+  `npx tauri signer generate -w ~/.tauri/4knights.key`, then set
+  `TAURI_SIGNING_PRIVATE_KEY` (the key file's text) and, if you gave it one,
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Without them builds and releases
+  still work, but nothing is signed, so apps cannot update. Losing the key
+  strands installed apps on their version.
+
 The bundle identifier is still `com.sixtyfoursquares.desktop` on every
 platform. Change it, to a reverse domain name you own, before the first
 store upload, as stores do not allow changing it later. Changing it also

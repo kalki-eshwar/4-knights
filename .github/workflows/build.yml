@@ -110,9 +110,20 @@ jobs:
       - name: Install interface dependencies
         working-directory: apps/client
         run: npm ci
+      # On a tag the app gets the tag's version; with the update key set up it
+      # also makes the signed packages the updater downloads.
+      - name: Release settings
+        working-directory: apps/client
+        shell: bash
+        env:
+          HAS_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: node scripts/release-config.mjs
       - name: Build installers
         working-directory: apps/client
-        run: npx tauri build ${{ matrix.args }} --ci
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${{ matrix.args }} --config release.config.json --ci
       - uses: actions/upload-artifact@v6
         with:
           name: 4-knights-${{ matrix.name }}
@@ -123,6 +134,8 @@ jobs:
             ${{ matrix.bundle }}/rpm/*.rpm
             ${{ matrix.bundle }}/appimage/*.AppImage
             ${{ matrix.bundle }}/dmg/*.dmg
+            ${{ matrix.bundle }}/macos/*.app.tar.gz
+            ${{ matrix.bundle }}/**/*.sig
           if-no-files-found: error
 
   android:
@@ -233,6 +246,16 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      # The file the apps' updater reads (only when the update key signed the builds).
+      - name: Check out the scripts
+        uses: actions/checkout@v5
+        with:
+          path: source
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Write latest.json
+        run: node source/apps/client/scripts/latest-json.mjs assets "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

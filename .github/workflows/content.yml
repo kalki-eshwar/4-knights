@@ -1,0 +1,56 @@
+# Publishes the content the apps download after they are installed (see
+# content/README.md): signs content.json with the update key and uploads it,
+# with any files kept in content/files/, to the release tagged "content".
+#
+# Needs the TAURI_SIGNING_PRIVATE_KEY secret, the same key that signs app updates.
+
+name: Content
+
+on:
+  push:
+    branches: [main]
+    paths: ["content/**", "apps/client/scripts/content-manifest.mjs", ".github/workflows/content.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: content
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build content.json
+        run: >
+          node apps/client/scripts/content-manifest.mjs content/packs.json content/files
+          "https://github.com/$GITHUB_REPOSITORY/releases/download/content" out
+      - name: Sign it
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Set the TAURI_SIGNING_PRIVATE_KEY secret to publish content." >&2
+            exit 1
+          fi
+          npm install --no-save --prefix "$RUNNER_TEMP/cli" @tauri-apps/cli@2
+          "$RUNNER_TEMP/cli/node_modules/.bin/tauri" signer sign out/content.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view content >/dev/null 2>&1 || gh release create content \
+            --title "Content" --notes "Game collections, books and engines the apps download. Published by the Content workflow." --latest=false
+          gh release upload content out/* --clobber
+          # Files of packs that are gone are removed.
+          keep=$(ls out)
+          gh release view content --json assets --jq '.assets[].name' | while read -r a; do
+            echo "$keep" | grep -qxF "$a" || gh release delete-asset content "$a" --yes
+          done

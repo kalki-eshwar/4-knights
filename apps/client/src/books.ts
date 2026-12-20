@@ -41,6 +41,9 @@ function set(next: Book[]) {
   listeners.forEach((l) => l());
 }
 
+/** Adds a book (replacing one of the same name) without needing a component. */
+export const addBook = (b: Book) => set([...books.filter((x) => x.name !== b.name), b]);
+
 export function useBooks() {
   const all = useSyncExternalStore(subscribe, () => books);
   return {

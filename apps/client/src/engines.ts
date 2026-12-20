@@ -35,6 +35,15 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
+/** Checks that the program at `path` speaks UCI, adds it and makes it the engine in use. */
+export async function addEngineAt(path: string): Promise<void> {
+  const found = await call<{ name: string; path: string }>('engine_probe', { path });
+  set({
+    engines: [...state.engines.filter((e) => e.path !== found.path), { name: found.name, path: found.path }],
+    use: found.path,
+  });
+}
+
 export function useEngines() {
   const s = useSyncExternalStore(subscribe, () => state);
   return {
@@ -47,11 +56,7 @@ export function useEngines() {
     async add(): Promise<void> {
       const path = await pickFile('Choose a UCI engine (for example Stockfish)', 'Engine', []);
       if (!path) return;
-      const found = await call<{ name: string; path: string }>('engine_probe', { path });
-      set({
-        engines: [...state.engines.filter((e) => e.path !== found.path), { name: found.name, path: found.path }],
-        use: found.path,
-      });
+      await addEngineAt(path);
     },
   };
 }

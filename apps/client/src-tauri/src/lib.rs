@@ -3,6 +3,8 @@
 //! interface calls a single command, `api`, with a command name and JSON
 //! arguments; the work runs off the UI thread.
 
+mod content;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -116,8 +118,13 @@ fn desktop_app() -> App {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    // The app replaces itself on desktop; the phone apps update through the stores.
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+    builder
         .manage(Arc::new(desktop_app()))
         .manage(Arc::new(Startup::default()))
         .setup(|app| {
@@ -148,7 +155,11 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            content::content_list,
+            content::content_install
+        ])
         .run(tauri::generate_context!())
         .expect("error while running 4Knights");
 }
