@@ -1,8 +1,10 @@
 // Updates: the app itself (desktop; the stores update the phone apps) and
 // content published upstream, such as game collections, opening books and
 // engines. Checked once a day at launch, and on demand from Settings.
-// Nothing is installed without the user asking, unless they turn on
-// "Install updates automatically".
+// With "Install updates automatically" on (the default) a new app version
+// is installed as the app starts, and new versions of books and engines that
+// were already downloaded are fetched in the background. Game collections
+// change the user's database, so those always wait for a click.
 
 import { useSyncExternalStore } from 'react';
 import { call, inDesktopApp, inNativeApp } from './api';
@@ -44,7 +46,6 @@ interface State {
   installed: Record<string, string>;
   /** Pack id or 'app' while it downloads, with progress 0 to 1 (null when unknown). */
   busy: { id: string; progress: number | null } | null;
-  auto: boolean;
   autoInstall: boolean;
 }
 
@@ -58,8 +59,7 @@ let state: State = {
   content: [],
   installed: storageGet('sq.content.installed', {}),
   busy: null,
-  auto: storageGet('sq.updates.auto', true),
-  autoInstall: storageGet('sq.updates.autoinstall', false),
+  autoInstall: storageGet('sq.updates.autoinstall', true),
 };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>) => {
@@ -96,7 +96,7 @@ async function checkContent(): Promise<void> {
 }
 
 /** Looks for updates. Errors are kept for Settings; a quiet failure is fine offline. */
-export async function checkForUpdates(opts: { installContent?: boolean } = {}): Promise<void> {
+export async function checkForUpdates(opts: { automatic?: boolean; atLaunch?: boolean } = {}): Promise<void> {
   if (state.checking || !inNativeApp) return;
   set({ checking: true, error: null });
   const errors: string[] = [];
@@ -104,13 +104,15 @@ export async function checkForUpdates(opts: { installContent?: boolean } = {}): 
   await checkContent().catch((e) => errors.push(`Content: ${message(e)}`));
   storageSet('sq.updates.checked', Date.now());
   set({ checking: false, checkedAt: Date.now(), error: errors.length ? errors.join(' ') : null });
-  if (opts.installContent && state.autoInstall) {
+  if (opts.automatic && state.autoInstall) {
     for (const o of contentDue(state)) {
-      // Games change the user's database, so only books and engines are fetched unasked.
-      if (o.kind === 'games') continue;
-      if (state.installed[o.id] === undefined) continue; // updates only, never first installs
+      // Games change the user's database, so they wait for a click, and so do
+      // things never downloaded: updates only, never first installs.
+      if (o.kind === 'games' || state.installed[o.id] === undefined) continue;
       await installContent(o).catch(() => undefined);
     }
+    // The app replaces itself as it starts, when a restart costs nothing.
+    if (opts.atLaunch && state.app) await installAppUpdate().catch(() => undefined);
   }
 }
 
@@ -169,20 +171,24 @@ export async function installAppUpdate(): Promise<void> {
   }
 }
 
-export function setAutoCheck(auto: boolean) {
-  storageSet('sq.updates.auto', auto);
-  set({ auto });
-}
-
 export function setAutoInstall(autoInstall: boolean) {
   storageSet('sq.updates.autoinstall', autoInstall);
   set({ autoInstall });
 }
 
-/** Called once when the app starts: checks if it is on and the last check is over a day old. */
+const SIX_HOURS = 6 * 3600 * 1000;
+
+/** Called once when the app starts, and again every few hours while it stays open. */
+let started = false;
 export function checkAtLaunch() {
-  if (!state.auto || Date.now() - state.checkedAt < DAY) return;
-  void checkForUpdates({ installContent: true });
+  if (started) return;
+  started = true;
+  const run = (atLaunch: boolean) => {
+    if (Date.now() - state.checkedAt < (atLaunch ? SIX_HOURS : DAY)) return;
+    void checkForUpdates({ automatic: true, atLaunch });
+  };
+  run(true);
+  window.setInterval(() => run(false), SIX_HOURS);
 }
 
 export const useUpdates = () => useSyncExternalStore(subscribe, () => state);

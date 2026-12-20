@@ -120,7 +120,13 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     setSelected(null);
     setDrag(null);
     setPromotion(null);
+    setDrawing(null);
   }, [fen, playable]);
+
+  // Taking the shapes away (Clear) also drops one still being drawn.
+  useEffect(() => {
+    if (shapes.length === 0) setDrawing(null);
+  }, [shapes.length]);
 
   // On touch screens a tap ends with a click that the browser sends to
   // whatever is under the finger when it lifts. The board acts on
@@ -293,6 +299,13 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     const d = drawingRef.current;
     if (d) {
+      // No button held: the release went somewhere the board never heard of
+      // (outside the window, a context menu). Drop the half-made shape
+      // rather than leave a ghost arrow that follows the pointer.
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        setDrawing(null);
+        return;
+      }
       const to = squareAt(e.clientX, e.clientY);
       if (to && to !== d.to) setDrawing({ ...d, to });
       return;
@@ -356,6 +369,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
       // browser taking the pointer back); the piece must not stay stuck to
       // a finger that has gone. After a pointerup the drag is already over.
       onLostPointerCapture={(e) => {
+        setDrawing(null);
         if (dragRef.current?.pointerId === e.pointerId) setDrag(null);
       }}
       onClick={onClick}

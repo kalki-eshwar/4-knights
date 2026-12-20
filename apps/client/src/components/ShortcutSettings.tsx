@@ -67,7 +67,7 @@ export function ShortcutSettings() {
   }
 
   return (
-    <section className="setting-block" id="shortcuts">
+    <section className="shortcut-settings" id="shortcuts">
       <h2>Keyboard shortcuts</h2>
       <p className="muted small">
         Plain keys work when you are not typing in a box. Choose <em>Change</em>, then press the keys you want; Esc cancels.

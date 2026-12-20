@@ -506,17 +506,20 @@ export default function App() {
       )}
 
       <main className="main">
-        {backendError && module !== 'settings' && (
+        {backendError && (
           <div className="banner error">
-            Not connected to the chess backend.{' '}
-            <button className="link" onClick={() => go('settings')}>
-              Details
-            </button>
+            {inNativeApp
+              ? `The chess engine could not start: ${backendError}`
+              : 'This browser preview has no chess service to talk to. Start it with `sq serve`; the page reconnects by itself.'}
           </div>
         )}
         {(updates.app || dueContent > 0) && module !== 'settings' && (
           <div className="banner info">
-            {updates.app ? `4Knights ${updates.app.version} is available.` : `${dueContent} content update${dueContent === 1 ? '' : 's'} available.`}{' '}
+            {updates.busy?.id === 'app'
+              ? 'Updating 4Knights; it restarts when done.'
+              : updates.app
+                ? `4Knights ${updates.app.version} is available.`
+                : `${dueContent} content update${dueContent === 1 ? '' : 's'} available.`}{' '}
             {updates.app && !updates.busy && (
               <button className="link" onClick={() => void installAppUpdate().catch(() => go('settings'))}>
                 Install and restart

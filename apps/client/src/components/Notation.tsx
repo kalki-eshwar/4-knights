@@ -193,6 +193,16 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
     const next = { ...note, ...patch };
     onChange(key, isEmptyNote(next) ? null : next);
   };
+  // Drawings are kept per position, so Clear leaves those on other moves;
+  // "Clear all" takes them from the whole game.
+  const withShapes = Object.entries(notes).filter(([, n]) => n.shapes.length > 0);
+  const elsewhere = withShapes.filter(([k]) => k !== key).length;
+  const clearAll = () => {
+    for (const [k, n] of withShapes) {
+      const next = { ...n, shapes: [] };
+      onChange(k, isEmptyNote(next) ? null : next);
+    }
+  };
   const symbol = (id: string) => {
     set({ symbol: note.symbol === id ? '' : id });
     more.current?.removeAttribute('open');
@@ -257,6 +267,11 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
         {note.shapes.length > 0 && (
           <button className="button ghost small" onClick={() => set({ shapes: [] })} title="Take away the arrows and highlights on this position">
             Clear
+          </button>
+        )}
+        {elsewhere > 0 && (
+          <button className="button ghost small" onClick={clearAll} title="Take away the arrows and highlights from every position of this game">
+            Clear all
           </button>
         )}
       </div>
