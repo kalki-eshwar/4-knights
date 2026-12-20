@@ -106,10 +106,24 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       # Stockfish is C++ and needs a GCC-style compiler; clang-cl is one.
+      # Visual Studio's own clang-cl comes first: its C++ library refuses an
+      # older Clang ("STL1000: Unexpected compiler version"), and the LLVM
+      # installed separately on the runner can lag behind it.
       - name: Compiler for Stockfish
         if: runner.os == 'Windows'
         shell: bash
-        run: echo "CXX=clang-cl" >> "$GITHUB_ENV"
+        run: |
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          found=$("$vswhere" -latest -products '*' -find 'VC\Tools\Llvm\x64\bin\clang-cl.exe' | head -n 1 | tr -d '\r')
+          if [ -n "$found" ]; then
+            dirname "$(cygpath -u "$found")" | xargs -I{} cygpath -w {} >> "$GITHUB_PATH"
+            "$(cygpath -u "$found")" --version
+          else
+            echo "::warning::Visual Studio has no clang-cl; using the one on PATH"
+            clang-cl --version
+            echo "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
+          fi
+          echo "CXX=clang-cl" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
