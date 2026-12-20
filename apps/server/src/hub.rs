@@ -592,10 +592,13 @@ impl State {
     }
 
     fn insert_guest(&mut self, token: String, guest: Guest) {
-        self.guest_names.insert(guest.account.name.clone());
-        if let Some(old) = self.guests.insert(token, guest) {
+        // The old name goes before the new one is taken: the same guest
+        // put back under its own token keeps its name listed.
+        if let Some(old) = self.guests.remove(&token) {
             self.guest_names.remove(&old.account.name);
         }
+        self.guest_names.insert(guest.account.name.clone());
+        self.guests.insert(token, guest);
     }
 
     fn remove_guest(&mut self, token: &str) {
@@ -2598,6 +2601,26 @@ mod tests {
             id: AccountId::Guest(id),
             name: format!("Guest{id}"),
         }
+    }
+
+    #[test]
+    fn a_guest_put_back_under_its_token_keeps_its_name() {
+        let mut st = State::default();
+        let guest = |name: &str| Guest {
+            account: Account {
+                id: AccountId::Guest(1),
+                name: name.into(),
+            },
+            seen: Instant::now(),
+        };
+        st.insert_guest("t".into(), guest("Guest1234"));
+        st.insert_guest("t".into(), guest("Guest1234"));
+        assert!(st.guest_names.contains("Guest1234"));
+        st.insert_guest("t".into(), guest("Guest5678"));
+        assert!(!st.guest_names.contains("Guest1234"));
+        assert!(st.guest_names.contains("Guest5678"));
+        st.remove_guest("t");
+        assert!(st.guest_names.is_empty() && st.guests.is_empty());
     }
 
     #[test]

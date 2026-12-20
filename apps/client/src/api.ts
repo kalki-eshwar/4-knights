@@ -254,10 +254,22 @@ export function readPgnFile(): Promise<{ name: string; text: string } | null> {
 }
 
 /**
+ * A file name made from free text (a player's or a book's name): characters
+ * that separate folders or that some systems refuse become "-", so the save
+ * dialog does not take "Smith/Jones.pgn" for a file in a folder "Smith".
+ */
+export function safeFileName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, '-').trim();
+  return clean.replace(/^\.+/, '') || 'untitled';
+}
+
+/**
  * Saves text as a file: through the save dialog in the desktop app, and as a
  * download in a browser. Returns false when the user cancelled.
  */
 export async function saveText(suggestedName: string, text: string): Promise<boolean> {
+  suggestedName = safeFileName(suggestedName);
   if (inDesktopApp) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const path = await save({ title: 'Save', defaultPath: suggestedName });

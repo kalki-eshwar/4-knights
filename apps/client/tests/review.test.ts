@@ -49,6 +49,18 @@ describe('buildPgn', () => {
     assert.ok(/1\. e4 e5 2\. Nf3 1-0\n$/.test(pgn));
   });
 
+  test('a tag with a line break stays on one line', () => {
+    const pgn = buildPgn({
+      header: { event: 'Club\nchampionship', white: 'A "the\\B"', result: '*' },
+      startFen: START_FEN,
+      moves: [{ san: 'e4' }],
+    });
+    assert.ok(pgn.includes('[Event "Club championship"]\n'), pgn);
+    assert.ok(pgn.includes('[White "A \\"the\\\\B\\""]\n'), pgn);
+    // Seven tags, a blank line, the moves.
+    assert.equal(pgn.split('\n').filter((l) => l.startsWith('[')).length, 7);
+  });
+
   test('a game from a black-to-move position starts with 1...', () => {
     const fen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
     const pgn = buildPgn({ startFen: fen, moves: [{ san: 'e5' }, { san: 'Nf3' }] });

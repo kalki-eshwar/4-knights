@@ -6,7 +6,12 @@ import { fromMoves, keyOf, type GTree } from './gametree';
 import type { GameHeader } from '../types';
 
 function tag(name: string, value: string): string {
-  return `[${name} "${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+  // A tag must stay on one line, or readers end it there and take the rest
+  // for moves (or a new game): line breaks and other control characters
+  // become spaces, as the Rust writer does.
+  // eslint-disable-next-line no-control-regex
+  const oneLine = value.replace(/[\u0000-\u001f\u007f]/g, ' ');
+  return `[${name} "${oneLine.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
 }
 
 export function buildPgn(opts: {

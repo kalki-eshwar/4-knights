@@ -292,7 +292,11 @@ impl LiveGame {
         let category = self.time.category().as_str();
         let mut out = String::new();
         let mut header = |name: &str, value: &str| {
-            let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+            // One line per tag, whatever the server's name holds.
+            let value = value
+                .replace(char::is_control, " ")
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
             out.push_str(&format!("[{name} \"{value}\"]\n"));
         };
         let kind = if self.rated { "Rated" } else { "Casual" };
@@ -423,6 +427,22 @@ mod tests {
         assert_eq!(state.status, "ended");
         assert_eq!(state.result.as_deref(), Some("0-1"));
         assert_eq!(state.reason.as_deref(), Some("checkmate"));
+    }
+
+    #[test]
+    fn pgn_tags_stay_on_one_line() {
+        let g = game();
+        let pgn = g.pgn("A \"site\"\nwith a break");
+        assert!(
+            pgn.contains("[Site \"A \\\"site\\\" with a break\"]\n"),
+            "{pgn}"
+        );
+        // Every line before the blank one is a whole tag.
+        let head = pgn.split("\n\n").next().unwrap();
+        assert!(
+            head.lines().all(|l| l.starts_with('[') && l.ends_with(']')),
+            "{pgn}"
+        );
     }
 
     #[test]

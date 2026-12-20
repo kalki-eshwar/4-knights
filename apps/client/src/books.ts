@@ -24,9 +24,34 @@ export interface Book {
 /** The part of a FEN that makes a position (not the move counters). */
 export const bookKey = (fen: string): string => fen.split(' ').slice(0, 4).join(' ');
 
+function isBookMove(x: unknown): x is BookMove {
+  const m = x as BookMove | null;
+  return (
+    !!m &&
+    typeof m === 'object' &&
+    typeof m.uci === 'string' &&
+    typeof m.san === 'string' &&
+    Number.isFinite(m.games) &&
+    Number.isFinite(m.weight)
+  );
+}
+
+/** Whether `x` is a book, down to every move: a file or stored entry with
+ *  a position that is not a list of moves would break the screens that
+ *  show the book's moves (Analysis, Books). */
 export function isBook(x: unknown): x is Book {
   const b = x as Book | null;
-  return !!b && b.format === '4knights-book' && b.version === 1 && typeof b.name === 'string' && !!b.positions && typeof b.positions === 'object';
+  return (
+    !!b &&
+    typeof b === 'object' &&
+    b.format === '4knights-book' &&
+    b.version === 1 &&
+    typeof b.name === 'string' &&
+    !!b.positions &&
+    typeof b.positions === 'object' &&
+    !Array.isArray(b.positions) &&
+    Object.values(b.positions).every((moves) => Array.isArray(moves) && moves.every(isBookMove))
+  );
 }
 
 let books: Book[] = storageGet<Book[]>('sq.books', []).filter(isBook);

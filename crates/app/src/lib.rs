@@ -510,7 +510,10 @@ impl App {
             }
             "save_text" => {
                 let a: SaveArgs = parse(args)?;
-                std::fs::write(&a.path, a.text)
+                // As for every other file: a full path (or one from ~), not
+                // one taken from wherever the program was started.
+                let path = full_path(&a.path)?;
+                std::fs::write(&path, a.text)
                     .map_err(|e| format!("Could not save {}: {e}", a.path))?;
                 Ok(Value::Null)
             }
@@ -2896,6 +2899,14 @@ done
             let e = err("import_pgn", json!({ "path": "/dev/zero" }));
             assert!(e.contains("is not a file"), "{e}");
         }
+        // Saving text follows the same rule as every other file.
+        let e = err("save_text", json!({ "path": "saved.pgn", "text": "x" }));
+        assert!(e.contains("full path"), "{e}");
+        assert!(!Path::new("saved.pgn").exists());
+        let saved = dir.join("saved.pgn");
+        app.call("save_text", json!({ "path": saved, "text": "1. e4 *\n" }))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "1. e4 *\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

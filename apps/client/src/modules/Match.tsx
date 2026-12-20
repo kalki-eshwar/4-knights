@@ -67,7 +67,14 @@ export function Match({ shell }: { shell: Shell }) {
         const r = await call<{ uci: string; san: string; position: PositionJson }>('play', { fen: cur, uci: a.best_uci });
         played.push({ uci: r.uci, san: r.san, fen: r.position.fen });
         setMoves([...played]);
-        if (ply === MAX_PLIES - 1) setOutcome('1/2-1/2');
+        if (ply === MAX_PLIES - 1) {
+          // The last move allowed may itself end the game (a mate, say):
+          // only a game still going is called a draw at the limit.
+          const last = await call<PositionJson>('game_state', { start_fen: START_FEN, moves: played.map((m) => m.uci) });
+          if (run.current !== mine) return;
+          setPosition(last);
+          setOutcome(last.ending?.result ?? '1/2-1/2');
+        }
       }
     } catch (e) {
       if (run.current === mine) shell.notify((e as Error).message, 'error');
@@ -76,7 +83,11 @@ export function Match({ shell }: { shell: Shell }) {
     }
   }
 
-  const header = { white: nameOf(white), black: nameOf(black), event: 'Engine match', site: '4Knights', result: outcome ?? '*', date: new Date().toISOString().slice(0, 10).replace(/-/g, '.') };
+  // Today's date where the user is (toISOString would give the UTC date,
+  // a day out in the evening west of Greenwich).
+  const today = new Date();
+  const date = `${today.getFullYear()}.${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getDate()).padStart(2, '0')}`;
+  const header = { white: nameOf(white), black: nameOf(black), event: 'Engine match', site: '4Knights', result: outcome ?? '*', date };
   const pgn = moves.length ? buildPgn({ header, startFen: START_FEN, moves }) : '';
 
   return (
