@@ -65,6 +65,13 @@ engine can report up to five candidate lines. Phones cannot run other programs, 
 does not offer this, because it would let anything that can reach its port start a program.
 The Stockfish inside is not such a program, so it works everywhere.
 
+**Two reference databases.** `scripts/databases/build.sh` builds, from the merged Open Chess Database
+(OCD, about 12.8 million games, kept outside git in `openchessdb/`), the **Masters Chess Database
+(MCD)**: over-the-board games where both players were rated 2300 or more, plus the unrated games
+up to 1969 (2.4 million games). Both open from *Database > Open*. See `scripts/databases/make-mcd.py`
+for the exact rule. The games' licences matter before any of it is shipped or hosted: most of the
+source collections state none (see the OCD's README).
+
 **Search by position.** *Search database* on the Analysis board lists the games that reached the
 position on the board (the first 40 plies use the position index; later ones read every game);
 clicking one opens it at that move. The Database screen's search takes a FEN as well.
