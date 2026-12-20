@@ -5127,3 +5127,6 @@ kbd {
 .engine .engine-score.minor { font-size: inherit; }
 .pv-score { font-weight: 700; font-variant-numeric: tabular-nums; margin-right: 4px; }
 .engine .pv { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; line-height: 1.6; font-size: 13px; }
+
+.section-title { margin: 28px 0 10px; font-size: 15px; font-weight: 650; }
+.badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; vertical-align: middle; background: var(--panel-2, rgba(128,128,128,0.16)); color: var(--muted, inherit); }

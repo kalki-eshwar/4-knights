@@ -67,6 +67,12 @@ const LIMITS: Limits = Limits {
 
 pub fn run(port: u16, db: Option<PathBuf>) -> Result<()> {
     let app = Arc::new(App::new());
+    // For development: the bundled databases, installed under the system's
+    // temporary folder from the games in the repository's `data` folder.
+    let bundled = PathBuf::from("data/mcd");
+    if bundled.is_dir() {
+        app.set_catalog(std::env::temp_dir().join("4knights-databases"), bundled);
+    }
     if let Some(db) = db {
         let info = app.open_database(&db_path(&db)?).map_err(|e| anyhow!(e))?;
         println!("Opened {} ({} games)", info.path, info.games);

@@ -52,7 +52,10 @@
         "depends": []
       }
     },
-    "copyright": "Copyright (C) 2026 Kalki Eshwar D. Licensed under the GNU AGPL-3.0-or-later."
+    "copyright": "Copyright (C) 2026 Kalki Eshwar D. Licensed under the GNU AGPL-3.0-or-later.",
+    "resources": {
+      "../../../data/mcd/mcd.pgn.zst": "data/mcd.pgn.zst"
+    }
   },
   "plugins": {
     "updater": {

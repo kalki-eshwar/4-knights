@@ -10,3 +10,6 @@
 *.pgn.bz2
 *.parquet
 *.duckdb
+
+# The Masters Chess Database that ships with the app (CC BY-SA 4.0).
+!/data/mcd/mcd.pgn.zst

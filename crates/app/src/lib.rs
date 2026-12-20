@@ -75,6 +75,33 @@ pub struct App {
     /// Whether external engines may be started: only where the user
     /// chose to (the desktop app), since it means running a program.
     engines_allowed: AtomicBool,
+    /// Where the databases that come with the program are kept, and where
+    /// their files are bundled (see [`App::set_catalog`]).
+    catalog: Mutex<Option<Catalog>>,
+    /// Held while a bundled database is being installed.
+    installing: Mutex<()>,
+}
+
+/// The databases that come with the program.
+struct Builtin {
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
+    license: &'static str,
+}
+
+const BUILTIN_DATABASES: &[Builtin] = &[Builtin {
+    id: "mcd",
+    name: "Masters Chess Database",
+    about: "Over-the-board games between players rated 2300 or more, from the Lichess broadcasts of tournaments.",
+    license: "CC BY-SA 4.0, from the Lichess broadcasts (lichess.org)",
+}];
+
+struct Catalog {
+    /// Installed databases live here, one `<id>.sqdb` folder each.
+    dir: PathBuf,
+    /// The bundled games, one `<id>.pgn.zst` each.
+    bundled: PathBuf,
 }
 
 struct ImportGuard<'a>(&'a Mutex<ImportProgress>);
@@ -453,6 +480,8 @@ impl App {
                 to_json(self.open_database(&a.path)?)
             }
             "database_info" => to_json(self.database_info()?),
+            "catalog" => Ok(self.catalog_list()),
+            "catalog_install" => self.catalog_install(&parse::<IdStrArgs>(args)?.id),
             "close_database" => {
                 let old = self.lock_db()?.take();
                 drop(old);
@@ -625,6 +654,7 @@ impl App {
             white_wins: s.white_wins,
             draws: s.draws,
             black_wins: s.black_wins,
+            read_only: false,
         })
     }
 
@@ -641,13 +671,13 @@ impl App {
             {
                 let _busy = self.busy("catching up with changes");
                 db.refresh().map_err(|e| e.to_string())?;
-                return App::db_info(db);
+                return self.describe(db);
             }
         }
         // Opening can take a while (repairing the index after a crash):
         // the database open until now stays usable meanwhile.
         let db = Database::open(&dir).map_err(|e| e.to_string())?;
-        let info = App::db_info(&db)?;
+        let info = self.describe(&db)?;
         let old = self.lock_db()?.replace(db);
         drop(old);
         Ok(info)
@@ -663,7 +693,139 @@ impl App {
         };
         let _busy = self.busy("catching up with changes");
         db.refresh().map_err(|e| e.to_string())?;
-        App::db_info(db).map(Some)
+        self.describe(db).map(Some)
+    }
+
+    /// Says where the bundled databases are installed to (`dir`) and where
+    /// their games ship (`bundled`, holding `<id>.pgn.zst` files).
+    pub fn set_catalog(&self, dir: PathBuf, bundled: PathBuf) {
+        *lock(&self.catalog) = Some(Catalog { dir, bundled });
+    }
+
+    fn catalog_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        lock(&self.catalog)
+            .as_ref()
+            .map(|c| (c.dir.clone(), c.bundled.clone()))
+    }
+
+    /// The bundled database whose folder `dir` is, if it is one.
+    fn builtin_at(&self, dir: &Path) -> Option<&'static Builtin> {
+        let (root, _) = self.catalog_paths()?;
+        BUILTIN_DATABASES
+            .iter()
+            .find(|b| same_folder(dir, &root.join(format!("{}.sqdb", b.id))))
+    }
+
+    /// A database's summary, as the interface shows it.
+    fn describe(&self, db: &Database) -> Result<DbInfo, String> {
+        let mut info = App::db_info(db)?;
+        if let Some(b) = self.builtin_at(db.dir()) {
+            info.name = b.name.into();
+            info.read_only = true;
+        }
+        Ok(info)
+    }
+
+    /// Refuses a change to a bundled database.
+    fn require_writable(&self) -> Result<(), String> {
+        let guard = self.lock_db()?;
+        match guard.as_ref().and_then(|db| self.builtin_at(db.dir())) {
+            Some(b) => Err(format!(
+                "{} is read-only. Open or create a database of your own to add games.",
+                b.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The bundled databases and whether each is installed.
+    fn catalog_list(&self) -> Value {
+        let paths = self.catalog_paths();
+        let list: Vec<Value> = BUILTIN_DATABASES
+            .iter()
+            .map(|b| {
+                let (installed, path, games, available) = match &paths {
+                    Some((dir, bundled)) => {
+                        let folder = dir.join(format!("{}.sqdb", b.id));
+                        let installed = folder.join("games.sqlite").is_file();
+                        let games = std::fs::read_to_string(dir.join(format!("{}.json", b.id)))
+                            .ok()
+                            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                            .and_then(|v| v["games"].as_u64());
+                        let available = bundled.join(format!("{}.pgn.zst", b.id)).is_file();
+                        (
+                            installed,
+                            Some(folder.display().to_string()),
+                            games,
+                            available,
+                        )
+                    }
+                    None => (false, None, None, false),
+                };
+                json!({
+                    "id": b.id,
+                    "name": b.name,
+                    "about": b.about,
+                    "license": b.license,
+                    "installed": installed,
+                    "available": available || installed,
+                    "games": games,
+                    "path": path,
+                })
+            })
+            .collect();
+        Value::Array(list)
+    }
+
+    /// Makes a bundled database from the games that ship with the program.
+    /// Done in a folder of its own, so the open database is not touched, and
+    /// moved into place only when complete.
+    fn catalog_install(&self, id: &str) -> Result<Value, String> {
+        let b = BUILTIN_DATABASES
+            .iter()
+            .find(|b| b.id == id)
+            .ok_or("There is no such database.")?;
+        let (dir, bundled) = self
+            .catalog_paths()
+            .ok_or("The built-in databases are only available in the app.")?;
+        let _one = lock(&self.installing);
+        let folder = dir.join(format!("{}.sqdb", b.id));
+        if folder.join("games.sqlite").is_file() {
+            return Ok(self.catalog_list());
+        }
+        let source = bundled.join(format!("{}.pgn.zst", b.id));
+        if !source.is_file() {
+            return Err(format!("This build does not include the {}.", b.name));
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let partial = dir.join(format!("{}.sqdb.partial", b.id));
+        let _ = std::fs::remove_dir_all(&partial);
+        let made = (|| -> Result<u64, String> {
+            let mut db = Database::open(&partial).map_err(|e| e.to_string())?;
+            let _progress = self.start_import(b.name);
+            let stats = db
+                .import_pgn_file(&source, &ImportOptions::default(), &mut |s| {
+                    self.report_import(b.name, s)
+                })
+                .map_err(|e| e.to_string())?;
+            drop(db);
+            Ok(stats.games)
+        })();
+        match made {
+            Ok(games) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                std::fs::rename(&partial, &folder).map_err(|e| e.to_string())?;
+                let _ = std::fs::write(
+                    dir.join(format!("{}.json", b.id)),
+                    json!({ "games": games }).to_string(),
+                );
+                Ok(self.catalog_list())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&partial);
+                Err(e)
+            }
+        }
     }
 
     /// Lets analyses run external UCI engines. Not done by default: an engine
@@ -778,6 +940,7 @@ impl App {
     }
 
     pub fn import_pgn(&self, path: &str) -> Result<ImportReport, String> {
+        self.require_writable()?;
         let file = full_path(path)?;
         // Only a plain file: a pipe or a device (`/dev/zero`) would never
         // end, holding the database meanwhile.
@@ -808,6 +971,7 @@ impl App {
     /// Imports PGN text, for platforms where the interface reads the file
     /// itself (phones, tablets and the browser preview).
     pub fn import_pgn_text(&self, name: &str, text: &str) -> Result<ImportReport, String> {
+        self.require_writable()?;
         self.with_db("importing games", |db| {
             let _progress = self.start_import(name);
             let stats = db
@@ -830,6 +994,7 @@ impl App {
     /// Adds every game of the database in `path` to the open one. Games
     /// the open database already has are skipped, as with any import.
     fn merge_database(&self, path: &str) -> Result<ImportReport, String> {
+        self.require_writable()?;
         let source = full_path(path)?;
         self.with_db("importing games", |db| {
             let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
@@ -1552,6 +1717,62 @@ done
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn a_bundled_database_installs_and_stays_read_only() {
+        let root = std::env::temp_dir().join(format!("sq-catalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, bundled) = (root.join("installed"), root.join("bundled"));
+        std::fs::create_dir_all(&bundled).unwrap();
+        // The importer recognises a file by what is in it, not by its name.
+        std::fs::write(
+            bundled.join("mcd.pgn.zst"),
+            "[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n\n\
+             [White \"C\"]\n[Black \"D\"]\n[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1\n\n",
+        )
+        .unwrap();
+        let app = App::new();
+        // Without a catalog (the browser) nothing is on offer.
+        assert_eq!(
+            app.call("catalog", json!({})).unwrap()[0]["available"],
+            false
+        );
+        app.set_catalog(dir.clone(), bundled);
+        let before = app.call("catalog", json!({})).unwrap();
+        assert_eq!(before[0]["installed"], false);
+        assert_eq!(before[0]["available"], true);
+        let after = app.call("catalog_install", json!({ "id": "mcd" })).unwrap();
+        assert_eq!(after[0]["installed"], true);
+        assert_eq!(after[0]["games"], 2);
+        assert!(
+            app.call("catalog_install", json!({ "id": "nope" }))
+                .is_err()
+        );
+        let path = after[0]["path"].as_str().unwrap().to_owned();
+        let info = app.call("open_database", json!({ "path": path })).unwrap();
+        assert_eq!(info["name"], "Masters Chess Database");
+        assert_eq!(info["read_only"], true);
+        assert_eq!(info["games"], 2);
+        let refused = app
+            .call(
+                "import_pgn_text",
+                json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
+            )
+            .unwrap_err();
+        assert!(refused.contains("read-only"), "{refused}");
+        // A database of the user's own is not affected.
+        let own = root.join("own");
+        let info = app
+            .call("open_database", json!({ "path": own, "create": true }))
+            .unwrap();
+        assert_eq!(info["read_only"], false);
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -42,6 +42,11 @@ pub struct TextArgs {
 }
 
 #[derive(Deserialize)]
+pub struct IdStrArgs {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
 pub struct IdArgs {
     pub id: u32,
 }
@@ -159,6 +164,8 @@ pub struct DbInfo {
     pub white_wins: u64,
     pub draws: u64,
     pub black_wins: u64,
+    /// A database that comes with the program: games cannot be added to it.
+    pub read_only: bool,
 }
 
 #[derive(Serialize)]

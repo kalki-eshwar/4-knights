@@ -105,6 +105,28 @@ fn open_phone_database(handle: &tauri::AppHandle, app: &App) -> Result<(), Strin
     app.open_database(&dir.display().to_string()).map(drop)
 }
 
+/// Sets up the databases that come with the program: where they are kept
+/// (the app's data folder) and where their games ship (the app's resources),
+/// and makes any that is not there yet, off the main thread. The games are
+/// part of the installer; the database made from them is the user's copy.
+fn set_up_bundled_databases(handle: &tauri::AppHandle, app: Arc<App>) {
+    let (Ok(data), Ok(resources)) = (handle.path().app_data_dir(), handle.path().resource_dir())
+    else {
+        return;
+    };
+    app.set_catalog(data.join("Databases"), resources.join("data"));
+    std::thread::spawn(move || {
+        let installed = catch_unwind(AssertUnwindSafe(|| {
+            app.call("catalog_install", serde_json::json!({ "id": "mcd" }))
+        }));
+        match installed {
+            Ok(Err(e)) => eprintln!("the bundled database was not installed: {e}"),
+            Err(_) => eprintln!("installing the bundled database failed"),
+            Ok(Ok(_)) => {}
+        }
+    });
+}
+
 /// The application state. Only the desktop app may run other chess engines
 /// (programs the user picks); phones cannot, and `sq serve` does not offer it
 /// to whatever can reach its port.
@@ -129,6 +151,7 @@ pub fn run() {
         .manage(Arc::new(Startup::default()))
         .setup(|app| {
             let startup = Arc::clone(&app.state::<Arc<Startup>>());
+            set_up_bundled_databases(app.handle(), Arc::clone(&app.state::<Arc<App>>()));
             // Phones and tablets have no folders to choose from: games live
             // in one database inside the app's own storage.
             if cfg!(mobile) {

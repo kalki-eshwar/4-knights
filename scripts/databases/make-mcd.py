@@ -4,6 +4,11 @@
 Reads PGN on standard input and writes the games to keep on standard output:
 
   python3 scripts/databases/make-mcd.py < ocd.pgn > mcd.pgn
+  python3 scripts/databases/make-mcd.py --free < ocd.pgn > mcd.pgn
+
+With `--free`, only games whose License tag is a free licence that allows
+sharing (CC-BY-SA-4.0, the Lichess broadcasts) are kept. That is the MCD that
+ships with 4Knights; the full cut is for private use.
 
 The Masters Chess Database (MCD) is every over-the-board game in which both
 players were rated 2300 or more, plus the games from before ratings existed
@@ -14,6 +19,7 @@ including Source and License.
 """
 import sys
 
+FREE_LICENSES = {"CC-BY-SA-4.0"}
 MIN_ELO = 2300
 LAST_UNRATED_YEAR = 1969
 
@@ -25,7 +31,9 @@ def number(tags, name):
         return None
 
 
-def keep(tags):
+def keep(tags, free_only=False):
+    if free_only and tags.get("License") not in FREE_LICENSES:
+        return False
     if tags.get("Source") == "ajedrez_correspondence":
         return False
     white, black = number(tags, "WhiteElo"), number(tags, "BlackElo")
@@ -38,6 +46,7 @@ def keep(tags):
 
 
 def main():
+    free_only = "--free" in sys.argv[1:]
     out = sys.stdout
     seen = kept = 0
     tags, block = {}, []
@@ -46,7 +55,7 @@ def main():
         nonlocal seen, kept, tags, block
         if block:
             seen += 1
-            if keep(tags):
+            if keep(tags, free_only):
                 kept += 1
                 out.write("".join(block))
             if seen % 500_000 == 0:

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
 import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
+import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
 import { Icon } from '../components/Icon';
 import { describeProgress } from '../importProgress';
 import type { GameHeader, GameJson, ImportProgress, ImportReport, SearchReport } from '../types';
@@ -88,6 +89,7 @@ function args(f: Filters, offset: number) {
 
 export function DatabaseView({ shell }: { shell: Shell }) {
   const { db } = shell;
+  const masters = useCatalog().list.find((e) => e.installed && e.path) ?? null;
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [report, setReport] = useState<SearchReport | null>(null);
   const [searching, setSearching] = useState(false);
@@ -274,6 +276,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             <span className="muted small">Start empty, then import PGN files.</span>
           </button>
         </div>
+        <BundledDatabases shell={shell} />
       </div>
     );
   }
@@ -298,7 +301,10 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>{db.name}</h1>
+          <h1>
+            {db.name}
+            {db.read_only && <span className="badge"> Read-only</span>}
+          </h1>
           <p className="muted small" title={db.path}>
             {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()}{' '}
             events
@@ -308,9 +314,16 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           </p>
         </div>
         <div className="head-actions">
-          <button className="button primary" onClick={importPgn} disabled={!!importing}>
-            <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
-          </button>
+          {!db.read_only && (
+            <button className="button primary" onClick={importPgn} disabled={!!importing}>
+              <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
+            </button>
+          )}
+          {masters && masters.path !== db.path && (
+            <button className="button" onClick={() => void shell.switchDatabase(masters.path as string)}>
+              <Icon name="database" /> {masters.name}
+            </button>
+          )}
           {!isMobile && (
             <button className="button" onClick={shell.openDatabase}>
               <Icon name="folder" /> Open another
