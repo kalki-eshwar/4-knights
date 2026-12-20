@@ -2887,3 +2887,15 @@ tbody tr:hover td {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+
+.engine-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.engine-choice select {
+  max-width: 100%;
+}

@@ -155,7 +155,11 @@ export async function pickNewFolder(title: string, defaultName: string): Promise
 export async function pickFile(title: string, name: string, extensions: string[]): Promise<string | null> {
   if (inDesktopApp) {
     const { open } = await import('@tauri-apps/plugin-dialog');
-    const picked = await open({ title, multiple: false, filters: [{ name, extensions }] });
+    const picked = await open({
+      title,
+      multiple: false,
+      filters: extensions.length > 0 ? [{ name, extensions }] : undefined,
+    });
     return typeof picked === 'string' ? picked : null;
   }
   return window.prompt(`${title}\n\nFile path:`)?.trim() || null;

@@ -1,0 +1,385 @@
+//! External UCI engines (Stockfish, Lc0, ...), run as separate programs.
+//!
+//! The engines are never linked into 4Knights: the user chooses a program,
+//! this talks to it over its standard input and output with the UCI
+//! protocol, and the program keeps its own licence (several are GPL). One
+//! engine stays running between analyses, so its tables and network stay
+//! loaded.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use sq_engine::Score;
+
+/// How long an engine may take to answer `uci` and `isready`: networks
+/// load from disk first.
+const START_WAIT: Duration = Duration::from_secs(15);
+
+/// How long an engine may take to end a search once told to `stop`.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// One line of an analysis: the engine's thoughts on one candidate move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub multipv: u32,
+    pub depth: u32,
+    pub nodes: u64,
+    /// From the point of view of the side to move.
+    pub score: Score,
+    /// Moves in UCI notation.
+    pub pv: Vec<String>,
+}
+
+/// What a finished (or stopped) search found.
+#[derive(Debug)]
+pub struct Found {
+    /// The last report for each candidate line, best first.
+    pub lines: Vec<Info>,
+    pub best: Option<String>,
+    pub elapsed: Duration,
+}
+
+pub struct UciEngine {
+    path: PathBuf,
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    pub name: String,
+    /// Options the engine says it has.
+    options: Vec<String>,
+    multipv: u32,
+    /// A search was started and its `bestmove` has not been read yet.
+    searching: bool,
+}
+
+impl UciEngine {
+    /// Starts the program at `path` and says `uci` to it.
+    pub fn start(path: &Path) -> Result<UciEngine, String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a program.", path.display()));
+        }
+        let mut command = Command::new(path);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // The engine keeps its own files (networks, books) beside it.
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            command.current_dir(dir);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window.
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Could not start {}: {e}", path.display()))?;
+        let stdin = child.stdin.take().ok_or("The engine has no input.")?;
+        let stdout = child.stdout.take().ok_or("The engine has no output.")?;
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut engine = UciEngine {
+            path: path.to_owned(),
+            child,
+            stdin,
+            lines,
+            name: path
+                .file_stem()
+                .map_or_else(|| "UCI engine".into(), |n| n.to_string_lossy().into_owned()),
+            options: Vec::new(),
+            multipv: 1,
+            searching: false,
+        };
+        engine.handshake()?;
+        Ok(engine)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn handshake(&mut self) -> Result<(), String> {
+        self.send("uci")?;
+        let deadline = Instant::now() + START_WAIT;
+        loop {
+            let line = self.next_line(deadline).ok_or_else(|| {
+                format!(
+                    "{} did not answer `uci`. Is it a UCI chess engine?",
+                    self.path.display()
+                )
+            })?;
+            let line = line.trim();
+            if line == "uciok" {
+                break;
+            }
+            if let Some(name) = line.strip_prefix("id name ") {
+                self.name = name.trim().to_owned();
+            } else if let Some(rest) = line.strip_prefix("option name ") {
+                // "option name Hash type spin ..."
+                let name = rest.split(" type ").next().unwrap_or(rest);
+                self.options.push(name.trim().to_owned());
+            }
+        }
+        // The usual strength settings, where the engine has them.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if self.has_option("Threads") {
+            self.send(&format!(
+                "setoption name Threads value {}",
+                (threads / 2).max(1)
+            ))?;
+        }
+        if self.has_option("Hash") {
+            self.send("setoption name Hash value 256")?;
+        }
+        self.ready()
+    }
+
+    fn has_option(&self, name: &str) -> bool {
+        self.options.iter().any(|o| o == name)
+    }
+
+    fn send(&mut self, line: &str) -> Result<(), String> {
+        writeln!(self.stdin, "{line}")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|_| format!("{} has stopped.", self.name))
+    }
+
+    /// The next line the engine prints, or None at the deadline or when
+    /// the engine has gone.
+    fn next_line(&mut self, deadline: Instant) -> Option<String> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        self.lines.recv_timeout(wait).ok()
+    }
+
+    fn ready(&mut self) -> Result<(), String> {
+        self.send("isready")?;
+        let deadline = Instant::now() + START_WAIT;
+        loop {
+            match self.next_line(deadline) {
+                Some(l) if l.trim() == "readyok" => return Ok(()),
+                Some(_) => {}
+                None => return Err(format!("{} did not become ready.", self.name)),
+            }
+        }
+    }
+
+    /// Ends the search in progress, if there is one, and waits for its
+    /// `bestmove`.
+    fn finish_search(&mut self) -> Result<(), String> {
+        if !self.searching {
+            return Ok(());
+        }
+        self.send("stop")?;
+        let deadline = Instant::now() + STOP_WAIT;
+        while let Some(line) = self.next_line(deadline) {
+            if line.starts_with("bestmove") {
+                self.searching = false;
+                return Ok(());
+            }
+        }
+        Err(format!("{} would not stop searching.", self.name))
+    }
+
+    /// Looks at the position for `movetime`, or until `stop` is set, with
+    /// `multipv` candidate lines. `position` is a UCI `position` command
+    /// body, such as `fen <FEN> moves e2e4 e7e5`.
+    pub fn analyse(
+        &mut self,
+        position: &str,
+        multipv: u32,
+        movetime: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Found, String> {
+        self.finish_search()?;
+        if multipv != self.multipv && self.has_option("MultiPV") {
+            self.send(&format!("setoption name MultiPV value {multipv}"))?;
+            self.multipv = multipv;
+        }
+        // Anything left over from before belongs to no search now.
+        while self.lines.try_recv().is_ok() {}
+        self.send(&format!("position {position}"))?;
+        self.send(&format!("go movetime {}", movetime.as_millis().max(1)))?;
+        self.searching = true;
+        let started = Instant::now();
+        let mut latest: Vec<Info> = Vec::new();
+        let best;
+        let mut stopped = false;
+        // The engine should end by itself at `movetime`; this is for one
+        // that does not.
+        let mut deadline = started + movetime + STOP_WAIT;
+        loop {
+            if !stopped && stop.load(Ordering::Relaxed) {
+                stopped = true;
+                self.send("stop")?;
+                deadline = deadline.min(Instant::now() + STOP_WAIT);
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(15));
+            match self.lines.recv_timeout(wait) {
+                Ok(line) => {
+                    if let Some(info) = parse_info(&line) {
+                        let slot = info.multipv as usize - 1;
+                        if latest.len() <= slot {
+                            latest.resize(slot + 1, info.clone());
+                        }
+                        // A line of shallower depth than one already seen
+                        // is not news (engines report each depth in turn).
+                        if info.depth >= latest[slot].depth || latest[slot].pv.is_empty() {
+                            latest[slot] = info;
+                        }
+                    } else if let Some(rest) = line.trim().strip_prefix("bestmove") {
+                        best = rest
+                            .split_whitespace()
+                            .next()
+                            .filter(|m| *m != "(none)" && *m != "0000")
+                            .map(str::to_owned);
+                        self.searching = false;
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!("{} did not finish its search.", self.name));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(format!("{} has stopped.", self.name));
+                }
+            }
+        }
+        latest.retain(|i| !i.pv.is_empty());
+        Ok(Found {
+            lines: latest,
+            best,
+            elapsed: started.elapsed(),
+        })
+    }
+}
+
+impl Drop for UciEngine {
+    fn drop(&mut self) {
+        let _ = writeln!(self.stdin, "quit");
+        let _ = self.stdin.flush();
+        // Given a moment to leave by itself, then made to.
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Reads an `info` line that carries a score and a line of play, such as
+/// `info depth 18 seldepth 24 multipv 2 score cp 31 nodes 1234567 nps 2000000 pv e2e4 e7e5`.
+/// Other lines (`info string ...`, `currmove`, bounds that are not exact)
+/// give None.
+pub fn parse_info(line: &str) -> Option<Info> {
+    let mut words = line.split_whitespace();
+    if words.next()? != "info" {
+        return None;
+    }
+    let mut info = Info {
+        multipv: 1,
+        depth: 0,
+        nodes: 0,
+        score: Score::Cp(0),
+        pv: Vec::new(),
+    };
+    let mut scored = false;
+    while let Some(word) = words.next() {
+        match word {
+            "depth" => info.depth = words.next()?.parse().ok()?,
+            "multipv" => info.multipv = words.next()?.parse::<u32>().ok()?.max(1),
+            "nodes" => info.nodes = words.next()?.parse().ok()?,
+            "score" => {
+                let kind = words.next()?;
+                let value: i32 = words.next()?.parse().ok()?;
+                info.score = match kind {
+                    "cp" => Score::Cp(value),
+                    "mate" => Score::Mate(value),
+                    _ => return None,
+                };
+                scored = true;
+            }
+            // A bound is a guess, not the engine's answer for the move.
+            "lowerbound" | "upperbound" => return None,
+            "string" => return None,
+            "pv" => {
+                info.pv = words.map(str::to_owned).collect();
+                break;
+            }
+            _ => {}
+        }
+    }
+    (scored && !info.pv.is_empty()).then_some(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stockfish_info_line_is_read() {
+        let i = parse_info(
+            "info depth 18 seldepth 24 multipv 2 score cp -31 nodes 1234567 nps 2000000 \
+             hashfull 12 tbhits 0 time 617 pv e7e5 g1f3 b8c6",
+        )
+        .unwrap();
+        assert_eq!((i.depth, i.multipv, i.nodes), (18, 2, 1_234_567));
+        assert_eq!(i.score, Score::Cp(-31));
+        assert_eq!(i.pv, ["e7e5", "g1f3", "b8c6"]);
+    }
+
+    #[test]
+    fn mates_are_read_and_the_first_line_is_the_default() {
+        let i = parse_info("info depth 30 score mate -3 nodes 9 pv h4h2").unwrap();
+        assert_eq!(i.score, Score::Mate(-3));
+        assert_eq!(i.multipv, 1);
+    }
+
+    #[test]
+    fn lines_without_an_answer_are_skipped() {
+        for line in [
+            "info string NNUE evaluation using nn-1234.nnue",
+            "info depth 5 currmove e2e4 currmovenumber 1",
+            "info depth 12 score cp 20 lowerbound nodes 5 pv e2e4",
+            "info depth 12 score cp 20 upperbound nodes 5 pv e2e4",
+            "info depth 12 score cp 20 nodes 5",
+            "bestmove e2e4 ponder e7e5",
+            "readyok",
+        ] {
+            assert_eq!(parse_info(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_junk_numbers_is_skipped_not_a_panic() {
+        assert_eq!(parse_info("info depth x score cp 1 pv e2e4"), None);
+        assert_eq!(parse_info("info depth 3 score cp"), None);
+        assert_eq!(
+            parse_info("info multipv 0 depth 3 score cp 1 pv e2e4")
+                .unwrap()
+                .multipv,
+            1
+        );
+    }
+}

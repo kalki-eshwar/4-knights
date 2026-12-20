@@ -69,6 +69,13 @@ pub struct AnalyseArgs {
     pub start_fen: Option<String>,
     #[serde(default)]
     pub moves: Vec<String>,
+    /// Full path of an external UCI engine to use instead of the built-in
+    /// one.
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// How many candidate lines an external engine reports (1 to 5).
+    #[serde(default)]
+    pub lines: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +301,22 @@ pub struct AnalysisJson {
     pub ms: f64,
     pub best_uci: Option<String>,
     pub best_san: Option<String>,
+    pub pv_uci: Vec<String>,
+    pub pv_san: Vec<String>,
+    /// Which engine answered.
+    pub engine: String,
+    /// The candidate lines, best first; the fields above are the first.
+    pub lines: Vec<AnalysisLine>,
+}
+
+/// One candidate line of an analysis.
+#[derive(Serialize)]
+pub struct AnalysisLine {
+    pub cp: Option<i32>,
+    pub mate: Option<i32>,
+    pub text: String,
+    pub depth: u32,
+    pub nodes: u64,
     pub pv_uci: Vec<String>,
     pub pv_san: Vec<String>,
 }

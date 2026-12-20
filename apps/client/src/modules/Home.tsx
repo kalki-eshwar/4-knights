@@ -9,7 +9,6 @@ const ROADMAP: { icon: IconName; title: string; text: string }[] = [
   { icon: 'globe', title: 'Tournaments', text: 'Arenas and Swiss events on the game server, with live standings.' },
   { icon: 'cloud', title: 'Cloud sync', text: 'Databases, repertoires and training progress shared across PC, mobile and web.' },
   { icon: 'phone', title: 'Board scanning', text: 'Photograph a board or a book diagram and carry on from that position.' },
-  { icon: 'cpu', title: 'More engines', text: 'Run external UCI engines alongside the built-in one, with multi-line analysis.' },
 ];
 
 export function Home({ shell }: { shell: Shell }) {

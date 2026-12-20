@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
-import { call, inMobileApp } from '../api';
+import { call, inMobileApp, pickFile } from '../api';
 import { evalText, moveLabel, samePosition, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { Icon } from '../components/Icon';
@@ -45,6 +45,11 @@ export function Analysis({ shell, line, version, active }: Props) {
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine', true));
   const [analysis, setAnalysis] = useState<{ fen: string; result: AnalysisJson; final: boolean } | null>(null);
   const [fenInput, setFenInput] = useState('');
+  // Other UCI engines the user has added (desktop app), the one in use ('' is
+  // the built-in engine) and how many candidate lines to ask it for.
+  const [engines, setEngines] = useState<ExternalEngine[]>(() => storageGet('sq.engines', []));
+  const [engineUse, setEngineUse] = useState(() => storageGet('sq.engine.use', ''));
+  const [engineLines, setEngineLines] = useState(() => storageGet('sq.engine.lines', 1));
   const request = useRef(0);
   // The right-hand pane shows the opening tree or the games that reached
   // this position.
@@ -103,6 +108,33 @@ export function Analysis({ shell, line, version, active }: Props) {
     }
   }, [fen, startFen, ply, shell.db]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const canAddEngines = shell.info?.external_engines === true;
+  const chosenEngine = canAddEngines && engines.some((e) => e.path === engineUse) ? engineUse : '';
+
+  useEffect(() => {
+    storageSet('sq.engines', engines);
+    storageSet('sq.engine.use', engineUse);
+    storageSet('sq.engine.lines', engineLines);
+  }, [engines, engineUse, engineLines]);
+
+  /** Lets the user pick a UCI engine program, checks that it is one, and uses it. */
+  async function addEngine() {
+    try {
+      const path = await pickFile('Choose a UCI engine (for example Stockfish)', 'Engine', []);
+      if (!path) return;
+      const found = await call<{ name: string; path: string }>('engine_probe', { path });
+      setEngines((all) => [...all.filter((e) => e.path !== found.path), { name: found.name, path: found.path }]);
+      setEngineUse(found.path);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  function removeEngine() {
+    setEngines((all) => all.filter((e) => e.path !== engineUse));
+    setEngineUse('');
+  }
+
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
   useEffect(() => {
@@ -117,11 +149,23 @@ export function Analysis({ shell, line, version, active }: Props) {
       ] as const) {
         try {
           // The moves that led here let the engine see repetitions.
-          const result = await call<AnalysisJson>('analyse', { fen, ms, start_fen: startFen, moves: line });
+          const result = await call<AnalysisJson>('analyse', {
+            fen,
+            ms,
+            start_fen: startFen,
+            moves: line,
+            ...(chosenEngine ? { engine: chosenEngine, lines: engineLines } : {}),
+          });
           if (cancelled) return;
           setAnalysis({ fen, result, final });
           if (result.mate === 0 || result.best_uci === null) return;
-        } catch {
+        } catch (e) {
+          if (!cancelled && chosenEngine) {
+            // Say why the engine did not answer, and go back to the
+            // built-in one rather than leave the panel thinking.
+            shell.notify((e as Error).message, 'error');
+            setEngineUse('');
+          }
           return;
         }
       }
@@ -130,7 +174,7 @@ export function Analysis({ shell, line, version, active }: Props) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fen, engineOn, active]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fen, engineOn, active, chosenEngine, engineLines]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = analysis?.fen === fen ? analysis : null;
 
@@ -439,13 +483,50 @@ export function Analysis({ shell, line, version, active }: Props) {
         <div className="panel">
           <div className="panel-head">
             <strong>
-              <Icon name="cpu" /> {shell.info?.engine ?? 'Engine'}
+              <Icon name="cpu" /> {current?.result.engine ?? shell.info?.engine ?? 'Engine'}
             </strong>
             <label className="switch">
               <input type="checkbox" checked={engineOn} onChange={(e) => setEngineOn(e.target.checked)} />
               <span>{engineOn ? 'On' : 'Off'}</span>
             </label>
           </div>
+          {engineOn && canAddEngines && (
+            <div className="engine-choice">
+              <select
+                aria-label="Engine"
+                value={chosenEngine}
+                onChange={(e) => setEngineUse(e.target.value)}
+              >
+                <option value="">Built-in engine</option>
+                {engines.map((e) => (
+                  <option key={e.path} value={e.path}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+              {chosenEngine && (
+                <select
+                  aria-label="Lines"
+                  value={engineLines}
+                  onChange={(e) => setEngineLines(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n} {n === 1 ? 'line' : 'lines'}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button className="button ghost" onClick={addEngine} title="Add a UCI engine such as Stockfish">
+                Add engine…
+              </button>
+              {chosenEngine && (
+                <button className="button ghost" onClick={removeEngine} title="Forget this engine">
+                  Remove
+                </button>
+              )}
+            </div>
+          )}
           {engineOn &&
             (current ? (
               <div className="engine">
@@ -474,6 +555,25 @@ export function Analysis({ shell, line, version, active }: Props) {
                     ))}
                   </p>
                 )}
+                {(current.result.lines ?? []).slice(1).map((l, n) => (
+                  <p key={n} className="pv">
+                    <strong className="engine-score">{evalText(l.text, l.mate, fen)}</strong>{' '}
+                    {l.pv_san.map((san, i) => (
+                      <span key={i}>
+                        {(i === 0 || (turnOf(fen) === 'w') === (i % 2 === 0)) && (
+                          <span className="muted">{moveLabel(fen, i)} </span>
+                        )}
+                        {i === 0 ? (
+                          <button className="link" onClick={() => playMove(l.pv_uci[0])}>
+                            {san}
+                          </button>
+                        ) : (
+                          san
+                        )}{' '}
+                      </span>
+                    ))}
+                  </p>
+                ))}
                 {over && <p className="muted small">The game is over in this position.</p>}
               </div>
             ) : (
@@ -569,6 +669,12 @@ export function Analysis({ shell, line, version, active }: Props) {
       </div>
     </div>
   );
+}
+
+/** A UCI engine program the user has added. */
+interface ExternalEngine {
+  name: string;
+  path: string;
 }
 
 /** Games listed for a position. */

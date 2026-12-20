@@ -46,7 +46,17 @@ dependencies (no GPL/AGPL/LGPL code linked into the product).
 | `apps/server` | `sq-server`, the online play server: accounts, seeks and challenges, server-checked moves and clocks, Glicko-2 ratings, chat, spectators. One WebSocket per client; SQLite storage. |
 | `.github/workflows/build.yml` | CI: tests, lints and licence checks, then builds for every platform. |
 
-Planned next: cloud sync and external UCI engines.
+**Other chess engines (desktop app).** In Analysis, *Add engine…* takes any UCI engine program
+(Stockfish, Lc0 and so on) you have installed. 4Knights runs it as a separate program and talks to
+it over the UCI protocol; it never bundles or links an engine, so each keeps its own licence. The
+engine can report up to five candidate lines. Phones cannot run other programs, and `sq serve`
+does not offer this, because it would let anything that can reach its port start a program.
+
+**Search by position.** *Search database* on the Analysis board lists the games that reached the
+position on the board (the first 40 plies use the position index; later ones read every game);
+clicking one opens it at that move. The Database screen's search takes a FEN as well.
+
+Planned next: cloud sync.
 
 ## Build and test
 

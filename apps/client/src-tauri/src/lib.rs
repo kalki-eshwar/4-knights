@@ -103,11 +103,22 @@ fn open_phone_database(handle: &tauri::AppHandle, app: &App) -> Result<(), Strin
     app.open_database(&dir.display().to_string()).map(drop)
 }
 
+/// The application state. Only the desktop app may run other chess engines
+/// (programs the user picks); phones cannot, and `sq serve` does not offer it
+/// to whatever can reach its port.
+fn desktop_app() -> App {
+    let app = App::new();
+    if cfg!(desktop) {
+        app.allow_external_engines();
+    }
+    app
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(App::new()))
+        .manage(Arc::new(desktop_app()))
         .manage(Arc::new(Startup::default()))
         .setup(|app| {
             let startup = Arc::clone(&app.state::<Arc<Startup>>());

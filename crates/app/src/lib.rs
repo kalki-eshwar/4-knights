@@ -6,6 +6,7 @@
 
 mod puzzles;
 mod types;
+mod uci;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -64,6 +65,11 @@ pub struct App {
     /// How far the import in progress has got, read by `import_progress`
     /// while the import itself holds the database.
     import: Mutex<ImportProgress>,
+    /// The external UCI engine kept running between analyses.
+    uci: Mutex<Option<uci::UciEngine>>,
+    /// Whether external engines may be started: only where the user
+    /// chose to (the desktop app), since it means running a program.
+    engines_allowed: AtomicBool,
 }
 
 struct ImportGuard<'a>(&'a Mutex<ImportProgress>);
@@ -278,6 +284,20 @@ fn score_json(score: Score, turn: Color) -> (Option<i32>, Option<i32>, String) {
     }
 }
 
+/// A line of play in UCI notation as UCI and SAN lists, cut at the first
+/// move that is not legal (an engine's mistake must not be shown as chess).
+fn pv_lines(pos: &Position, pv: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut p = pos.clone();
+    let (mut uci, mut san) = (Vec::new(), Vec::new());
+    for text in pv {
+        let Ok(m) = p.parse_uci(text) else { break };
+        uci.push(p.uci(m));
+        san.push(p.san(m));
+        p.play(m);
+    }
+    (uci, san)
+}
+
 /// Replays `moves` (UCI) from `start`, returning every position on the way.
 fn replay(start_fen: &str, moves: &[String]) -> Result<Vec<Position>, String> {
     let mut positions = vec![fen_position(start_fen)?];
@@ -392,6 +412,7 @@ impl App {
                 to_json(self.import_pgn(&a.path)?)
             }
             "import_progress" => to_json(lock(&self.import).clone()),
+            "engine_probe" => self.engine_probe(parse(args)?),
             "import_pgn_text" => {
                 let a: TextArgs = parse(args)?;
                 to_json(self.import_pgn_text(&a.name, &a.text)?)
@@ -447,6 +468,7 @@ impl App {
                 .map(|(i, (name, ..))| json!({ "level": i + 1, "name": name }))
                 .collect::<Vec<_>>(),
             "online_play": true,
+            "external_engines": self.require_engines().is_ok(),
             "start_fen": Position::STARTPOS_FEN,
         })
     }
@@ -580,6 +602,32 @@ impl App {
         let _busy = self.busy("catching up with changes");
         db.refresh().map_err(|e| e.to_string())?;
         App::db_info(db).map(Some)
+    }
+
+    /// Lets analyses run external UCI engines. Not done by default: an engine
+    /// is a program on this computer, started on the caller's say-so.
+    pub fn allow_external_engines(&self) {
+        self.engines_allowed.store(true, Ordering::Relaxed);
+    }
+
+    fn require_engines(&self) -> Result<(), String> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err("Phones and tablets cannot run other chess engines.".into());
+        }
+        if self.engines_allowed.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err("Other chess engines can only be used in the desktop app.".into())
+        }
+    }
+
+    /// Starts the program at `path` as a UCI engine to see that it is one,
+    /// and returns its name.
+    fn engine_probe(&self, a: PathArgs) -> Result<Value, String> {
+        self.require_engines()?;
+        let path = full_path(&a.path)?;
+        let engine = uci::UciEngine::start(&path)?;
+        Ok(json!({ "name": engine.name, "path": path.display().to_string() }))
     }
 
     /// Marks an import of `file` as begun; the progress is cleared when the
@@ -784,29 +832,41 @@ impl App {
         if let Some(previous) = lock(&self.analysis).replace(Arc::clone(&stop)) {
             previous.store(true, Ordering::Relaxed);
         }
+        // Earlier positions of the game, when they lead to this one.
+        let line: Option<Vec<Position>> = a.start_fen.as_ref().and_then(|start| {
+            replay(start, &a.moves)
+                .ok()
+                .filter(|ps| ps.last().is_some_and(|p| p.hash() == pos.hash()))
+        });
+        if let Some(path) = a.engine.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            let position = match (&line, &a.start_fen) {
+                (Some(_), Some(start)) => format!("fen {start} moves {}", a.moves.join(" ")),
+                _ => format!("fen {}", pos.to_fen()),
+            };
+            return self.analyse_with_engine(&a, &pos, path, &position, &stop);
+        }
         let limits = Limits {
             depth: 64,
             time: Some(Duration::from_millis(a.ms.unwrap_or(700).clamp(50, 30_000))),
             nodes: None,
             stop: Some(stop),
         };
-        // Earlier positions of the game, when they lead to this one.
-        let history: Vec<u64> = match &a.start_fen {
-            Some(start) => replay(start, &a.moves)
-                .ok()
-                .filter(|ps| ps.last().is_some_and(|p| p.hash() == pos.hash()))
-                .map(|ps| ps.iter().map(Position::hash).collect())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
+        let history: Vec<u64> = line
+            .map(|ps| ps.iter().map(Position::hash).collect())
+            .unwrap_or_default();
         let info = search(&pos, &history, &limits);
         let (cp, mate, text) = score_json(info.score, pos.turn());
-        let mut p = pos.clone();
-        let mut pv_san = Vec::new();
-        for &m in &info.pv {
-            pv_san.push(p.san(m));
-            p.play(m);
-        }
+        let pv: Vec<String> = info.pv.iter().map(|&m| pos.uci(m)).collect();
+        let (pv_uci, pv_san) = pv_lines(&pos, &pv);
+        let first = AnalysisLine {
+            cp,
+            mate,
+            text: text.clone(),
+            depth: info.depth,
+            nodes: info.nodes,
+            pv_uci: pv_uci.clone(),
+            pv_san: pv_san.clone(),
+        };
         Ok(AnalysisJson {
             cp,
             mate,
@@ -816,16 +876,85 @@ impl App {
             ms: info.elapsed.as_secs_f64() * 1e3,
             best_uci: info.best.map(|m| pos.uci(m)),
             best_san: info.best.map(|m| pos.san(m)),
-            pv_uci: info
-                .pv
-                .iter()
-                .scan(pos.clone(), |p, &m| {
-                    let u = p.uci(m);
-                    p.play(m);
-                    Some(u)
-                })
-                .collect(),
+            pv_uci,
             pv_san,
+            engine: "Built-in engine".into(),
+            lines: vec![first],
+        })
+    }
+
+    /// An analysis by an external UCI engine, started the first time and
+    /// kept for the next.
+    fn analyse_with_engine(
+        &self,
+        a: &AnalyseArgs,
+        pos: &Position,
+        path: &str,
+        position: &str,
+        stop: &AtomicBool,
+    ) -> Result<AnalysisJson, String> {
+        self.require_engines()?;
+        let path = full_path(path)?;
+        let ms = a.ms.unwrap_or(700).clamp(50, 60_000);
+        let wanted = a.lines.unwrap_or(1).clamp(1, 5);
+        // A newer analysis has told this one to stop; it gets the engine
+        // when this has let go of it.
+        let mut guard = lock(&self.uci);
+        if guard.as_ref().is_none_or(|e| e.path() != path) {
+            *guard = None;
+            *guard = Some(uci::UciEngine::start(&path)?);
+        }
+        let engine = guard.as_mut().ok_or("The engine is not running.")?;
+        let name = engine.name.clone();
+        let found = match engine.analyse(position, wanted, Duration::from_millis(ms), stop) {
+            Ok(f) => f,
+            Err(e) => {
+                // An engine that failed is started afresh next time.
+                *guard = None;
+                return Err(e);
+            }
+        };
+        drop(guard);
+        let lines: Vec<AnalysisLine> = found
+            .lines
+            .iter()
+            .map(|i| {
+                let (cp, mate, text) = score_json(i.score, pos.turn());
+                let (pv_uci, pv_san) = pv_lines(pos, &i.pv);
+                AnalysisLine {
+                    cp,
+                    mate,
+                    text,
+                    depth: i.depth,
+                    nodes: i.nodes,
+                    pv_uci,
+                    pv_san,
+                }
+            })
+            .collect();
+        let best_uci = found
+            .best
+            .clone()
+            .filter(|m| pos.parse_uci(m).is_ok())
+            .or_else(|| lines.first().and_then(|l| l.pv_uci.first().cloned()));
+        let best_san = best_uci
+            .as_deref()
+            .and_then(|m| pos.parse_uci(m).ok())
+            .map(|m| pos.san(m));
+        let top = lines.first();
+        Ok(AnalysisJson {
+            cp: top.map_or(Some(0), |l| l.cp),
+            mate: top.and_then(|l| l.mate),
+            text: top.map_or_else(|| "0.00".into(), |l| l.text.clone()),
+            depth: found.lines.first().map_or(0, |i| i.depth),
+            nodes: found.lines.iter().map(|i| i.nodes).sum(),
+            ms: found.elapsed.as_secs_f64() * 1e3,
+            best_uci,
+            best_san,
+            pv_uci: top.map(|l| l.pv_uci.clone()).unwrap_or_default(),
+            pv_san: top.map(|l| l.pv_san.clone()).unwrap_or_default(),
+            engine: name,
+            lines,
         })
     }
 
@@ -1164,6 +1293,67 @@ mod tests {
         .unwrap();
         let took = first.join().unwrap();
         assert!(took < Duration::from_secs(3), "first analysis ran {took:?}");
+    }
+
+    /// A stand-in UCI engine: a shell script that answers like Stockfish
+    /// would, so the whole path (start, handshake, search, lines) is run.
+    #[cfg(unix)]
+    fn fake_engine(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fakefish");
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+while read line; do
+  case "$line" in
+    uci) echo "id name FakeFish 1"; echo "option name Hash type spin default 16 min 1 max 1024"; echo "option name MultiPV type spin default 1 min 1 max 5"; echo uciok;;
+    isready) echo readyok;;
+    go*) echo "info depth 9 multipv 1 score cp 25 nodes 1000 pv e2e4 e7e5 g1f3"
+         echo "info depth 9 multipv 2 score cp 10 nodes 1000 pv d2d4 d7d5 nonsense"
+         echo "bestmove e2e4 ponder e7e5";;
+    quit) exit 0;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_external_uci_engine_analyses_when_allowed() {
+        let dir = std::env::temp_dir().join(format!("sq-uci-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = fake_engine(&dir);
+        let app = App::new();
+        let ask = |app: &App| {
+            app.call(
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "ms": 100, "lines": 2,
+                        "engine": engine.display().to_string() }),
+            )
+        };
+        // Refused until the desktop app says external engines are fine.
+        assert!(ask(&app).unwrap_err().contains("desktop app"));
+        app.allow_external_engines();
+        let r = ask(&app).unwrap();
+        assert_eq!(r["engine"], "FakeFish 1");
+        assert_eq!(r["best_san"], "e4");
+        assert_eq!(r["cp"], 25);
+        assert_eq!(r["pv_san"], json!(["e4", "e5", "Nf3"]));
+        // The second line's illegal move is cut, not shown.
+        assert_eq!(r["lines"][1]["pv_san"], json!(["d4", "d5"]));
+        // The same engine answers again without restarting.
+        assert_eq!(ask(&app).unwrap()["engine"], "FakeFish 1");
+        // A program that is not an engine is reported, not hung on.
+        let err = app
+            .call("engine_probe", json!({ "path": "/bin/echo" }))
+            .unwrap_err();
+        assert!(err.contains("UCI") || err.contains("uci"), "{err}");
+        drop(app);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

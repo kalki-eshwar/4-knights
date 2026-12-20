@@ -12,6 +12,8 @@ export interface Info {
   engine: string;
   bot_levels: { level: number; name: string }[];
   online_play: boolean;
+  /** Whether other UCI engines can be run (the desktop app). */
+  external_engines?: boolean;
   start_fen: string;
 }
 
@@ -155,6 +157,20 @@ export interface Analysis {
   ms: number;
   best_uci: string | null;
   best_san: string | null;
+  pv_uci: string[];
+  pv_san: string[];
+  /** Which engine answered. */
+  engine?: string;
+  /** Candidate lines, best first. */
+  lines?: AnalysisLine[];
+}
+
+export interface AnalysisLine {
+  cp: number | null;
+  mate: number | null;
+  text: string;
+  depth: number;
+  nodes: number;
   pv_uci: string[];
   pv_san: string[];
 }
