@@ -413,7 +413,8 @@ impl App {
             }
             "save_text" => {
                 let a: SaveArgs = parse(args)?;
-                std::fs::write(&a.path, a.text).map_err(|e| format!("Could not save {}: {e}", a.path))?;
+                std::fs::write(&a.path, a.text)
+                    .map_err(|e| format!("Could not save {}: {e}", a.path))?;
                 Ok(Value::Null)
             }
             "import_progress" => to_json(lock(&self.import).clone()),
