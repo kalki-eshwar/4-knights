@@ -26,6 +26,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
+# Mozilla's list of trusted certificate authorities, which the app's content
+# downloader checks HTTPS against. The list is data under the Community Data
+# License Agreement Permissive 2.0, which only asks that its terms go with it.
+exceptions = [
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 multiple-versions = "warn"

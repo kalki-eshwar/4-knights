@@ -20,6 +20,10 @@ for other people, the AGPL asks you to offer them your modified source.
 - **Rust and JavaScript libraries** are used under permissive licences (MIT,
   Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense) and MPL-2.0. `deny.toml`
   keeps the list in check; `cargo deny check licenses` and `npm ls` show it.
+- **Mozilla's list of certificate authorities** (the `webpki-roots` and
+  `webpki-root-certs` crates), which the app checks HTTPS downloads against,
+  under the Community Data License Agreement Permissive 2.0
+  (https://cdla.dev/permissive-2-0/).
 - **Fonts**: Host Grotesk, under the SIL Open Font License 1.1.
 - **Stockfish 19** is part of 4Knights (`crates/stockfish`), under the GNU GPL
   version 3 or later, which the AGPL can be combined with. Copyright (C)

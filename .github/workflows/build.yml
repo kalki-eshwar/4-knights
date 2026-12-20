@@ -251,7 +251,8 @@ jobs:
   release:
     name: Release
     needs: [desktop, android, ios]
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    # Not when the tests failed and no build ran: there is nothing to publish.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.desktop.result != 'skipped' || needs.android.result != 'skipped' || needs.ios.result != 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

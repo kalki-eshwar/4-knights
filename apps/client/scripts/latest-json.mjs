@@ -3,10 +3,16 @@
 //   node latest-json.mjs <assets folder> <tag> <owner/repo> [notes file]
 // Prints nothing and writes nothing when no signed packages are there (the
 // update key is not set up), so releases still work without it.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const [dir, tag, repo, notesFile] = process.argv.slice(2);
+if (!existsSync(dir)) {
+  // No build job left anything (they failed or were skipped): the publish
+  // step says so; this is not the place to fail.
+  console.log(`No ${dir} folder: no builds to make latest.json from.`);
+  process.exit(0);
+}
 const files = readdirSync(dir, { recursive: true }).map(String);
 const base = (f) => f.split('/').pop();
 
