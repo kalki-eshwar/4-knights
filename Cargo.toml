@@ -11,6 +11,9 @@ publish = false
 # Fast enough to run deep perft and import tests in debug builds.
 [profile.dev]
 opt-level = 1
+# Line numbers for backtraces, not full debug symbols: they made `target/`
+# (and every test binary in it) tens of gigabytes.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3

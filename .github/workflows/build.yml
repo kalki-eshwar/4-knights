@@ -275,19 +275,22 @@ jobs:
           name: 4-knights-iOS-Simulator
           path: 4-knights-ios-simulator.zip
 
-  # Pushing a tag like v0.1.0 gathers whatever the build jobs produced into a
-  # release, so installers can be downloaded from the Releases page.
+  # Pushing a tag like v0.1.0 publishes a release as soon as the desktop
+  # installers are built (and latest.json, which is what the apps' updater
+  # reads); the phone builds, which take longer and may fail on their own, are
+  # added to that release afterwards, by the next job.
   release:
     name: Release
-    needs: [desktop, android, ios]
+    needs: [desktop]
     # Not when the tests failed and no build ran: there is nothing to publish.
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.desktop.result != 'skipped' || needs.android.result != 'skipped' || needs.ios.result != 'skipped') }}
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.desktop.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v6
         with:
+          pattern: 4-knights-{Windows,Linux,macOS}
           path: assets
           merge-multiple: true
       # The file the apps' updater reads (only when the update key signed the builds).
@@ -311,6 +314,38 @@ jobs:
             echo "No builds to publish" >&2
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
-            --repo "$GITHUB_REPOSITORY" --title "4Knights $GITHUB_REF_NAME" \
-            --notes-file "source/apps/client/release-notes/${GITHUB_REF_NAME#v}.md"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A re-run: the release is there already.
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --title "4Knights $GITHUB_REF_NAME" \
+              --notes-file "source/apps/client/release-notes/${GITHUB_REF_NAME#v}.md"
+          fi
+
+  # Adds the phone builds to the release once they are done. A phone build
+  # that failed or is not wanted does not hold the release back: it is
+  # already out, and this job adds whatever succeeded.
+  release-phones:
+    name: Release (phones)
+    needs: [release, android, ios]
+    if: ${{ !cancelled() && needs.release.result == 'success' && (needs.android.result == 'success' || needs.ios.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: 4-knights-{Android,iOS-Simulator}
+          path: assets
+          merge-multiple: true
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -d '' files < <(find assets -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No phone builds to add"
+            exit 0
+          fi
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

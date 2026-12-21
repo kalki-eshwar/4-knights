@@ -224,6 +224,13 @@ store upload, as stores do not allow changing it later. Changing it also
 moves where the desktop app keeps its data, and the Android package
 (`src-tauri/gen/android/app/src/main/java/...`) has to move with it.
 
+### Releasing
+
+Push a tag `v*` (after writing its release notes, below). The release appears
+as soon as the Windows, Linux and macOS builds are done, with `latest.json`;
+the Android and iOS builds are added to it when they finish, and one that
+fails does not hold the release back.
+
 ### Release notes
 
 Every release has notes, written before the tag: `apps/client/release-notes/<version>.md`
