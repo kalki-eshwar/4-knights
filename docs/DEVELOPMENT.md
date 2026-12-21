@@ -240,6 +240,13 @@ store upload, as stores do not allow changing it later. Changing it also
 moves where the desktop app keeps its data, and the Android package
 (`src-tauri/gen/android/app/src/main/java/...`) has to move with it.
 
+### Opening books, repertoire and Lichess
+
+- **Books** (`src/books.ts`) are `4knights-book` JSON: positions by the first four FEN fields, each with its moves, game counts and weights. The Masters book is `src/data/masters-book.json`, built from the Masters Chess Database with `scripts/make-book.mjs` (point `sq serve --db` at the database, then `node scripts/make-book.mjs "Masters" apps/client/src/data/masters-book.json 20 4 40`). It is registered in `src/data/builtinBooks.ts` and read the first time a screen asks for books, so it costs nothing at start-up. Books a user makes or loads are kept in local storage; the built-in one is not.
+- **The trainer** (`modules/Trainer.tsx`, `modules/BookTrainer.tsx`) either drills the lines of the repertoire or plays against a book: `pickBookMove` chooses the other side's reply in proportion to games played, and any book move is right.
+- **The repertoire** (`modules/Repertoire.tsx`, `components/LineBuilder.tsx`, `openingLines.ts`) adds named openings written in SAN (`shell/sanLine.ts` turns them into moves with the rules engine, so a typo is an error, not a silent wrong line) or builds a line beside a book.
+- **Lichess play** (`modules/Lichess.tsx`, `shell/lichessPlay.ts`, `shell/lichessGame.ts`) uses the Board API with a personal token the user pastes in (kept in local storage, sent only to lichess.org). The event stream announces games and challenges, each game has its own stream (`gameFull`, then `gameState`), moves are POSTed as UCI. Clocks are counted down from the time a state arrived. The desktop web view's content security policy (`src-tauri/tauri.conf.json`) must list every host the page fetches from.
+
 ### Releasing
 
 Push a tag `v*` (after writing its release notes, below). The release appears

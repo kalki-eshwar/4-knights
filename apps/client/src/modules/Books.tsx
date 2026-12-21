@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import type { Shell } from '../App';
 import { readTextFiles, saveText } from '../api';
-import { bookKey, isBook, useBooks, type BookMove } from '../books';
+import { bookKey, isBook, isBuiltinBook, useBooks, type BookMove } from '../books';
 
 type Tab = 'browse' | 'build';
 
@@ -63,9 +63,13 @@ export function Books({ shell }: { shell: Shell }) {
                 <button className="button" onClick={() => saveText(`${book.name}.json`, JSON.stringify(book)).catch((e) => shell.notify((e as Error).message, 'error'))}>
                   Save as file
                 </button>
-                <button className="button ghost" onClick={() => lib.remove(book.name)}>
-                  Remove
-                </button>
+                {isBuiltinBook(book.name) ? (
+                  <span className="tag">Comes with 4Knights</span>
+                ) : (
+                  <button className="button ghost" onClick={() => lib.remove(book.name)}>
+                    Remove
+                  </button>
+                )}
               </>
             )}
           </p>
@@ -95,7 +99,7 @@ export function Books({ shell }: { shell: Shell }) {
               )}
             </>
           ) : (
-            <p className="muted">Build a book from your database, or load one from a file.</p>
+            <p className="muted">Loading the books…</p>
           )}
         </>
       ) : (

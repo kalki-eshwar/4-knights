@@ -31,6 +31,7 @@ import { Motifs } from './modules/Motifs';
 import { Reference } from './modules/Reference';
 
 import { Print } from './modules/Print';
+import { Prepare } from './modules/Prepare';
 import { Repertoire } from './modules/Repertoire';
 import { Review } from './modules/Review';
 import { Stats } from './modules/Stats';
@@ -69,6 +70,7 @@ export type ModuleId =
   | 'review'
   | 'print'
   | 'export'
+  | 'prepare'
   | 'repertoire'
   | 'trainer'
   | 'players'
@@ -156,7 +158,7 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
 
 /** A database game as a line to open, at the half-move where `fen` occurs if it does. */
 function lineOfGame(g: GameJson, fen?: string): Line {
@@ -904,6 +906,13 @@ export default function App() {
         <section hidden={module !== 'export'} className="module">
           <ErrorBoundary name="export">
             <Export shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('prepare') && (
+        <section hidden={module !== 'prepare'} className="module">
+          <ErrorBoundary name="prepare">
+            <Prepare shell={shell} />
           </ErrorBoundary>
         </section>
         )}

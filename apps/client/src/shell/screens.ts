@@ -12,6 +12,7 @@ export interface ScreenInfo {
 const EXTRA: Record<string, ScreenInfo> = {
   settings: { label: 'Settings', hint: 'Appearance, engines, updates and about.' },
   analysis: { label: 'Analysis board', hint: 'Moves, variations, engines and the database on one board.' },
+  prepare: { label: 'Prepare', hint: 'Openings, opponents and training for your next game.' },
   soon: { label: 'Planned feature', hint: 'Not built yet.' },
 };
 

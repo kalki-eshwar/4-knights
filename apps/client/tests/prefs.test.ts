@@ -42,6 +42,13 @@ describe('prefs', () => {
     setPref('turnDot', true);
     assert.equal(store.get(PREF_KEYS.annotate), 'true');
     resetPrefs();
-    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true });
+    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines' });
   });
+});
+
+test('the trainer mode is lines unless the book is stored', () => {
+  assert.equal(cleanPref('trainerMode', 'book'), 'book');
+  assert.equal(cleanPref('trainerMode', 'anything'), 'lines');
+  assert.equal(cleanPref('trainerMode', null), 'lines');
+  assert.equal(DEFAULT_PREFS.trainerMode, 'lines');
 });

@@ -4,6 +4,7 @@ import App from './App';
 import { applyNativeSafeArea } from './safeArea';
 import '@fontsource-variable/host-grotesk';
 import './styles.css';
+import './data/builtinBooks';
 
 applyNativeSafeArea();
 

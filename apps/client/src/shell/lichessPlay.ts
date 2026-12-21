@@ -1,0 +1,160 @@
+// Playing on lichess.org from the app, through the Board API
+// (https://lichess.org/api#tag/Board). It needs a personal access token with
+// the "Play games with the board API" permission, which the user makes on
+// lichess.org and pastes in; the token is kept on this device and sent only
+// to lichess.org.
+
+import { storageGet, storageSet } from '../chess';
+import type { Color } from '../types';
+import type { LichessEvent } from './lichessGame';
+
+const BASE = 'https://lichess.org';
+
+/** The page where the user makes a token with the permissions this needs. */
+export const TOKEN_URL = `${BASE}/account/oauth/token/create?scopes[]=board:play&scopes[]=challenge:read&scopes[]=challenge:write&description=4Knights`;
+
+const TOKEN_KEY = 'sq.lichess.token';
+export const savedToken = (): string => {
+  const t = storageGet<unknown>(TOKEN_KEY, '');
+  return typeof t === 'string' ? t : '';
+};
+export const saveToken = (token: string) => storageSet(TOKEN_KEY, token.trim());
+
+/** Lichess did not accept the token (wrong, expired or missing a permission). */
+export class AuthError extends Error {}
+
+export interface Account {
+  username: string;
+  title: string | null;
+  ratings: { bullet: number | null; blitz: number | null; rapid: number | null; classical: number | null };
+}
+
+async function words(r: Response): Promise<string> {
+  if (r.status === 429) return 'Lichess asks for a pause. Try again in a minute.';
+  try {
+    const j = await r.json();
+    if (typeof j?.error === 'string') return j.error;
+    if (j?.error && typeof j.error === 'object') return Object.values(j.error).flat().join(' ');
+  } catch {
+    /* not JSON */
+  }
+  return `Lichess answered ${r.status}.`;
+}
+
+async function request(token: string, path: string, init: RequestInit = {}): Promise<Response> {
+  let r: Response;
+  try {
+    r = await fetch(`${BASE}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init.headers } });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new Error('Could not reach lichess.org. Check the internet connection.');
+  }
+  if (r.status === 401) throw new AuthError('Lichess did not accept that token. Make a new one and paste it in.');
+  if (r.status === 403) throw new AuthError('That token does not allow playing. Make a new one with the permissions the link asks for.');
+  if (!r.ok) throw new Error(await words(r));
+  return r;
+}
+
+const post = (token: string, path: string, body?: URLSearchParams) =>
+  request(token, path, { method: 'POST', body });
+
+export async function account(token: string): Promise<Account> {
+  const j = await (await request(token, '/api/account')).json();
+  const rating = (k: string): number | null => (typeof j?.perfs?.[k]?.rating === 'number' ? j.perfs[k].rating : null);
+  return {
+    username: String(j?.username ?? j?.id ?? ''),
+    title: typeof j?.title === 'string' ? j.title : null,
+    ratings: { bullet: rating('bullet'), blitz: rating('blitz'), rapid: rating('rapid'), classical: rating('classical') },
+  };
+}
+
+/** Splits streamed text into complete lines and what is left over. */
+export function splitLines(buffer: string): { lines: string[]; rest: string } {
+  const parts = buffer.split('\n');
+  const rest = parts.pop() ?? '';
+  return { lines: parts.map((l) => l.trim()).filter(Boolean), rest };
+}
+
+/** Reads a newline-delimited JSON stream until it ends or is aborted. */
+async function readStream(r: Response, onEvent: (e: LichessEvent) => void): Promise<void> {
+  if (!r.body) return;
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const feed = (line: string) => {
+    try {
+      onEvent(JSON.parse(line));
+    } catch {
+      /* a line that is not JSON is skipped */
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const { lines, rest } = splitLines(buffer);
+    buffer = rest;
+    lines.forEach(feed);
+  }
+  if (buffer.trim()) feed(buffer.trim());
+}
+
+/** Your account's events: games starting and finishing, challenges. */
+export async function streamEvents(token: string, onEvent: (e: LichessEvent) => void, signal: AbortSignal, onOpen?: () => void) {
+  const r = await request(token, '/api/stream/event', { signal });
+  onOpen?.();
+  await readStream(r, onEvent);
+}
+
+/** One game's events: the full game first, then its states. */
+export async function streamGame(token: string, id: string, onEvent: (e: LichessEvent) => void, signal: AbortSignal) {
+  await readStream(await request(token, `/api/board/game/stream/${encodeURIComponent(id)}`, { signal }), onEvent);
+}
+
+export interface Pairing {
+  minutes: number;
+  increment: number;
+  rated: boolean;
+  color: Color | 'random';
+}
+
+const colorWord = (c: Pairing['color']) => (c === 'w' ? 'white' : c === 'b' ? 'black' : 'random');
+
+/** Asks lichess for an opponent. The request stays open until one is found
+ *  (the game then arrives on the event stream) or `signal` is aborted. */
+export async function seek(token: string, p: Pairing, signal: AbortSignal): Promise<void> {
+  const body = new URLSearchParams({
+    rated: String(p.rated),
+    time: String(p.minutes),
+    increment: String(p.increment),
+    color: colorWord(p.color),
+    variant: 'standard',
+  });
+  const r = await request(token, '/api/board/seek', { method: 'POST', body, signal });
+  await r.text();
+}
+
+/** Challenges a player; the game starts when they accept. Returns the challenge's id. */
+export async function challenge(token: string, user: string, p: Pairing): Promise<string> {
+  const name = user.trim();
+  if (!/^[A-Za-z0-9_-]{2,30}$/.test(name)) throw new Error('That is not a Lichess user name.');
+  const body = new URLSearchParams({
+    rated: String(p.rated),
+    'clock.limit': String(Math.round(p.minutes * 60)),
+    'clock.increment': String(p.increment),
+    color: colorWord(p.color),
+    variant: 'standard',
+  });
+  const j = await (await post(token, `/api/challenge/${name}`, body)).json();
+  return String(j?.challenge?.id ?? j?.id ?? '');
+}
+
+export const acceptChallenge = (token: string, id: string) => post(token, `/api/challenge/${encodeURIComponent(id)}/accept`).then(() => undefined);
+export const declineChallenge = (token: string, id: string) => post(token, `/api/challenge/${encodeURIComponent(id)}/decline`).then(() => undefined);
+export const cancelChallenge = (token: string, id: string) => post(token, `/api/challenge/${encodeURIComponent(id)}/cancel`).then(() => undefined);
+
+export const playMove = (token: string, game: string, uci: string) => post(token, `/api/board/game/${encodeURIComponent(game)}/move/${uci}`).then(() => undefined);
+export const resign = (token: string, game: string) => post(token, `/api/board/game/${encodeURIComponent(game)}/resign`).then(() => undefined);
+export const abort = (token: string, game: string) => post(token, `/api/board/game/${encodeURIComponent(game)}/abort`).then(() => undefined);
+/** Offers a draw, or accepts the opponent's offer (`yes`), or declines it (`no`). */
+export const draw = (token: string, game: string, answer: 'yes' | 'no') => post(token, `/api/board/game/${encodeURIComponent(game)}/draw/${answer}`).then(() => undefined);

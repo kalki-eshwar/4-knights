@@ -160,13 +160,13 @@ export const SECTIONS: Section[] = [
     id: 'prepare',
     label: 'Prepare',
     tagline: 'Openings, opponents and training for your next game.',
-    start: 'tactics',
+    start: 'prepare',
     groups: [
       { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search(), engineHere()] },
       {
         label: 'Openings',
         items: [
-          m('Books', 'book', 'Open Polyglot (.bin) opening books', 'books'),
+          m('Books', 'book', 'Opening books: the Masters book, your own, and files', 'books'),
           m('Repertoire', 'tree', 'Lines you play, with training', 'repertoire'),
           sm(x('Build a book', 'plus', 'Make a book from your database', 'buildBook')),
           sm(m('Opening report', 'bars', 'Results, players and games for an opening', 'openings')),
@@ -273,6 +273,7 @@ export function sectionOf(module: string): SectionId | null {
     case 'cloud':
     case 'tablebases':
       return 'analyse';
+    case 'prepare':
     case 'tactics':
     case 'repertoire':
     case 'trainer':

@@ -12,19 +12,23 @@ export interface Prefs {
   notationView: 'moves' | 'sheet';
   /** Annotation mode: the symbols, drawing and comments are shown. */
   annotate: boolean;
+  /** What the opening trainer drills: the repertoire's lines, or an opening book. */
+  trainerMode: 'lines' | 'book';
 }
 
 export const PREF_KEYS: Record<keyof Prefs, string> = {
   turnDot: 'sq.turndot',
   notationView: 'sq.notation.view',
   annotate: 'sq.annotate',
+  trainerMode: 'sq.trainer.mode',
 };
 
-export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false };
+export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines' };
 
 /** A stored value made sound: anything unexpected is the default. */
 export function cleanPref<K extends keyof Prefs>(key: K, raw: unknown): Prefs[K] {
   if (key === 'notationView') return (raw === 'sheet' ? 'sheet' : 'moves') as Prefs[K];
+  if (key === 'trainerMode') return (raw === 'book' ? 'book' : 'lines') as Prefs[K];
   return (typeof raw === 'boolean' ? raw : DEFAULT_PREFS[key]) as Prefs[K];
 }
 
@@ -36,6 +40,7 @@ function load(): Prefs {
     turnDot: cleanPref('turnDot', storageGet<unknown>(PREF_KEYS.turnDot, null)),
     notationView: cleanPref('notationView', storageGet<unknown>(PREF_KEYS.notationView, null)),
     annotate: cleanPref('annotate', storageGet<unknown>(PREF_KEYS.annotate, null)),
+    trainerMode: cleanPref('trainerMode', storageGet<unknown>(PREF_KEYS.trainerMode, null)),
   };
 }
 

@@ -55,25 +55,78 @@ export function isBook(x: unknown): x is Book {
 }
 
 let books: Book[] = storageGet<Book[]>('sq.books', []).filter(isBook);
+/** Books that ship with the app: read-only, loaded when first needed. */
+let builtin: Book[] = [];
+let combined: Book[] = [...builtin, ...books];
+const loaders: { name: string; load: () => Promise<unknown> }[] = [];
+let loadStarted = false;
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => listeners.delete(l);
 };
+function publish() {
+  combined = [...builtin, ...books];
+  listeners.forEach((l) => l());
+}
 function set(next: Book[]) {
   books = next;
   storageSet('sq.books', books);
-  listeners.forEach((l) => l());
+  publish();
+}
+
+/** Registers a book that ships with the app (its data is read the first
+ *  time a screen asks for books, not when the app starts). */
+export function registerBuiltinBook(name: string, load: () => Promise<unknown>) {
+  loaders.push({ name, load });
+}
+
+/** Whether `name` is a book that came with the app, which cannot be removed. */
+export const isBuiltinBook = (name: string): boolean => loaders.some((l) => l.name === name);
+
+function loadBuiltin() {
+  if (loadStarted) return;
+  loadStarted = true;
+  for (const l of loaders) {
+    l.load()
+      .then((b) => {
+        if (!isBook(b)) return;
+        builtin = [...builtin.filter((x) => x.name !== b.name), b];
+        publish();
+      })
+      .catch(() => undefined);
+  }
 }
 
 /** Adds a book (replacing one of the same name) without needing a component. */
 export const addBook = (b: Book) => set([...books.filter((x) => x.name !== b.name), b]);
 
 export function useBooks() {
-  const all = useSyncExternalStore(subscribe, () => books);
+  loadBuiltin();
+  const all = useSyncExternalStore(subscribe, () => combined);
   return {
     books: all,
     add: (b: Book) => set([...books.filter((x) => x.name !== b.name), b]),
     remove: (name: string) => set(books.filter((x) => x.name !== name)),
   };
+}
+
+/** The book's moves for the position, most played first. */
+export function bookMoves(book: Book | null | undefined, fen: string): BookMove[] {
+  return book?.positions[bookKey(fen)] ?? [];
+}
+
+/** One of `moves`, chosen at random with the chance of each in proportion to
+ *  how often it was played; null when the book has no move here. `roll` is a
+ *  number from 0 up to (not including) 1. */
+export function pickBookMove(moves: BookMove[], roll = Math.random()): BookMove | null {
+  const total = moves.reduce((s, m) => s + Math.max(0, m.games), 0);
+  if (moves.length === 0) return null;
+  if (total <= 0) return moves[Math.min(moves.length - 1, Math.floor(roll * moves.length))];
+  let left = Math.min(Math.max(roll, 0), 0.999999) * total;
+  for (const m of moves) {
+    left -= Math.max(0, m.games);
+    if (left < 0) return m;
+  }
+  return moves[moves.length - 1];
 }

@@ -300,7 +300,7 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
   const hintSquare = hint && puzzle && onLine && puzzle.solution[step] ? puzzle.solution[step].slice(0, 2) : null;
 
   return (
-    <div className="workspace">
+    <div className="workspace tactics-workspace">
       <div className="board-column">
         <div className="board-row">
           {fen ? (
@@ -322,7 +322,7 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
       <div className="side-column">
         <div className="panel">
           <div className="panel-head">
-            <strong>Tactics</strong>
+            <strong>Puzzles</strong>
             <div className="segmented small">
               <button
                 className={source === 'starter' ? 'active' : ''}
@@ -368,8 +368,16 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
                   </>
                 )}
               </div>
-              <div className="puzzle-meta muted small">
-                {puzzle.title} · puzzle {index + 1} of {puzzles.length} · mate in {puzzle.mate_in}
+              <div className="puzzle-meta">
+                <span>
+                  <strong>{puzzle.title}</strong> · mate in {puzzle.mate_in}
+                </span>
+                <span className="muted small">
+                  {index + 1} of {puzzles.length}
+                </span>
+              </div>
+              <div className="puzzle-bar" aria-hidden="true">
+                <i style={{ width: `${((index + 1) / Math.max(1, puzzles.length)) * 100}%` }} />
               </div>
               {played.length > 0 && (
                 <p className="pv">
@@ -451,17 +459,7 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
               <span className="muted small">best streak</span>
             </div>
           </div>
-          <p className="muted small">Progress is kept on this computer. Cloud sync is planned.</p>
-        </div>
-
-        <div className="panel muted-panel">
-          <div className="panel-head">
-            <strong>Coming to training</strong>
-          </div>
-          <p className="muted small">
-            Puzzle ratings, themes beyond mates (forks, pins, winning material), puzzle rush, opening repertoire
-            drills and endgame practice.
-          </p>
+          <p className="muted small">Kept on this computer.</p>
         </div>
       </div>
     </div>

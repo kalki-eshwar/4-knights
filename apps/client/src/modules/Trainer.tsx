@@ -1,17 +1,39 @@
 // Opening trainer: you play your side of a repertoire line from memory and
 // the other side's moves are played for you.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { Board } from '../components/Board';
 import { START_FEN } from '../chess';
 import { useRepertoire, writeMoves, type RepLine } from '../repertoire';
+import { setPref, usePref } from '../shell/prefs';
 import type { Color, PositionJson } from '../types';
+import { BookTrainer } from './BookTrainer';
 
 type Filter = 'all' | Color;
 
+/** The opening trainer: drills the lines of the repertoire, or an opening book. */
 export function Trainer({ shell, active }: { shell: Shell; active: boolean }) {
+  const mode = usePref('trainerMode');
+  const modeSwitch = (
+    <div className="segmented" role="radiogroup" aria-label="What to train">
+      {(
+        [
+          ['lines', 'My repertoire'],
+          ['book', 'From a book'],
+        ] as const
+      ).map(([id, label]) => (
+        <button key={id} role="radio" aria-checked={mode === id} className={mode === id ? 'active' : ''} onClick={() => setPref('trainerMode', id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  return mode === 'book' ? <BookTrainer shell={shell} active={active} modeSwitch={modeSwitch} /> : <LineTrainer shell={shell} active={active} modeSwitch={modeSwitch} />;
+}
+
+function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: boolean; modeSwitch: ReactNode }) {
   const rep = useRepertoire();
   const [filter, setFilter] = useState<Filter>('all');
   const [current, setCurrent] = useState<RepLine | null>(null);
@@ -93,10 +115,16 @@ export function Trainer({ shell, active }: { shell: Shell; active: boolean }) {
     return (
       <div className="page narrow">
         <h1>Opening trainer</h1>
-        <p className="lead">Add some lines to your repertoire first.</p>
-        <button className="button primary" onClick={() => shell.go('repertoire', 'prepare')}>
-          Open the repertoire
-        </button>
+        {modeSwitch}
+        <p className="lead">Your repertoire has no lines yet. Add some from an opening book, or train straight from a book.</p>
+        <p>
+          <button className="button primary" onClick={() => shell.go('repertoire', 'prepare')}>
+            Open the repertoire
+          </button>{' '}
+          <button className="button" onClick={() => setPref('trainerMode', 'book')}>
+            Train from a book
+          </button>
+        </p>
       </div>
     );
   }
@@ -120,6 +148,7 @@ export function Trainer({ shell, active }: { shell: Shell; active: boolean }) {
       </div>
       <div className="trainer-side">
         <h1>Opening trainer</h1>
+        {modeSwitch}
         <div className="segmented" role="radiogroup" aria-label="Side">
           {(['all', 'w', 'b'] as const).map((f) => (
             <button key={f} role="radio" aria-checked={filter === f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
