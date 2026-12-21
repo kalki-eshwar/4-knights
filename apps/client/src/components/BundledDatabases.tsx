@@ -79,7 +79,7 @@ export function BundledDatabases({ shell }: { shell: Shell }) {
             <strong>{mcd.name}</strong>
             <span className="muted small">
               {mcd.installed
-                ? `${mcd.games ? `${mcd.games.toLocaleString()} games. ` : ''}Open it. Read-only.`
+                ? `${mcd.games ? `${mcd.games.toLocaleString()} games. ` : ''}Open it.`
                 : busy === mcd.id
                   ? 'Setting it up…'
                   : 'Set it up from the games that came with the app.'}

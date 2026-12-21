@@ -5507,7 +5507,9 @@ a.button {
 .tab-strip {
   display: flex;
   align-items: stretch;
-  flex: 0 1 auto;
+  /* All the room there is: the width of a tab comes from this and the number
+     of tabs, never from what is in them, so pointing at one changes nothing. */
+  flex: 1 1 0;
   min-width: 0;
   /* Past the point where tabs cannot get narrower, the strip scrolls (with no
      bar) and keeps the tab in front in view. */
@@ -5585,24 +5587,34 @@ a.button {
   white-space: nowrap;
 }
 
+/* The room for the close button is always there, shown or not. */
+.tab-item:not(.home) .tab-title {
+  padding-right: 18px;
+}
+
 .tab-close {
-  flex: none;
+  position: absolute;
+  right: 4px;
+  top: 50%;
   display: grid;
   place-items: center;
   width: 20px;
   height: 20px;
+  margin-top: -10px;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
 }
 
 .tab-item:hover .tab-close,
 .tab-item.active .tab-close,
 .tab-close:focus-visible {
   opacity: 0.8;
+  pointer-events: auto;
 }
 
 .tab-close:hover {
@@ -5610,36 +5622,12 @@ a.button {
   background: var(--border);
 }
 
-/* Very narrow tabs: the title goes, the close button shows on hover. */
+/* Very narrow tabs: the title is cut away to the icon. */
 .tab-item:not(.active):not(.home) {
   min-width: 34px;
 }
 
-.tab-item:not(.active):not(.home):not(:hover) .tab-close {
-  display: none;
-}
-
-.tab-new {
-  flex: none;
-  align-self: center;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-left: 4px;
-  border: 0;
-  background: transparent;
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.tab-new:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.tab-item:focus-visible,
-.tab-new:focus-visible {
+.tab-item:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: -2px;
 }
@@ -5685,6 +5673,49 @@ a.button {
 
 .tab-preview .preview-text strong {
   overflow-wrap: anywhere;
+}
+
+.tab-preview .preview-head .preview-text {
+  gap: 1px;
+}
+
+.db-kind-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.result-bar.thin {
+  height: 6px;
+  min-width: 0;
+  max-width: none;
+}
+
+.preview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.preview-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.preview-list li > span:first-of-type {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -6082,45 +6113,126 @@ a.button {
 .tactics-workspace .panel-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* Lichess */
-.lichess-page { max-width: 1000px; margin: 0 auto; }
-.lichess-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; align-items: start; }
-.lichess-grid .lichess-play { grid-column: 1 / -1; }
-.lichess-options { display: flex; gap: 12px; flex-wrap: wrap; }
-.control-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
-.control-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 16px 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-.control-tile strong { font-size: 20px; font-variant-numeric: tabular-nums; }
-.control-tile:hover:not(:disabled), .control-tile:focus-visible { border-color: var(--art); }
-.control-tile:disabled { opacity: 0.5; cursor: default; }
-.seeking { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; background: var(--surface-2); border-left: 4px solid var(--art); }
 .friend-form { display: flex; gap: 8px; flex-wrap: wrap; }
-.friend-form input { flex: 1; min-width: 160px; }
+.friend-form input { flex: 1; min-width: 140px; }
 .incoming-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .incoming-actions, .draw-answer { display: flex; gap: 8px; }
-.lichess-connect { max-width: 720px; }
-.lichess-connect .steps { padding-left: 20px; display: flex; flex-direction: column; gap: 14px; }
 .token-form { display: flex; gap: 8px; margin-top: 8px; }
 .token-form input { flex: 1; min-width: 0; font-family: var(--mono); }
-.lichess-connect .form-error { color: var(--danger); margin: 0; }
-.lichess-connect { display: flex; flex-direction: column; gap: 14px; align-items: flex-start; }
-.lichess-connect h2, .lichess-connect p { margin: 0; }
-.button.big { font-size: 16px; padding: 12px 22px; }
-.lichess-waiting { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.lichess-waiting { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .lichess-waiting p { margin: 0; }
 .lichess-token-option { width: 100%; }
 .lichess-token-option summary { cursor: pointer; }
 .lichess-token-option .token-form { flex-wrap: wrap; align-items: center; }
-@media (max-width: 760px) { .lichess-grid { grid-template-columns: 1fr; } }
+
+/* ==========================================================================
+   Lichess
+   ========================================================================== */
+
+.lc-title { display: flex; align-items: center; gap: 14px; }
+.lc-title h1 { margin: 0; }
+.lc-title p { margin: 2px 0 0; }
+
+.lc-page { max-width: 1120px; margin: 0 auto; }
+
+.lc-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  margin-top: 16px;
+  align-items: start;
+}
+
+.lc-main, .lc-side { display: grid; gap: 12px; min-width: 0; }
+
+.lc-play { display: grid; gap: 18px; padding: 18px; }
+
+.lc-options { display: flex; flex-wrap: wrap; gap: 18px 28px; }
+.lc-option { display: grid; gap: 6px; }
+.lc-option-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-2); }
+
+.lc-colors { display: flex; gap: 6px; }
+.lc-color {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.lc-color:hover { background: var(--surface-2); color: var(--text); }
+.lc-color.active { border-color: var(--text); background: var(--surface-2); color: var(--text); font-weight: 650; }
+.lc-swatch { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--text); flex: none; }
+.lc-swatch.w { background: #fff; }
+.lc-swatch.b { background: #1b1a1c; }
+.lc-swatch.random { background: linear-gradient(90deg, #fff 50%, #1b1a1c 50%); }
+
+.lc-speed { display: grid; gap: 8px; }
+.lc-speed-head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.lc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.lc-tile {
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  padding: 14px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.lc-tile strong { font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.lc-tile:hover, .lc-tile:focus-visible { border-color: var(--text); background: var(--surface-2); }
+
+.lc-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+.lc-custom label { display: grid; gap: 3px; }
+.lc-custom input { width: 96px; }
+
+.lc-seeking { display: flex; align-items: center; gap: 18px; padding: 22px 20px; border-left: 4px solid var(--text); }
+.lc-seeking-text { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.lc-seeking-text strong { font-size: 18px; }
+
+.lc-spinner {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: lc-spin 0.9s linear infinite;
+}
+.lc-spinner.big { width: 34px; height: 34px; border-width: 3.5px; }
+@keyframes lc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .lc-spinner { animation-duration: 3s; } }
+
+.lc-problem { margin: 0; padding: 10px 12px; border: 1px solid var(--danger); color: var(--danger); background: var(--surface); }
+
+.lc-games .lc-game-row, .lc-game-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+
+.lc-profile { display: grid; gap: 12px; padding: 14px; }
+.lc-profile-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.lc-profile-head > div { display: grid; gap: 2px; min-width: 0; }
+.lc-avatar { flex: none; display: grid; place-items: center; width: 44px; height: 44px; background: var(--text); color: var(--bg); font-size: 20px; font-weight: 700; }
+.lc-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); opacity: 0.6; }
+.lc-status.good .lc-dot { background: #2e9e5b; opacity: 1; }
+.lc-ratings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.lc-ratings div { display: grid; gap: 1px; padding: 6px 4px; border: 1px solid var(--border); text-align: center; }
+.lc-ratings dt { font-size: 11px; color: var(--text-2); }
+.lc-ratings dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.lc-profile-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lc-sync p { margin: 6px 0; }
+
+.lc-connect { display: grid; gap: 16px; max-width: 760px; padding: 22px; }
+.lc-connect h2, .lc-connect p { margin: 0; }
+.lc-connect-main { display: grid; gap: 12px; justify-items: start; }
+.lc-connect .form-error { color: var(--danger); margin: 0; }
+.lc-perks { list-style: none; margin: 0; padding: 14px 0 0; display: grid; gap: 10px; border-top: 1px solid var(--border); }
+.lc-perks li { display: flex; align-items: center; gap: 12px; }
+
+@media (max-width: 900px) { .lc-layout { grid-template-columns: minmax(0, 1fr); } }
 
 /* The panes beside the board, on a desktop: the board takes the room that is
    left on the left, centred, and the panes take a column of their own at the
@@ -6237,3 +6349,163 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .games-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .games-filters .filter-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .games-filters .button.active { border-color: var(--art); color: var(--art); }
+
+/* ==========================================================================
+   Databases: cards that open, and their icons
+   ========================================================================== */
+
+.db-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.db-card.main {
+  border-color: var(--text);
+}
+
+.db-open {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-open:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.db-open:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+.db-open .db-info {
+  min-width: 0;
+}
+
+.db-open .db-info .block {
+  display: block;
+}
+
+.db-open .db-info .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-card .db-buttons {
+  padding: 0 14px 0 0;
+}
+
+.db-kind-icon.big {
+  width: 52px;
+  height: 52px;
+}
+
+@media (max-width: 700px) {
+  .db-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .db-card .db-buttons {
+    padding: 0 14px 12px;
+    justify-content: flex-start;
+  }
+}
+
+.edit-database {
+  width: min(520px, calc(100vw - 24px));
+}
+
+.edit-database-form {
+  display: grid;
+  gap: 10px;
+}
+
+.edit-database-form .field-row {
+  display: grid;
+  gap: 4px;
+}
+
+.kind-picker {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.kind-picker legend {
+  padding: 0 0 6px;
+  font-weight: 650;
+}
+
+.kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+.kind-option {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 10px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.kind-option:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.kind-option.active {
+  border-color: var(--text);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.kind-option:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.db-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.button.big { font-size: 16px; padding: 12px 22px; }
+
+.save-to { width: min(520px, calc(100vw - 24px)); }
+.save-to-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.save-to-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.save-to-row:hover { background: var(--surface-2); border-color: var(--text-2); }
+.save-to-row:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.save-to-text { display: grid; gap: 1px; flex: 1; min-width: 0; }

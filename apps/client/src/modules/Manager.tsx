@@ -1,13 +1,15 @@
-// The databases of this device. One is the main database: the one the
-// search, the opening tree and the games list read. Any other can be made
-// the main one in a click, merged into it, or taken off the list.
+// The databases of this device. Click one to open it: it opens in a tab of
+// its own and is the main database while that tab is in front (the one the
+// search, the opening tree and the games list read). Each has a name and an
+// icon of the user's choosing.
 
 import { useEffect, useState } from 'react';
 import type { Shell } from '../App';
 import { call, pickFolder, pickNewFolder, inDesktopApp } from '../api';
 import { RIcon } from '../components/Art';
+import { EditDatabase } from '../components/EditDatabase';
 import { importPgnFile, importSummary } from '../shell/importer';
-import type { KnownDb } from '../shell/databases';
+import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
 import type { ImportProgress, ImportReport } from '../types';
 
 const ago = (ms: number): string => {
@@ -18,6 +20,7 @@ const ago = (ms: number): string => {
 export function Manager({ shell }: { shell: Shell }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<KnownDb | null>(null);
+  const [editing, setEditing] = useState<KnownDb | null>(null);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const db = shell.db;
 
@@ -55,11 +58,11 @@ export function Manager({ shell }: { shell: Shell }) {
 
   async function merge(from: KnownDb) {
     setConfirm(null);
-    const r = await run(`Merging ${from.name}…`, () => call<ImportReport>('merge_database', { path: from.path }));
+    const r = await run(`Merging ${nameOf(from)}…`, () => call<ImportReport>('merge_database', { path: from.path }));
     if (r) {
       shell.setDb(r.database);
       shell.notify(
-        `Added ${r.games.toLocaleString()} games from ${from.name}` +
+        `Added ${r.games.toLocaleString()} games from ${nameOf(from)}` +
           (r.duplicates ? `; ${r.duplicates.toLocaleString()} were already there` : ''),
         'success',
       );
@@ -80,17 +83,15 @@ export function Manager({ shell }: { shell: Shell }) {
     if (r) shell.notify(`Saved ${r.games.toLocaleString()} games to ${r.path}`, 'success');
   }
 
-  const others = shell.known.filter((d) => d.path !== db?.path);
   const pct =
     progress?.active && progress.bytes_total > 0 ? Math.min(100, Math.round((progress.bytes_done / progress.bytes_total) * 100)) : null;
+  // The main database first, then the rest as they were last used.
+  const list = [...shell.known].sort((a, b) => (a.path === db?.path ? -1 : b.path === db?.path ? 1 : 0));
 
   return (
     <div className="page">
       <h1>Databases</h1>
-      <p className="lead">
-        The <strong>main database</strong> is the one the search, the opening tree and the games list read. Switch it here, or from the
-        Database tab beside the analysis board.
-      </p>
+      <p className="lead">Click a database to open it. It gets a tab of its own, so you can keep several open and switch between them.</p>
 
       <div className="db-actions">
         <button className="button primary" onClick={shell.openDatabase} disabled={!!busy}>
@@ -105,6 +106,9 @@ export function Manager({ shell }: { shell: Shell }) {
         <button className="button" onClick={mergeFolder} disabled={!db || !!busy}>
           <RIcon name="layers" size={18} /> Merge a database folder…
         </button>
+        <button className="button" onClick={exportAll} disabled={!db || db.games === 0 || !!busy} title="Save every game of the main database as a PGN file">
+          <RIcon name="export" size={18} /> Export the main database…
+        </button>
       </div>
       {busy && (
         <p className="muted" role="status">
@@ -117,9 +121,9 @@ export function Manager({ shell }: { shell: Shell }) {
       {confirm && db && (
         <div className="setting-block" role="alertdialog" aria-label="Confirm the merge">
           <p>
-            Add every game of <strong>{confirm.name}</strong>
+            Add every game of <strong>{nameOf(confirm)}</strong>
             {confirm.games ? ` (${confirm.games.toLocaleString()} games)` : ''} to <strong>{db.name}</strong>? Games that are already
-            there are skipped. <strong>{confirm.name}</strong> stays as it is.
+            there are skipped. <strong>{nameOf(confirm)}</strong> stays as it is.
           </p>
           <button className="button primary" onClick={() => void merge(confirm)}>
             Merge
@@ -130,64 +134,51 @@ export function Manager({ shell }: { shell: Shell }) {
         </div>
       )}
 
-      <h2>Main database</h2>
-      {db ? (
-        <article className="db-row main">
-          <RIcon name="database" size={26} />
-          <div className="db-info">
-            <strong>{db.name}</strong> <span className="tag">Main</span>
-            <div className="muted small">{db.path}</div>
-            <div className="muted small">
-              {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()} events
-              {db.first_year ? ` · ${db.first_year}–${db.last_year ?? ''}` : ''}
-              {db.annotated ? ` · ${db.annotated.toLocaleString()} annotated` : ''}
-            </div>
-          </div>
-          <div className="db-buttons">
-            <button className="button" onClick={() => shell.go('database', 'database')}>
-              Search
-            </button>
-            <button className="button" onClick={exportAll} disabled={!!busy || db.games === 0}>
-              Export as PGN
-            </button>
-          </div>
-        </article>
-      ) : (
-        <p className="muted">No database is open. Open or create one above.</p>
-      )}
-
-      <h2>Other databases</h2>
-      {others.length === 0 ? (
+      {list.length === 0 ? (
         <p className="muted">
-          Databases you open or create are listed here, so you can switch between them. {inDesktopApp ? '' : 'Folders are on the machine that runs the chess backend.'}
+          No database yet. Open or create one above; it is listed here afterwards. {inDesktopApp ? '' : 'Folders are on the machine that runs the chess backend.'}
         </p>
       ) : (
         <ul className="db-list">
-          {others.map((d) => (
-            <li key={d.path} className="db-row">
-              <RIcon name="database" size={26} />
-              <div className="db-info">
-                <strong>{d.name}</strong>
-                <div className="muted small">{d.path}</div>
-                <div className="muted small">
-                  {d.games.toLocaleString()} games{d.years ? ` · ${d.years}` : ''} · last open {ago(d.seen)}
-                </div>
-              </div>
-              <div className="db-buttons">
-                <button className="button primary" onClick={() => void run('Opening…', () => shell.switchDatabase(d.path))} disabled={!!busy}>
-                  Make main
+          {list.map((d) => {
+            const main = d.path === db?.path;
+            const kind = kindInfo(kindOf(d));
+            return (
+              <li key={d.path} className={`db-card ${main ? 'main' : ''}`}>
+                <button className="db-open" onClick={() => shell.openDatabaseTab(d.path)} disabled={!!busy} title={`Open ${nameOf(d)}`}>
+                  <span className="db-kind-icon big">
+                    <RIcon name={kind.icon} size={30} />
+                  </span>
+                  <span className="db-info">
+                    <strong>{nameOf(d)}</strong>
+                    {main && <span className="tag">Main</span>}
+                    <span className="muted small block">
+                      {kind.label} · {(main ? db!.games : d.games).toLocaleString()} games
+                      {(main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years) ? ` · ${main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years}` : ''}
+                      {main ? '' : ` · last open ${ago(d.seen)}`}
+                    </span>
+                    <span className="muted small block path">{d.path}</span>
+                  </span>
                 </button>
-                <button className="button" onClick={() => setConfirm(d)} disabled={!db || !!busy} title="Add its games to the main database">
-                  Merge into main
-                </button>
-                <button className="button ghost" onClick={() => shell.forgetDatabase(d.path)} disabled={!!busy} title="Take it off this list; the files stay where they are">
-                  Remove from list
-                </button>
-              </div>
-            </li>
-          ))}
+                <span className="db-buttons">
+                  <button className="button" onClick={() => setEditing(d)} disabled={!!busy} title="Change its name and icon">
+                    Edit
+                  </button>
+                  {!main && (
+                    <button className="button" onClick={() => setConfirm(d)} disabled={!db || !!busy} title="Add its games to the main database">
+                      Merge into main
+                    </button>
+                  )}
+                  <button className="button ghost" onClick={() => shell.forgetDatabase(d.path)} disabled={!!busy || main} title={main ? 'It is the main database' : 'Take it off this list; the files stay where they are'}>
+                    Remove from list
+                  </button>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
+      {editing && <EditDatabase shell={shell} db={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }

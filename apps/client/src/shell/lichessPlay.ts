@@ -158,3 +158,45 @@ export const resign = (token: string, game: string) => post(token, `/api/board/g
 export const abort = (token: string, game: string) => post(token, `/api/board/game/${encodeURIComponent(game)}/abort`).then(() => undefined);
 /** Offers a draw, or accepts the opponent's offer (`yes`), or declines it (`no`). */
 export const draw = (token: string, game: string, answer: 'yes' | 'no') => post(token, `/api/board/game/${encodeURIComponent(game)}/draw/${answer}`).then(() => undefined);
+
+/** A game of yours that is still going. */
+export interface Ongoing {
+  id: string;
+  opponent: string;
+  rating: number | null;
+  color: Color;
+  speed: string;
+  rated: boolean;
+  myTurn: boolean;
+  secondsLeft: number | null;
+}
+
+/** Your games in progress (also how a game that began while the event stream was down is found). */
+export async function ongoing(token: string): Promise<Ongoing[]> {
+  const j = await (await request(token, '/api/account/playing?nb=20')).json();
+  const list: unknown[] = Array.isArray(j?.nowPlaying) ? j.nowPlaying : [];
+  return list.flatMap((g) => {
+    const x = g as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const id = typeof x.gameId === 'string' ? x.gameId : typeof x.fullId === 'string' ? x.fullId.slice(0, 8) : '';
+    if (!id || (x.variant?.key && x.variant.key !== 'standard')) return [];
+    const opp = x.opponent ?? {};
+    return [
+      {
+        id,
+        opponent: typeof opp.username === 'string' ? opp.username : typeof opp.id === 'string' ? opp.id : 'Anonymous',
+        rating: typeof opp.rating === 'number' ? opp.rating : null,
+        color: x.color === 'black' ? ('b' as const) : ('w' as const),
+        speed: typeof x.speed === 'string' ? x.speed : typeof x.perf === 'string' ? x.perf : '',
+        rated: !!x.rated,
+        myTurn: !!x.isMyTurn,
+        secondsLeft: typeof x.secondsLeft === 'number' ? x.secondsLeft : null,
+      },
+    ];
+  });
+}
+
+/** A finished game as PGN, with its clock times and opening. */
+export async function exportGame(token: string, id: string): Promise<string> {
+  const r = await request(token, `/game/export/${encodeURIComponent(id)}?clocks=true&opening=true`, { headers: { Accept: 'application/x-chess-pgn' } });
+  return r.text();
+}

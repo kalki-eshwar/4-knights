@@ -194,21 +194,17 @@ export const SECTIONS: Section[] = [
   {
     id: 'database',
     label: 'Database',
-    tagline: 'Millions of games: search, import and manage.',
-    start: 'database',
+    tagline: 'Millions of games: open a database to search it, import and manage.',
+    start: 'manager',
     groups: [
       {
         label: 'File',
         items: [
           x('Open', 'folder', 'Open a database folder and make it the main one', 'openDatabase'),
           sm(x('New', 'plus', 'Create an empty database', 'newDatabase')),
-          sm(m('Import', 'import', 'Import PGN files, also .zst and .gz', 'database')),
+          sm(m('Import', 'import', 'Import PGN files, also .zst and .gz, into the open database', 'database')),
           sm(m('Export', 'export', 'Save games or a whole database as PGN', 'export')),
         ],
-      },
-      {
-        label: 'Find',
-        items: [m('Search', 'search', 'Players, events, results, ratings, openings, material and positions', 'database')],
       },
       {
         label: 'Look up',
@@ -221,7 +217,7 @@ export const SECTIONS: Section[] = [
       {
         label: 'Manage',
         items: [
-          m('Databases', 'layers', 'All your databases: choose the main one, merge, export', 'manager'),
+          m('Databases', 'layers', 'All your databases: click one to open it; rename, merge, export', 'manager'),
           sm(m('Reference', 'database', 'Large curated reference databases', 'reference')),
           sm(s('Cloud sync', 'sync', 'Share databases across devices', 'cloud')),
         ],

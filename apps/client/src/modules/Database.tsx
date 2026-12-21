@@ -8,6 +8,9 @@ import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from
 import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
 import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
+import { RIcon } from '../components/Art';
+import { EditDatabase } from '../components/EditDatabase';
+import { kindInfo, kindOf } from '../shell/databases';
 import { PositionEditor } from '../components/PositionEditor';
 import { SORTS } from '../gameFilters';
 import { describeProgress } from '../importProgress';
@@ -105,6 +108,8 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const [searching, setSearching] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
   const [editingPosition, setEditingPosition] = useState(false);
+  const [editingDb, setEditingDb] = useState(false);
+  const known = shell.known.find((d) => d.path === db?.path) ?? null;
   const [progress, setProgress] = useState<ImportProgress | null>(null);
 
   // While an import runs, ask the app how far it has got. Asking is a
@@ -329,9 +334,13 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>
+          <h1 className="db-title">
+            {known && (
+              <span className="db-kind-icon" title={kindInfo(kindOf(known)).label}>
+                <RIcon name={kindInfo(kindOf(known)).icon} size={24} />
+              </span>
+            )}
             {db.name}
-            {db.read_only && <span className="badge"> Read-only</span>}
           </h1>
           <p className="muted small" title={db.path}>
             {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()}{' '}
@@ -342,9 +351,12 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           </p>
         </div>
         <div className="head-actions">
-          {!db.read_only && (
-            <button className="button primary" onClick={importPgn} disabled={!!importing}>
-              <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
+          <button className="button primary" onClick={importPgn} disabled={!!importing}>
+            <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
+          </button>
+          {known && (
+            <button className="button" onClick={() => setEditingDb(true)} title="Change its name and icon">
+              <RIcon name="pen" size={16} /> Edit
             </button>
           )}
           {masters && masters.path !== db.path && (
@@ -560,6 +572,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
         )}
       </div>
 
+      {editingDb && known && <EditDatabase shell={shell} db={known} onClose={() => setEditingDb(false)} />}
       {editingPosition && (
         <PositionEditor
           initialFen={filters.fen}

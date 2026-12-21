@@ -592,6 +592,13 @@ impl App {
                 let a: TextArgs = parse(args)?;
                 to_json(self.import_pgn_text(&a.name, &a.text)?)
             }
+            "import_pgn_text_into" => {
+                let a: IntoArgs = parse(args)?;
+                to_json(self.import_pgn_text_into(&a.path, &a.name, &a.text)?)
+            }
+            "own_database_path" => Ok(json!(
+                self.own_database_path(&parse::<NameArg>(args)?.name)?
+            )),
             "search_games" => to_json(self.search_games(parse(args)?)?),
             "load_game" => {
                 let a: IdArgs = parse(args)?;
@@ -744,7 +751,6 @@ impl App {
             white_wins: s.white_wins,
             draws: s.draws,
             black_wins: s.black_wins,
-            read_only: false,
         })
     }
 
@@ -809,23 +815,12 @@ impl App {
     /// A database's summary, as the interface shows it.
     fn describe(&self, db: &Database) -> Result<DbInfo, String> {
         let mut info = App::db_info(db)?;
+        // The folder of a bundled database is named by its id; the name it
+        // has for the user is the one it ships with.
         if let Some(b) = self.builtin_at(db.dir()) {
             info.name = b.name.into();
-            info.read_only = true;
         }
         Ok(info)
-    }
-
-    /// Refuses a change to a bundled database.
-    fn require_writable(&self) -> Result<(), String> {
-        let guard = self.lock_db()?;
-        match guard.as_ref().and_then(|db| self.builtin_at(db.dir())) {
-            Some(b) => Err(format!(
-                "{} is read-only. Open or create a database of your own to add games.",
-                b.name
-            )),
-            None => Ok(()),
-        }
     }
 
     /// The bundled databases and whether each is installed.
@@ -869,8 +864,7 @@ impl App {
     }
 
     /// Adds the games in the PGN file `path` (a downloaded pack, say) to a
-    /// database that is built from packs, creating it the first time. It
-    /// stays read-only for the user: only packs go into it.
+    /// database that is built from packs, creating it the first time.
     fn catalog_add(&self, id: &str, path: &str) -> Result<Value, String> {
         let b = BUILTIN_DATABASES
             .iter()
@@ -1078,7 +1072,6 @@ impl App {
     }
 
     pub fn import_pgn(&self, path: &str) -> Result<ImportReport, String> {
-        self.require_writable()?;
         let file = full_path(path)?;
         // Only a plain file: a pipe or a device (`/dev/zero`) would never
         // end, holding the database meanwhile.
@@ -1101,7 +1094,7 @@ impl App {
                 errors: stats.with_errors,
                 seconds: stats.elapsed.as_secs_f64(),
                 games_per_second: stats.games_per_second(),
-                database: App::db_info(db)?,
+                database: self.describe(db)?,
             })
         })
     }
@@ -1109,30 +1102,79 @@ impl App {
     /// Imports PGN text, for platforms where the interface reads the file
     /// itself (phones, tablets and the browser preview).
     pub fn import_pgn_text(&self, name: &str, text: &str) -> Result<ImportReport, String> {
-        self.require_writable()?;
-        self.with_db("importing games", |db| {
-            let _progress = self.start_import(name);
-            let stats = db
-                .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |s| {
-                    self.report_import(name, s)
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(ImportReport {
-                file: name.to_owned(),
-                games: stats.games,
-                duplicates: stats.duplicates,
-                errors: stats.with_errors,
-                seconds: stats.elapsed.as_secs_f64(),
-                games_per_second: stats.games_per_second(),
-                database: App::db_info(db)?,
+        self.with_db("importing games", |db| self.import_text_on(db, name, text))
+    }
+
+    fn import_text_on(
+        &self,
+        db: &mut Database,
+        name: &str,
+        text: &str,
+    ) -> Result<ImportReport, String> {
+        let _progress = self.start_import(name);
+        let stats = db
+            .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |s| {
+                self.report_import(name, s)
             })
+            .map_err(|e| e.to_string())?;
+        Ok(ImportReport {
+            file: name.to_owned(),
+            games: stats.games,
+            duplicates: stats.duplicates,
+            errors: stats.with_errors,
+            seconds: stats.elapsed.as_secs_f64(),
+            games_per_second: stats.games_per_second(),
+            database: self.describe(db)?,
         })
+    }
+
+    /// Adds PGN text to the database in the folder `path`, creating it when
+    /// it is not there yet. It need not be the open database, which is left
+    /// as it is: this is how games reach a database that is not the main one
+    /// (the games played on Lichess, say).
+    fn import_pgn_text_into(
+        &self,
+        path: &str,
+        name: &str,
+        text: &str,
+    ) -> Result<ImportReport, String> {
+        let dir = full_path(path)?;
+        let mut open = self.lock_db()?;
+        match open.as_mut() {
+            // The open handle does the work (a second one on the same folder
+            // would fight over its index).
+            Some(db) if same_folder(db.dir(), &dir) => {
+                let _busy = self.busy("importing games");
+                self.import_text_on(db, name, text)
+            }
+            _ => {
+                drop(open);
+                let mut db = Database::open(&dir).map_err(|e| e.to_string())?;
+                self.import_text_on(&mut db, name, text)
+            }
+        }
+    }
+
+    /// Where the program keeps databases of its own making (the games played
+    /// on Lichess, say): a folder named after `name`.
+    fn own_database_path(&self, name: &str) -> Result<String, String> {
+        let (dir, _) = self
+            .catalog_paths()
+            .ok_or("This is only available in the app.")?;
+        let clean: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if clean.is_empty() || clean.len() > 40 {
+            return Err("That is not a name a database folder can have.".into());
+        }
+        Ok(dir.join(format!("{clean}.sqdb")).display().to_string())
     }
 
     /// Adds every game of the database in `path` to the open one. Games
     /// the open database already has are skipped, as with any import.
     fn merge_database(&self, path: &str) -> Result<ImportReport, String> {
-        self.require_writable()?;
         let source = full_path(path)?;
         self.with_db("importing games", |db| {
             let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
@@ -1197,7 +1239,7 @@ impl App {
                 } else {
                     0.0
                 },
-                database: App::db_info(db)?,
+                database: self.describe(db)?,
             })
         })
     }
@@ -1907,7 +1949,7 @@ done
     }
 
     #[test]
-    fn a_bundled_database_installs_and_stays_read_only() {
+    fn a_bundled_database_installs_and_takes_games_like_any_other() {
         let root = std::env::temp_dir().join(format!("sq-catalog-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (dir, bundled) = (root.join("installed"), root.join("bundled"));
@@ -1939,26 +1981,95 @@ done
         let path = after[0]["path"].as_str().unwrap().to_owned();
         let info = app.call("open_database", json!({ "path": path })).unwrap();
         assert_eq!(info["name"], "Masters Chess Database");
-        assert_eq!(info["read_only"], true);
         assert_eq!(info["games"], 2);
-        let refused = app
+        // Games can be added to it, and it keeps its name afterwards.
+        let added = app
             .call(
                 "import_pgn_text",
-                json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
+                json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 e5 2. Nf3 *\n" }),
             )
-            .unwrap_err();
-        assert!(refused.contains("read-only"), "{refused}");
-        // A database of the user's own is not affected.
-        let own = root.join("own");
-        let info = app
-            .call("open_database", json!({ "path": own, "create": true }))
             .unwrap();
-        assert_eq!(info["read_only"], false);
+        assert_eq!(added["games"], 1);
+        assert_eq!(added["database"]["name"], "Masters Chess Database");
+        assert_eq!(added["database"]["games"], 3);
+        // Setting it up again must not throw away what was added.
+        app.call("catalog_install", json!({ "id": "mcd" })).unwrap();
+        assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 3);
+        // A database of the user's own works the same.
+        let own = root.join("own");
+        app.call("open_database", json!({ "path": own, "create": true }))
+            .unwrap();
         app.call(
             "import_pgn_text",
             json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
         )
         .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn games_can_be_added_to_a_database_that_is_not_the_open_one() {
+        let root = std::env::temp_dir().join(format!("sq-into-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let app = App::new();
+        // Without a catalog there is no folder of the program's own.
+        assert!(
+            app.call("own_database_path", json!({ "name": "lichess" }))
+                .is_err()
+        );
+        app.set_catalog(root.join("installed"), root.join("none"));
+        let own = app
+            .call("own_database_path", json!({ "name": "Lichess" }))
+            .unwrap();
+        assert!(own.as_str().unwrap().ends_with("lichess.sqdb"));
+        // Nothing that could leave the folder is let through.
+        for bad in ["../..", "//", ""] {
+            assert!(
+                app.call("own_database_path", json!({ "name": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let main = root.join("main");
+        app.call("open_database", json!({ "path": main, "create": true }))
+            .unwrap();
+        let pgn =
+            |white: &str| format!("[White \"{white}\"]\n[Black \"Z\"]\n\n1. e4 e5 2. Nf3 *\n");
+        // Into a database that does not exist yet: it is made.
+        let r = app
+            .call(
+                "import_pgn_text_into",
+                json!({ "path": own, "name": "a.pgn", "text": pgn("A") }),
+            )
+            .unwrap();
+        assert_eq!(r["games"], 1);
+        assert_eq!(r["database"]["games"], 1);
+        // The open database was not touched.
+        assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 0);
+        assert_eq!(
+            app.call("database_info", json!({})).unwrap()["path"],
+            json!(main.display().to_string())
+        );
+        // Again, with a new game and the same one: only the new one counts.
+        let again = app
+            .call(
+                "import_pgn_text_into",
+                json!({ "path": own, "name": "b.pgn", "text": format!("{}\n{}", pgn("A"), pgn("B")) }),
+            )
+            .unwrap();
+        assert_eq!(again["games"], 1);
+        assert_eq!(again["duplicates"], 1);
+        assert_eq!(again["database"]["games"], 2);
+        // Into the open one: the open handle takes it.
+        let into_main = app
+            .call(
+                "import_pgn_text_into",
+                json!({ "path": main, "name": "c.pgn", "text": pgn("C") }),
+            )
+            .unwrap();
+        assert_eq!(into_main["games"], 1);
+        assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2002,12 +2113,11 @@ done
             )
             .unwrap();
         assert_eq!(list[1]["games"], 2);
-        // Opened, it is read-only for the user; packs can still be added.
+        // Opened, it takes more packs as before.
         let info = app
             .call("open_database", json!({ "path": list[1]["path"] }))
             .unwrap();
         assert_eq!(info["name"], "Open Chess Database");
-        assert_eq!(info["read_only"], true);
         let list = app
             .call(
                 "catalog_add",

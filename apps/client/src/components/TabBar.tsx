@@ -10,7 +10,8 @@ import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { RIcon } from './Art';
 import { screenInfo } from '../shell/screens';
-import { HOME_ID, tabTitle, type Tab } from '../shell/tabs';
+import { HOME_ID, lineFen, lineLength, tabTitle, type Tab } from '../shell/tabs';
+import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
 import { TAGLINE } from '../logo';
 
 interface Props {
@@ -20,7 +21,6 @@ interface Props {
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onMove: (id: string, to: number) => void;
-  onNew: () => void;
   /** Phones have no pointer to rest on a tab. */
   previews: boolean;
 }
@@ -40,20 +40,24 @@ function Preview({ tab, shell }: { tab: Tab; shell: Shell }) {
     );
   }
   if (tab.kind === 'screen') {
+    if (tab.module === 'database') return <DatabasePreview tab={tab} shell={shell} />;
+    if (tab.module === 'manager') return <DatabasesPreview shell={shell} />;
     const info = screenInfo(tab.module ?? '');
     return (
       <div className="tab-preview">
-        <strong>{info.label}</strong>
+        <div className="preview-head">
+          <strong>{info.label}</strong>
+        </div>
         {info.hint && <p className="muted small">{info.hint}</p>}
       </div>
     );
   }
   const header = tab.snap?.header ?? tab.line?.header;
-  const fen = tab.snap?.fen ?? tab.line?.startFen ?? '';
+  const fen = tab.snap?.fen ?? (tab.line ? lineFen(tab.line) : '');
   const meta = header
     ? [header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco].filter((x) => x && !/^[?.\s]*$/.test(x)).join(' · ')
     : '';
-  const plies = tab.snap?.plies ?? 0;
+  const plies = tab.snap?.plies ?? (tab.line ? lineLength(tab.line) : 0);
   const at = tab.snap ? tab.snap.tree.nodes[tab.snap.cur] : null;
   return (
     <div className="tab-preview game">
@@ -81,7 +85,86 @@ function Preview({ tab, shell }: { tab: Tab; shell: Shell }) {
   );
 }
 
-export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, onNew, previews }: Props) {
+const knownAt = (shell: Shell, path: string | undefined): KnownDb | undefined => (path ? shell.known.find((d) => d.path === path) : undefined);
+
+/** What a database tab shows: which database, what kind, how big. */
+function DatabasePreview({ tab, shell }: { tab: Tab; shell: Shell }) {
+  const known = knownAt(shell, tab.dbPath ?? shell.db?.path);
+  const main = shell.db && (!tab.dbPath || shell.db.path === tab.dbPath) ? shell.db : null;
+  if (!known && !main) {
+    return (
+      <div className="tab-preview">
+        <strong>Database</strong>
+        <p className="muted small">No database is open.</p>
+      </div>
+    );
+  }
+  const kind = kindInfo(known ? kindOf(known) : 'general');
+  const games = main?.games ?? known?.games ?? 0;
+  const years = main?.first_year ? (main.first_year === main.last_year ? `${main.first_year}` : `${main.first_year}–${main.last_year ?? ''}`) : (known?.years ?? '');
+  const decided = main ? main.white_wins + main.draws + main.black_wins : 0;
+  const pct = (n: number) => (decided ? Math.round((n / decided) * 100) : 0);
+  return (
+    <div className="tab-preview">
+      <div className="preview-head">
+        <span className="db-kind-icon">
+          <RIcon name={kind.icon} size={24} />
+        </span>
+        <div className="preview-text">
+          <strong>{known ? nameOf(known) : (main?.name ?? 'Database')}</strong>
+          <span className="muted small">{kind.label}</span>
+        </div>
+      </div>
+      <span className="muted small">
+        {games.toLocaleString()} {games === 1 ? 'game' : 'games'}
+        {years ? ` · ${years}` : ''}
+      </span>
+      {main && main.players > 0 && (
+        <span className="muted small">
+          {main.players.toLocaleString()} players · {main.events.toLocaleString()} events
+        </span>
+      )}
+      {main && decided > 0 && (
+        <>
+          <div className="result-bar thin" aria-hidden>
+            <span className="rb-w" style={{ width: `${pct(main.white_wins)}%` }} />
+            <span className="rb-d" style={{ width: `${pct(main.draws)}%` }} />
+            <span className="rb-b" style={{ width: `${pct(main.black_wins)}%` }} />
+          </div>
+          <span className="muted small">
+            White {pct(main.white_wins)}% · Draws {pct(main.draws)}% · Black {pct(main.black_wins)}%
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What the Databases tab shows: the databases, with their icons. */
+function DatabasesPreview({ shell }: { shell: Shell }) {
+  const list = shell.known.slice(0, 6);
+  return (
+    <div className="tab-preview">
+      <strong>Databases</strong>
+      {list.length === 0 ? (
+        <p className="muted small">None yet. Open or create one.</p>
+      ) : (
+        <ul className="preview-list">
+          {list.map((d) => (
+            <li key={d.path}>
+              <RIcon name={kindInfo(kindOf(d)).icon} size={16} />
+              <span>{nameOf(d)}</span>
+              <span className="muted small">{d.games.toLocaleString()}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {shell.known.length > list.length && <span className="muted small">and {shell.known.length - list.length} more</span>}
+    </div>
+  );
+}
+
+export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, previews }: Props) {
   const strip = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const press = useRef<{ id: string; x: number; y: number; started: boolean } | null>(null);
@@ -159,7 +242,8 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, onN
       <div className="tab-strip" role="tablist" aria-label="Open tabs" ref={strip} onMouseLeave={leave}>
         {tabs.map((t) => {
           const home = t.id === HOME_ID;
-          const label = home ? (shell.info?.name ?? '4Knights') : tabTitle(t, (m) => screenInfo(m).label);
+          const label = home ? (shell.info?.name ?? '4Knights') : tabTitle(t, (m) => screenInfo(m).label, (p) => { const k = knownAt(shell, p); return k ? nameOf(k) : undefined; });
+          const dbTab = t.kind === 'screen' && t.module === 'database';
           const active = t.id === activeId;
           return (
             <div
@@ -190,7 +274,15 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, onN
                 } else if (e.key === 'Delete' && !home) onClose(t.id);
               }}
             >
-              {home ? <Logo size={22} /> : t.kind === 'game' ? <Icon name="board" size={16} /> : <RIcon name="layers" size={16} />}
+              {home ? (
+                <Logo size={22} />
+              ) : t.kind === 'game' ? (
+                <Icon name="board" size={16} />
+              ) : dbTab ? (
+                <RIcon name={kindInfo((() => { const k = knownAt(shell, t.dbPath ?? shell.db?.path); return k ? kindOf(k) : 'general'; })()).icon} size={16} />
+              ) : (
+                <RIcon name="layers" size={16} />
+              )}
               <span className="tab-title">{label}</span>
               {!home && (
                 <button
@@ -210,9 +302,6 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, onN
           );
         })}
       </div>
-      <button className="tab-new" onClick={onNew} aria-label="New board in a new tab" title="New board in a new tab">
-        <Icon name="plus" size={16} />
-      </button>
       {peek && peeked && !dragging && (
         <div className="tab-peek" style={{ left: peek.left, top: peek.top }} role="tooltip">
           <Preview tab={peeked} shell={shell} />

@@ -64,7 +64,8 @@ The Stockfish inside is not such a program, so it works everywhere.
 **The Masters Chess Database (MCD).** The app ships with 202,729 over-the-board games between players
 rated 2300 or more, taken from the Lichess tournament broadcasts (CC BY-SA 4.0; see `NOTICE.md`). The
 games are in `data/mcd/mcd.pgn.zst` (38 MB) and go into the installer; the app turns them into a
-read-only database in its data folder at first start (a few seconds), and *Database* opens it.
+database in its data folder at first start (a few seconds), and *Database* opens it. It is an ordinary
+database: games can be added to it, and setting it up again never replaces one that is already there.
 `scripts/databases/make-mcd.py --free` cuts the file from a larger collection, keeping only games
 under a free licence. A bigger, private cut and a database of a whole collection can be built with
 `scripts/databases/build.sh`; they are not part of 4Knights, because most of the available game
@@ -210,7 +211,10 @@ downloaded for the first time unasked.
 
 `apps/client/src/shell/tabs.ts` holds the plain logic (open, close, reorder,
 step through a list of games, save and restore); `App.tsx` holds the state.
-Home is always the first tab. A screen tab is one per screen; a game tab has
+Home is always the first tab. A screen tab is one per screen, except the database
+screen, which is one per database (`databaseTabId(path)`, `Tab.dbPath`): the tab in front
+decides which database is the main one (the backend keeps one open), and `App.tsx` opens
+the database of the tab that comes to the front. A game tab has
 its own analysis board (`modules/Analysis.tsx`), and "the game on the board"
 for Review, Print, Export and the other screens that work on a game is the game
 tab used last. A game opened from a search keeps the search (not its ids,
@@ -259,6 +263,17 @@ store upload, as stores do not allow changing it later. Changing it also
 moves where the desktop app keeps its data, and the Android package
 (`src-tauri/gen/android/app/src/main/java/...`) has to move with it.
 
+### Databases: names, kinds and icons
+
+`shell/databases.ts` keeps the list of known databases in local storage (`sq.databases`) with what the
+user chose for each: a name (`label`, shown in place of the folder's name; the folder is not renamed)
+and a `kind` (games, favourites, repertoire, tactics, Lichess, masters, reference, study, endgames,
+engine games), which sets its icon in the Databases screen, its tab and the Save to dialog. The open
+database is shown under its label (`named()`), so every screen reads `shell.db.name` as before.
+*Save to database* asks which database when there are several; one of kind tactics takes the
+position on the board and the moves after it, written as a game with a FEN tag (`shell/tactic.ts`).
+`import_pgn_text_into {path, name, text}` adds games to any database folder without making it the main one.
+
 ### Opening books, repertoire and Lichess
 
 - **Books** (`src/books.ts`) are `4knights-book` JSON: positions by the first four FEN fields, each with its moves, game counts and weights. The Masters book is `src/data/masters-book.json`, built from the Masters Chess Database with `scripts/make-book.mjs` (point `sq serve --db` at the database, then `node scripts/make-book.mjs "Masters" apps/client/src/data/masters-book.json 20 4 40`). It is registered in `src/data/builtinBooks.ts` and read the first time a screen asks for books, so it costs nothing at start-up. Books a user makes or loads are kept in local storage; the built-in one is not.
@@ -266,6 +281,8 @@ moves where the desktop app keeps its data, and the Android package
 - **The repertoire** (`modules/Repertoire.tsx`, `components/LineBuilder.tsx`, `openingLines.ts`) adds named openings written in SAN (`shell/sanLine.ts` turns them into moves with the rules engine, so a typo is an error, not a silent wrong line) or builds a line beside a book.
 - **Lichess play** (`modules/Lichess.tsx`, `shell/lichessPlay.ts`, `shell/lichessGame.ts`) uses the Board API with a token the person gets by signing in (`shell/lichessAuth.ts`; a pasted personal token is the fallback). The token is kept in local storage and sent only to lichess.org. The event stream announces games and challenges, each game has its own stream (`gameFull`, then `gameState`), moves are POSTed as UCI. Clocks are counted down from the time a state arrived. 
   *Sign in* is OAuth with PKCE, which lichess.org needs no registration for (the client id is just `4knights`). The app makes a secret and sends its SHA-256; the person approves in their own browser; lichess.org sends the browser to `http://127.0.0.1:<port>/callback?code=…&state=…`, where `crates/app/src/oauth.rs` is listening (`oauth_begin`, `oauth_wait`, `oauth_cancel`; loopback only, and only a request with the right `state` ends the wait); the page then trades the code and the secret for a token at `/api/token`. Signing out revokes the token. A phone that suspends the app while the browser is in front can lose the way back; the pasted token still works there.
+  *Starting a game* does not depend on the event stream being up: `GET /api/account/playing` is asked every few seconds in the lobby, so a game that began while the stream was down is opened (and a game left running is offered). The seek request stays open until an opponent is found; cancelling aborts it.
+  *Lichess sync* (`shell/lichessSync.ts`, Settings > Lichess, on by default): a game of yours that ends is fetched with `/game/export/<id>` (clock times and opening included) and added to the database of kind Lichess with `import_pgn_text_into`; opening the Lichess screen adds the account's games played since the last sync (the first sync takes the latest 300). The database is made in the app's own folder (`own_database_path`) the first time. With sync off nothing is saved.
   The desktop web view's content security policy (`src-tauri/tauri.conf.json`) must list every host the page fetches from.
 
 ### Releasing

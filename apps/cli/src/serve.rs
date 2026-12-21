@@ -218,7 +218,7 @@ fn answer(app: &App, stream: &mut TcpStream, port: u16, limits: Limits) -> Resul
             .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))
             .ok_or((400, "Bad Content-Length.".to_owned()))?,
     };
-    let max = if command == "import_pgn_text" {
+    let max = if command == "import_pgn_text" || command == "import_pgn_text_into" {
         MAX_BODY
     } else {
         MAX_ARGS

@@ -1,12 +1,14 @@
 // Lichess: play on lichess.org from the app (pairing, challenges, games with
 // clocks), and bring a player's public games into the open database.
 //
-// Playing uses the Board API with a personal token the user makes on
-// lichess.org; see shell/lichessPlay.ts.
+// Playing uses the Board API; the person signs in with Lichess, or pastes a
+// personal token (see shell/lichessPlay.ts). Games played on the account are
+// kept in a database called Lichess unless that is turned off in Settings.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
+import { RIcon } from '../components/Art';
 import { Board } from '../components/Board';
 import { ExternalLink } from '../components/ExternalLink';
 import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
@@ -21,6 +23,9 @@ import {
   challenge,
   declineChallenge,
   draw as answerDraw,
+  exportGame,
+  ongoing,
+  type Ongoing,
   playMove,
   type Account,
   type Pairing,
@@ -35,6 +40,8 @@ import {
 import { userGames } from '../shell/lichess';
 import { cancelSignIn, revokeToken, signInWithLichess } from '../shell/lichessAuth';
 import { applyEvent, clockLeft, endText, isOver, type LiveGame, resultOf, speedOf, turnOf, type LichessEvent } from '../shell/lichessGame';
+import { archive, lastSynced, syncEnabled, syncGames } from '../shell/lichessSync';
+import { usePref } from '../shell/prefs';
 import type { Color, ImportReport, MoveJson, PlayResult, PositionJson } from '../types';
 
 type Tab = 'play' | 'games';
@@ -67,9 +74,14 @@ export function Lichess({ shell }: { shell: Shell }) {
   const header = (
     <>
       <div className="page-head">
-        <div>
-          <h1>Lichess</h1>
-          <p className="muted">Play on lichess.org from here, or bring a player's public games into your database.</p>
+        <div className="lc-title">
+          <span className="db-kind-icon big">
+            <RIcon name="bolt" size={30} />
+          </span>
+          <div>
+            <h1>Lichess</h1>
+            <p className="muted">Play on lichess.org from here, or bring a player's public games into your database.</p>
+          </div>
         </div>
       </div>
       <div className="segmented review-tabs" role="tablist">
@@ -145,36 +157,53 @@ function Connect({ problem, onConnect }: { problem: string; onConnect: (token: s
   }
 
   return (
-    <div className="panel lichess-connect">
-      <h2>Sign in with Lichess</h2>
-      <p className="muted">Sign in on lichess.org and allow 4Knights to play for you. Your password stays with Lichess; 4Knights never sees it.</p>
-      {waiting ? (
-        <div className="lichess-waiting">
-          <p>
-            <strong>Waiting for you in your browser…</strong>
-            <br />
-            <span className="muted small">Sign in if it asks you to, then press “Authorize”. Come back here afterwards.</span>
-          </p>
-          <button
-            className="button"
-            onClick={() => {
-              void cancelSignIn();
-            }}
-          >
-            Cancel
+    <div className="panel lc-connect">
+      <div className="lc-connect-main">
+        <h2>Sign in with Lichess</h2>
+        <p className="muted">Sign in on lichess.org and allow 4Knights to play for you. Your password stays with Lichess; 4Knights never sees it.</p>
+        {waiting ? (
+          <div className="lichess-waiting">
+            <span className="lc-spinner" aria-hidden />
+            <p>
+              <strong>Waiting for you in your browser…</strong>
+              <br />
+              <span className="muted small">Sign in if it asks you to, then press “Authorize”. Come back here afterwards.</span>
+            </p>
+            <button
+              className="button"
+              onClick={() => {
+                void cancelSignIn();
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button className="button primary big" onClick={() => void signIn()}>
+            Sign in with Lichess
           </button>
-        </div>
-      ) : (
-        <button className="button primary big" onClick={() => void signIn()}>
-          Sign in with Lichess
-        </button>
-      )}
-      {(error || problem) && (
-        <p className="form-error" role="alert">
-          {error || problem}
-        </p>
-      )}
-      <p className="muted small">What you allow: play games, and send and read challenges. You can take that back any time at lichess.org/account/oauth/app. Only standard chess is supported.</p>
+        )}
+        {(error || problem) && (
+          <p className="form-error" role="alert">
+            {error || problem}
+          </p>
+        )}
+      </div>
+      <ul className="lc-perks">
+        <li>
+          <RIcon name="swords" size={22} />
+          <span>Pair with players in bullet, blitz, rapid and classical, rated or casual.</span>
+        </li>
+        <li>
+          <RIcon name="users" size={22} />
+          <span>Challenge a friend by name, and answer challenges sent to you.</span>
+        </li>
+        <li>
+          <RIcon name="database" size={22} />
+          <span>Your games are kept in a database called Lichess (you can turn that off in Settings).</span>
+        </li>
+      </ul>
+      <p className="muted small">You allow: play games, and send and read challenges. Take that back any time at lichess.org/account/oauth/app. Only standard chess is supported.</p>
       <details className="lichess-token-option">
         <summary className="muted small">Use a personal token instead</summary>
         <form
@@ -208,18 +237,16 @@ interface Incoming {
   standard: boolean;
 }
 
-const CONTROLS: [number, number][] = [
-  [1, 0],
-  [2, 1],
-  [3, 0],
-  [3, 2],
-  [5, 0],
-  [5, 3],
-  [10, 0],
-  [10, 5],
-  [15, 10],
-  [30, 0],
+type Speed = 'bullet' | 'blitz' | 'rapid' | 'classical';
+
+/** The time controls offered, by speed. */
+const GROUPS: { speed: Speed; label: string; controls: [number, number][] }[] = [
+  { speed: 'bullet', label: 'Bullet', controls: [[1, 0], [2, 1]] },
+  { speed: 'blitz', label: 'Blitz', controls: [[3, 0], [3, 2], [5, 0], [5, 3]] },
+  { speed: 'rapid', label: 'Rapid', controls: [[10, 0], [10, 5], [15, 10]] },
+  { speed: 'classical', label: 'Classical', controls: [[30, 0], [30, 20]] },
 ];
+const CONTROLS: [number, number][] = GROUPS.flatMap((g) => g.controls);
 const label = ([m, i]: [number, number]) => `${m}+${i}`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -271,6 +298,21 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   const [incoming, setIncoming] = useState<Incoming[]>([]);
   const [seeking, setSeeking] = useState<string | null>(null);
   const [sent, setSent] = useState<{ id: string; to: string } | null>(null);
+  const [games, setGames] = useState<Ongoing[]>([]);
+  // Why the last thing asked of Lichess did not work, shown where it was asked.
+  const [problem, setProblem] = useState('');
+  const [streamProblem, setStreamProblem] = useState('');
+  const [custom, setCustom] = useState({ minutes: 7, increment: 0 });
+  const sync = usePref('lichessSync');
+  const [syncing, setSyncing] = useState(false);
+  const [syncNote, setSyncNote] = useState('');
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
+  const seekingRef = useRef<string | null>(null);
+  const sentRef = useRef<{ id: string; to: string } | null>(null);
+  seekingRef.current = seeking;
+  sentRef.current = sent;
+  const archived = useRef(new Set<string>());
   const [rated, setRated] = useState(false);
   const [color, setColor] = useState<Color | 'random'>('random');
   const [friend, setFriend] = useState('');
@@ -283,7 +325,9 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   gameRef.current = game;
 
   const notifyError = useCallback((e: unknown) => {
-    if ((e as Error).name !== 'AbortError') shell.notify((e as Error).message, 'error');
+    if ((e as Error).name === 'AbortError') return;
+    setProblem((e as Error).message);
+    shell.notify((e as Error).message, 'error');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -348,6 +392,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
         try {
           await streamEvents(token, onEvent, ctl.signal, () => {
             setOnline(true);
+            setStreamProblem('');
             wait = 1000;
           });
         } catch (e) {
@@ -357,6 +402,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
             onSignOut();
             return;
           }
+          setStreamProblem((e as Error).message);
         }
         if (stop) return;
         setOnline(false);
@@ -373,6 +419,69 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  // Your games in progress. This is also how a game that began while the
+  // event stream was not connected is found, and how one left running (in the
+  // app before it was closed, or on the website) is picked up again.
+  const gameOpen = !!game;
+  useEffect(() => {
+    if (gameOpen) return;
+    let stop = false;
+    const look = async () => {
+      try {
+        const list = await ongoing(token);
+        if (stop) return;
+        setGames(list);
+        // Asked for a game and one has begun: go to it.
+        if (list.length && (seekingRef.current || sentRef.current)) openGame(list[0].id);
+      } catch (e) {
+        if (!stop && e instanceof AuthError) onSignOut();
+      }
+    };
+    void look();
+    const t = window.setInterval(look, 4000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, gameOpen]);
+
+  // The games of the account that were played elsewhere come into the Lichess database.
+  useEffect(() => {
+    if (!syncEnabled()) return;
+    let live = true;
+    syncGames(shellRef.current, me)
+      .then((r) => {
+        if (live && r && r.games > 0) shellRef.current.notify(`Saved ${r.games.toLocaleString()} of your Lichess games to the Lichess database.`, 'success');
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [me]);
+
+  // A game of yours that has ended is kept in the Lichess database.
+  const endedId = game && game.you && isOver(game.status) && game.status !== 'aborted' && game.status !== 'noStart' ? game.id : '';
+  useEffect(() => {
+    if (!endedId || archived.current.has(endedId) || !syncEnabled()) return;
+    archived.current.add(endedId);
+    void (async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          // Lichess needs a moment to have the finished game.
+          await sleep(attempt === 0 ? 1200 : 2500);
+          const pgn = await exportGame(token, endedId);
+          if (attempt < 2 && /\[Result "\*"\]/.test(pgn)) continue;
+          const r = await archive(shellRef.current, pgn, `lichess-${endedId}.pgn`);
+          if (r && r.games > 0) shellRef.current.notify('Saved to the Lichess database.', 'success');
+          return;
+        } catch (e) {
+          if (attempt === 2) shellRef.current.notify(`Could not save the game to the Lichess database: ${(e as Error).message}`, 'error');
+        }
+      }
+    })();
+  }, [endedId, token]);
+
   // The clocks of a game in progress.
   const running = !!game && !isOver(game.status);
   useEffect(() => {
@@ -387,11 +496,11 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   const ucis = game ? (pending && pending.ply === game.moves.length ? [...game.moves, pending.uci] : game.moves) : [];
   const replay = useReplay(game?.startFen ?? '', ucis);
 
-  function startSeek(controlIndex: number) {
-    const [minutes, increment] = CONTROLS[controlIndex];
+  function startSeek(minutes: number, increment: number) {
     seekCtl.current?.abort();
     const ctl = new AbortController();
     seekCtl.current = ctl;
+    setProblem('');
     const p: Pairing = { minutes, increment, rated, color };
     setSeeking(`${label([minutes, increment])} ${speedOf(minutes, increment)}, ${rated ? 'rated' : 'casual'}`);
     seek(token, p, ctl.signal)
@@ -403,6 +512,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
 
   async function sendChallenge() {
     const [minutes, increment] = CONTROLS[friendControl];
+    setProblem('');
     try {
       const id = await challenge(token, friend, { minutes, increment, rated, color });
       setSent({ id, to: friend.trim() });
@@ -572,138 +682,269 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   }
 
   // ---------- The lobby ----------
-  const ratingLine = (['bullet', 'blitz', 'rapid', 'classical'] as const)
-    .filter((k) => account.ratings[k] !== null)
-    .map((k) => `${cap(k)} ${account.ratings[k]}`)
-    .join(' · ');
-  return (
-    <div className="page lichess-page">
-      {header}
-      <div className="lichess-grid">
-        <div className="panel">
-          <div className="panel-head">
-            <strong>
-              {account.title ? `${account.title} ` : ''}
-              {me}
-            </strong>
-            <span className={`tag ${online ? 'good' : ''}`}>{online ? 'Connected' : 'Connecting…'}</span>
-          </div>
-          <p className="muted small">{ratingLine || 'No ratings yet.'}</p>
-          <p>
-            <button className="button ghost" onClick={onSignOut}>
-              Sign out
-            </button>
-          </p>
-        </div>
+  const cleanMinutes = Math.max(1, Math.min(180, Math.round(custom.minutes) || 1));
+  const cleanIncrement = Math.max(0, Math.min(180, Math.round(custom.increment) || 0));
+  const mine = shell.known.find((d) => d.kind === 'lichess');
+  const synced = lastSynced(me);
+  async function syncNow() {
+    setSyncing(true);
+    setSyncNote('');
+    try {
+      const r = await syncGames(shell, me);
+      setSyncNote(r ? `${r.games.toLocaleString()} new ${r.games === 1 ? 'game' : 'games'} saved.` : 'Nothing new to save.');
+    } catch (e) {
+      setSyncNote((e as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  }
+  const status = online ? { text: 'Connected to Lichess', good: true } : streamProblem ? { text: streamProblem, good: false } : { text: 'Connecting to Lichess…', good: false };
 
-        <div className="panel lichess-play">
-          <div className="panel-head">
-            <strong>Play</strong>
-          </div>
-          <div className="lichess-options">
-            <div className="segmented" role="radiogroup" aria-label="Rated or casual">
-              {([false, true] as const).map((r) => (
-                <button key={String(r)} role="radio" aria-checked={rated === r} className={rated === r ? 'active' : ''} onClick={() => setRated(r)}>
-                  {r ? 'Rated' : 'Casual'}
-                </button>
-              ))}
-            </div>
-            <div className="segmented" role="radiogroup" aria-label="Colour">
-              {(
-                [
-                  ['random', 'Random'],
-                  ['w', 'White'],
-                  ['b', 'Black'],
-                ] as const
-              ).map(([c, text]) => (
-                <button key={c} role="radio" aria-checked={color === c} className={color === c ? 'active' : ''} onClick={() => setColor(c)}>
-                  {text}
-                </button>
-              ))}
-            </div>
-          </div>
+  return (
+    <div className="page lc-page">
+      {header}
+      <div className="lc-layout">
+        <section className="lc-main" aria-label="Play">
           {seeking ? (
-            <div className="seeking" role="status">
-              <span>Looking for an opponent: {seeking}…</span>
+            <div className="panel lc-seeking" role="status">
+              <span className="lc-spinner big" aria-hidden />
+              <div className="lc-seeking-text">
+                <strong>Looking for an opponent…</strong>
+                <span className="muted">{seeking}</span>
+                <span className="muted small">The game opens by itself as soon as someone takes it.</span>
+              </div>
               <button className="button" onClick={() => seekCtl.current?.abort()}>
                 Cancel
               </button>
             </div>
           ) : (
-            <div className="control-grid">
-              {CONTROLS.map((c, i) => (
-                <button key={label(c)} className="control-tile" onClick={() => startSeek(i)} disabled={!online}>
-                  <strong>{label(c)}</strong>
-                  <span className="muted small">{cap(speedOf(c[0], c[1]))}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+            <div className="panel lc-play">
+              <div className="lc-options">
+                <div className="lc-option">
+                  <span className="lc-option-label">Mode</span>
+                  <div className="segmented" role="radiogroup" aria-label="Rated or casual">
+                    {([false, true] as const).map((r) => (
+                      <button key={String(r)} role="radio" aria-checked={rated === r} className={rated === r ? 'active' : ''} onClick={() => setRated(r)}>
+                        {r ? 'Rated' : 'Casual'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="lc-option">
+                  <span className="lc-option-label">You play</span>
+                  <div className="lc-colors" role="radiogroup" aria-label="Colour">
+                    {(
+                      [
+                        ['w', 'White'],
+                        ['random', 'Either'],
+                        ['b', 'Black'],
+                      ] as const
+                    ).map(([c, text]) => (
+                      <button key={c} role="radio" aria-checked={color === c} className={`lc-color ${color === c ? 'active' : ''}`} onClick={() => setColor(c)} title={text}>
+                        <span className={`lc-swatch ${c}`} aria-hidden />
+                        <span>{text}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
 
-        <div className="panel">
-          <div className="panel-head">
-            <strong>Challenge a player</strong>
-          </div>
-          <form
-            className="friend-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendChallenge();
-            }}
-          >
-            <input value={friend} onChange={(e) => setFriend(e.target.value)} placeholder="Lichess user name" aria-label="Lichess user name" spellCheck={false} autoCapitalize="off" />
-            <select value={friendControl} onChange={(e) => setFriendControl(Number(e.target.value))} aria-label="Time control">
-              {CONTROLS.map((c, i) => (
-                <option key={label(c)} value={i}>
-                  {label(c)} {speedOf(c[0], c[1])}
-                </option>
+              {GROUPS.map((g) => (
+                <div key={g.speed} className="lc-speed">
+                  <div className="lc-speed-head">
+                    <strong>{g.label}</strong>
+                    {account.ratings[g.speed] !== null && <span className="muted small">your rating {account.ratings[g.speed]}</span>}
+                  </div>
+                  <div className="lc-tiles">
+                    {g.controls.map((c) => (
+                      <button key={label(c)} className="lc-tile" onClick={() => startSeek(c[0], c[1])}>
+                        <strong>{label(c)}</strong>
+                        <span className="muted small">{rated ? 'Rated' : 'Casual'}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
-            </select>
-            <button className="button primary" type="submit" disabled={!online || !friend.trim()}>
-              Challenge
-            </button>
-          </form>
-          {sent && (
-            <p className="muted small">
-              Waiting for {sent.to} to accept.{' '}
-              <button
-                className="link"
-                onClick={() => {
-                  void cancelChallenge(token, sent.id).catch(notifyError);
-                  setSent(null);
+
+              <form
+                className="lc-custom"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  startSeek(cleanMinutes, cleanIncrement);
                 }}
               >
-                Cancel
-              </button>
+                <strong>Your own time</strong>
+                <label>
+                  <span className="muted small">Minutes</span>
+                  <input type="number" min={1} max={180} value={custom.minutes} onChange={(e) => setCustom({ ...custom, minutes: Number(e.target.value) })} />
+                </label>
+                <label>
+                  <span className="muted small">Increment (seconds)</span>
+                  <input type="number" min={0} max={180} value={custom.increment} onChange={(e) => setCustom({ ...custom, increment: Number(e.target.value) })} />
+                </label>
+                <button className="button primary" type="submit">
+                  Play {cleanMinutes}+{cleanIncrement}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {problem && (
+            <p className="form-error lc-problem" role="alert">
+              {problem}
             </p>
           )}
-          <p className="muted small">Uses the rated/casual and colour choices above.</p>
-        </div>
 
-        {incoming.length > 0 && (
-          <div className="panel">
-            <div className="panel-head">
-              <strong>Challenges for you</strong>
+          {games.length > 0 && (
+            <div className="panel lc-games">
+              <div className="panel-head">
+                <strong>Your games in progress</strong>
+              </div>
+              {games.map((g) => (
+                <div key={g.id} className="lc-game-row">
+                  <span>
+                    <strong>{g.opponent}</strong> {g.rating ? `(${g.rating})` : ''} · {cap(g.speed || 'game')} · {g.rated ? 'Rated' : 'Casual'} · you are {g.color === 'w' ? 'White' : 'Black'}
+                    {g.myTurn && <span className="tag good"> your move</span>}
+                  </span>
+                  <button className="button primary" onClick={() => openGame(g.id)}>
+                    Open
+                  </button>
+                </div>
+              ))}
             </div>
-            {incoming.map((c) => (
-              <div key={c.id} className="incoming-row">
-                <span>
-                  <strong>{c.from}</strong> {c.rating ? `(${c.rating})` : ''} · {c.control} · {c.rated ? 'Rated' : 'Casual'}
-                  {!c.standard && <span className="muted small"> · not standard chess</span>}
-                </span>
-                <span className="incoming-actions">
-                  <button className="button primary" disabled={!c.standard} onClick={() => void acceptChallenge(token, c.id).catch(notifyError)}>
-                    Accept
-                  </button>
-                  <button className="button ghost" onClick={() => void declineChallenge(token, c.id).catch(notifyError)}>
-                    Decline
-                  </button>
+          )}
+        </section>
+
+        <aside className="lc-side">
+          <div className="panel lc-profile">
+            <div className="lc-profile-head">
+              <span className="lc-avatar" aria-hidden>
+                {me.slice(0, 1).toUpperCase()}
+              </span>
+              <div>
+                <strong>
+                  {account.title ? <span className="tag">{account.title}</span> : null} {me}
+                </strong>
+                <span className={`lc-status ${status.good ? 'good' : ''}`} title={status.text}>
+                  <span className="lc-dot" aria-hidden /> {status.text}
                 </span>
               </div>
-            ))}
+            </div>
+            <dl className="lc-ratings">
+              {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((k) => (
+                <div key={k}>
+                  <dt>{cap(k)}</dt>
+                  <dd>{account.ratings[k] ?? '–'}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="lc-profile-actions">
+              <ExternalLink className="button ghost small" href={`https://lichess.org/@/${encodeURIComponent(me)}`}>
+                My profile
+              </ExternalLink>
+              <button className="button ghost small" onClick={onSignOut}>
+                Sign out
+              </button>
+            </div>
           </div>
-        )}
+
+          <div className="panel">
+            <div className="panel-head">
+              <strong>Challenge a player</strong>
+            </div>
+            <form
+              className="friend-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendChallenge();
+              }}
+            >
+              <input value={friend} onChange={(e) => setFriend(e.target.value)} placeholder="Lichess user name" aria-label="Lichess user name" spellCheck={false} autoCapitalize="off" />
+              <select value={friendControl} onChange={(e) => setFriendControl(Number(e.target.value))} aria-label="Time control">
+                {CONTROLS.map((c, i) => (
+                  <option key={label(c)} value={i}>
+                    {label(c)} {speedOf(c[0], c[1])}
+                  </option>
+                ))}
+              </select>
+              <button className="button primary" type="submit" disabled={!friend.trim()}>
+                Challenge
+              </button>
+            </form>
+            {sent && (
+              <p className="muted small">
+                Waiting for {sent.to} to accept.{' '}
+                <button
+                  className="link"
+                  onClick={() => {
+                    void cancelChallenge(token, sent.id).catch(notifyError);
+                    setSent(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </p>
+            )}
+            <p className="muted small">Uses the mode and colour chosen under Play.</p>
+          </div>
+
+          {incoming.length > 0 && (
+            <div className="panel">
+              <div className="panel-head">
+                <strong>Challenges for you</strong>
+              </div>
+              {incoming.map((c) => (
+                <div key={c.id} className="incoming-row">
+                  <span>
+                    <strong>{c.from}</strong> {c.rating ? `(${c.rating})` : ''} · {c.control} · {c.rated ? 'Rated' : 'Casual'}
+                    {!c.standard && <span className="muted small"> · not standard chess</span>}
+                  </span>
+                  <span className="incoming-actions">
+                    <button className="button primary" disabled={!c.standard} onClick={() => void acceptChallenge(token, c.id).catch(notifyError)}>
+                      Accept
+                    </button>
+                    <button className="button ghost" onClick={() => void declineChallenge(token, c.id).catch(notifyError)}>
+                      Decline
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="panel lc-sync">
+            <div className="panel-head">
+              <strong>Lichess database</strong>
+              <span className={`tag ${sync ? 'good' : ''}`}>{sync ? 'Sync on' : 'Sync off'}</span>
+            </div>
+            <p className="muted small">
+              {sync
+                ? mine
+                  ? `${mine.games.toLocaleString()} games saved. New games you play are added when they end.`
+                  : 'Your games are saved to a database called Lichess when they end.'
+                : 'Your games are not being saved. Turn Lichess sync on in Settings to keep them.'}
+              {sync && synced ? ` Last synced ${new Date(synced).toLocaleDateString()}.` : ''}
+            </p>
+            <div className="lc-profile-actions">
+              <button className="button small" onClick={() => void syncNow()} disabled={!sync || syncing} title="Save the games you played on Lichess that are not in the database yet">
+                {syncing ? 'Syncing…' : 'Sync now'}
+              </button>
+              {mine && (
+                <button className="button ghost small" onClick={() => shell.openDatabaseTab(mine.path)}>
+                  Open it
+                </button>
+              )}
+              <button className="button ghost small" onClick={() => shell.go('settings')}>
+                Settings
+              </button>
+            </div>
+            {syncNote && (
+              <p className="muted small" role="status">
+                {syncNote}
+              </p>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );

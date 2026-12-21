@@ -50,6 +50,8 @@ export interface Tab {
   kind: 'home' | 'screen' | 'game';
   /** A screen tab's screen (a `ModuleId` of the app). */
   module?: string;
+  /** A database tab: the folder of the database it shows (the main database while it is in front). */
+  dbPath?: string;
   /** The ribbon shown with it (a `SectionId` of the app). */
   section?: string | null;
   /** A game tab: what it was opened with (`version` counts the times it was replaced). */
@@ -61,6 +63,8 @@ export interface Tab {
 
 export const homeTab = (): Tab => ({ id: HOME_ID, kind: 'home' });
 export const screenId = (m: string) => `screen:${m}`;
+/** The tab of a database: one for each, so several can be open side by side. */
+export const databaseTabId = (path: string) => `screen:database:${path}`;
 
 let counter = 0;
 /** A new id for a game tab, unlike any earlier one (also after a restart). */
@@ -118,12 +122,38 @@ export function indexInList(ids: number[], id: number | undefined, hint = -1): n
   return ids.indexOf(id);
 }
 
+/** The position a game tab opens at: the start, or the move it was opened on. */
+export function lineFen(l: Line): string {
+  const at = l.cur ?? 0;
+  if (l.imported) {
+    const n = l.imported.tree.nodes[at];
+    return n?.move ? n.move.fen : l.startFen;
+  }
+  return at > 0 && l.moves[at - 1] ? l.moves[at - 1].fen : l.startFen;
+}
+
+/** How many half-moves a line has on its main line. */
+export function lineLength(l: Line): number {
+  if (!l.imported) return l.moves.length;
+  const nodes = l.imported.tree.nodes;
+  let n = 0;
+  let at = 0;
+  while (nodes[at]?.children.length && n < nodes.length) {
+    at = nodes[at].children[0];
+    n++;
+  }
+  return n;
+}
+
 const players = (h: GameHeader) => `${h.white} – ${h.black}`;
 
-/** The name on a tab. */
-export function tabTitle(tab: Tab, screenLabel: (m: string) => string): string {
+/** The name on a tab; `databaseName` is the name of the database a database tab shows. */
+export function tabTitle(tab: Tab, screenLabel: (m: string) => string, databaseName?: (path: string) => string | undefined): string {
   if (tab.kind === 'home') return 'Home';
-  if (tab.kind === 'screen') return tab.module ? screenLabel(tab.module) : 'Screen';
+  if (tab.kind === 'screen') {
+    if (tab.dbPath) return databaseName?.(tab.dbPath) ?? screenLabel('database');
+    return tab.module ? screenLabel(tab.module) : 'Screen';
+  }
   const header = tab.snap?.header ?? tab.line?.header;
   if (header && (header.white || header.black)) return players(header);
   return tab.snap?.title ?? tab.line?.title ?? 'Analysis board';
@@ -145,6 +175,7 @@ interface SavedTab {
   id: string;
   kind: 'screen' | 'game';
   module?: string;
+  dbPath?: string;
   section?: string | null;
   game?: SavedGame;
   list?: { query: Record<string, unknown>; fen?: string; label?: string; dbPath: string; index: number; total: number | null };
@@ -160,7 +191,7 @@ export interface SavedTabs {
 export function saveTabs(tabs: Tab[], active: string): SavedTabs {
   const out: SavedTab[] = [];
   for (const t of tabs) {
-    if (t.kind === 'screen' && t.module) out.push({ id: t.id, kind: 'screen', module: t.module, section: t.section ?? null });
+    if (t.kind === 'screen' && t.module) out.push({ id: t.id, kind: 'screen', module: t.module, dbPath: t.dbPath, section: t.section ?? null });
     else if (t.kind === 'game') {
       const s = t.snap;
       const l = t.line;
@@ -242,7 +273,8 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
     if (!isObj(r) || !isStr(r.id) || seen.has(r.id)) continue;
     if (r.kind === 'screen' && isStr(r.module) && screens.includes(r.module)) {
       const section = isStr(r.section) && sections.includes(r.section) ? r.section : null;
-      tabs.push({ id: r.id, kind: 'screen', module: r.module, section });
+      const dbPath = r.module === 'database' && isStr(r.dbPath) && r.dbPath ? r.dbPath : undefined;
+      tabs.push({ id: r.id, kind: 'screen', module: r.module, dbPath, section });
       seen.add(r.id);
     } else if (r.kind === 'game') {
       const g = restoreGame(r.game);

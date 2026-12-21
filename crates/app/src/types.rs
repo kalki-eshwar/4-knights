@@ -35,6 +35,20 @@ pub struct PathArg {
 }
 
 #[derive(Deserialize)]
+pub struct NameArg {
+    pub name: String,
+}
+
+/// PGN text to add to the database in the folder `path`, which need not be
+/// the open one.
+#[derive(Deserialize)]
+pub struct IntoArgs {
+    pub path: String,
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
 pub struct TextArgs {
     /// File name, for messages.
     pub name: String,
@@ -194,8 +208,6 @@ pub struct DbInfo {
     pub white_wins: u64,
     pub draws: u64,
     pub black_wins: u64,
-    /// A database that comes with the program: games cannot be added to it.
-    pub read_only: bool,
 }
 
 #[derive(Serialize)]

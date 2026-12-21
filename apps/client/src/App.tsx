@@ -1,7 +1,7 @@
 // Application shell: sidebar navigation, shared state (open database,
 // analysis line), notifications and theme.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reconcileEngines } from './engines';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
@@ -40,10 +40,12 @@ import { Trainer } from './modules/Trainer';
 import { Settings } from './modules/Settings';
 import { Soon } from './modules/Soon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
-import { lastGameTab, afterClose, HOME_ID, homeTab, indexInList, moveTab, newGameId, restoreTabs, saveTabs, screenId, stepIndex, withTab, withoutTab, type GameList, type GameListSeed, type Snapshot, type Tab } from './shell/tabs';
+import { lastGameTab, afterClose, databaseTabId, HOME_ID, homeTab, indexInList, moveTab, newGameId, restoreTabs, saveTabs, screenId, stepIndex, withTab, withoutTab, type GameList, type GameListSeed, type Snapshot, type Tab } from './shell/tabs';
 import { mainline, movesOf } from './shell/gametree';
 import { buildTreePgn } from './shell/pgn';
-import { forget, loadKnown, remember, type KnownDb } from './shell/databases';
+import { edit as editKnown, forget, kindOf, loadKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
+import { tacticPgn } from './shell/tactic';
+import { SaveToDialog } from './components/SaveToDialog';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import type { PaneTab } from './shell/pane';
@@ -145,6 +147,12 @@ export interface Shell {
   /** Makes another known database the main one (the search, the opening tree and the games list read it). */
   switchDatabase: (path: string) => Promise<void>;
   forgetDatabase: (path: string) => void;
+  /** Opens a database in a tab of its own (and makes it the main database while that tab is in front). */
+  openDatabaseTab: (path: string) => void;
+  /** Changes the name and kind (so the icon) of a known database. A null name goes back to the default one. */
+  editDatabase: (path: string, change: { label?: string | null; kind?: DbKind }) => void;
+  /** Adds a database to the list of known ones, with a name and kind for it if it has none yet. */
+  addKnownDatabase: (info: DbInfo, defaults?: { label?: string; kind?: DbKind }) => void;
   notify: (text: string, kind?: Toast['kind']) => void;
   openDatabase: () => Promise<void>;
   newDatabase: () => Promise<void>;
@@ -218,7 +226,7 @@ export default function App() {
   const phone = usePhone();
   const [dbError, setDbError] = useState<string | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
-  const [db, setDb] = useState<DbInfo | null>(null);
+  const [rawDb, setDb] = useState<DbInfo | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [theme, setTheme] = useState<Theme>(() => {
     // Anything else stored (an older or damaged value) would leave no
@@ -233,6 +241,10 @@ export default function App() {
   const [playRequest, setPlayRequest] = useState<{ fen: string; player: Color; n: number } | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
+  /** The main database, under the name the user gave it. */
+  const db = useMemo(() => named(rawDb, known), [rawDb, known]);
+  const dbPathRef = useRef<string | null>(null);
+  dbPathRef.current = rawDb?.path ?? null;
   const [buildOpen, setBuildOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const openChangelog = useCallback(() => setChangelogOpen(true), []);
@@ -297,8 +309,8 @@ export default function App() {
 
   // Every database that was open is remembered, with its size.
   useEffect(() => {
-    if (db) setKnown((list) => remember(list, db));
-  }, [db?.path, db?.games]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (rawDb) setKnown((list) => remember(list, rawDb));
+  }, [rawDb?.path, rawDb?.games]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (theme === 'system') delete document.documentElement.dataset.theme;
@@ -359,12 +371,19 @@ export default function App() {
         if (sec && g.section !== sec) commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, section: sec } : t)));
         return setActiveId(g.id);
       }
+      // The database screen is one tab for each database, so several can be open.
+      const dbPath = m === 'database' ? (dbPathRef.current ?? undefined) : undefined;
       // Home and Settings have no ribbon; a screen keeps the section it was opened from.
-      const id = screenId(m);
-      const found = tabsRef.current.find((t) => t.id === id);
+      const found = dbPath
+        ? tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && (t.dbPath === dbPath || !t.dbPath))
+        : tabsRef.current.find((t) => t.id === screenId(m));
+      const id = found?.id ?? (dbPath ? databaseTabId(dbPath) : screenId(m));
       const wanted = m === 'settings' ? null : (sec ?? found?.section ?? sectionOf(m));
-      if (!found) commit(withTab(tabsRef.current, { id, kind: 'screen', module: m, section: wanted }));
-      else if (found.section !== wanted) commit(tabsRef.current.map((t) => (t.id === id ? { ...t, section: wanted } : t)));
+      if (!found) commit(withTab(tabsRef.current, { id, kind: 'screen', module: m, dbPath, section: wanted }));
+      else if (found.section !== wanted || (dbPath && !found.dbPath)) {
+        // A database tab kept from before there were one for each takes the database that is open.
+        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, section: wanted, dbPath: t.dbPath ?? dbPath } : t)));
+      }
       setActiveId(id);
     },
     [commit, openGameTab, setActiveId],
@@ -467,6 +486,8 @@ export default function App() {
       if (to === null) return;
       const seq = ++stepSeq.current;
       try {
+        // The ids are those of the database the list came from.
+        if (dbPathRef.current !== list.dbPath) setDb(await call<DbInfo>('open_database', { path: list.dbPath, create: false }));
         const g = await call<GameJson>('load_game', { id: list.ids[to] });
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== stepSeq.current || !now?.list) return;
@@ -507,6 +528,28 @@ export default function App() {
     };
   }, [listTab?.id, listTab?.list?.dbPath, db?.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The tab in front decides which database is the main one: a database's own
+  // tab, or a game that was opened from a list of one.
+  const needsDb = activeTab.kind === 'screen' && activeTab.module === 'database' ? activeTab.dbPath : activeTab.kind === 'game' ? activeTab.list?.dbPath : undefined;
+  const switchFailed = useRef('');
+  useEffect(() => {
+    if (!needsDb || rawDb?.path === needsDb || backendError || switchFailed.current === needsDb) return;
+    let live = true;
+    call<DbInfo>('open_database', { path: needsDb, create: false })
+      .then((d) => {
+        switchFailed.current = '';
+        if (live) setDb(d);
+      })
+      .catch((e: Error) => {
+        // Said once; a database that cannot be opened is not tried again at every render.
+        switchFailed.current = needsDb;
+        if (live) notify(`Could not open ${needsDb}: ${e.message}`, 'error');
+      });
+    return () => {
+      live = false;
+    };
+  }, [needsDb, rawDb?.path, backendError, notify]);
+
   // The tab in front is the one "the game on the board" comes from.
   useEffect(() => {
     if (activeTab.kind === 'game') boardTab.current = activeTab.id;
@@ -532,18 +575,30 @@ export default function App() {
     };
   }, [saveNow]);
 
+  const openDatabaseTab = useCallback(
+    (path: string) => {
+      setToolsOpen(false);
+      const found = tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && (t.dbPath === path || !t.dbPath));
+      const id = found?.id ?? databaseTabId(path);
+      if (!found) commit(withTab(tabsRef.current, { id, kind: 'screen', module: 'database', dbPath: path, section: 'database' }));
+      else if (!found.dbPath) commit(tabsRef.current.map((t) => (t.id === id ? { ...t, dbPath: path } : t)));
+      setActiveId(id);
+    },
+    [commit, setActiveId],
+  );
+
   const openAt = useCallback(
     async (path: string, create: boolean, stay = false) => {
       try {
         const d = await call<DbInfo>('open_database', { path, create });
         setDb(d);
         notify(`${d.name} is now the main database: ${d.games.toLocaleString()} games`, 'success');
-        if (!stay) go('database');
+        if (!stay) openDatabaseTab(d.path);
       } catch (e) {
         notify((e as Error).message, 'error');
       }
     },
-    [go, notify],
+    [notify, openDatabaseTab],
   );
 
   /** A folder from a dialog, or null; a dialog that fails says why. */
@@ -569,8 +624,24 @@ export default function App() {
     if (path) await openAt(path, true);
   }, [openAt, pick]);
 
-  const switchDatabase = useCallback((path: string) => openAt(path, false, true), [openAt]);
-  const forgetDatabase = useCallback((path: string) => setKnown((list) => forget(list, path)), []);
+  // Making a database the main one opens its tab: the tab in front decides which database is the main one.
+  const switchDatabase = useCallback(async (path: string) => openDatabaseTab(path), [openDatabaseTab]);
+  const forgetDatabase = useCallback(
+    (path: string) => {
+      setKnown((list) => forget(list, path));
+      const tab = tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && t.dbPath === path);
+      if (tab) closeTab(tab.id);
+    },
+    [closeTab],
+  );
+  const editDatabase = useCallback((path: string, change: { label?: string | null; kind?: DbKind }) => setKnown((list) => editKnown(list, path, change)), []);
+  const addKnownDatabase = useCallback((info: DbInfo, defaults: { label?: string; kind?: DbKind } = {}) => {
+    setKnown((list) => {
+      const had = list.find((d) => d.path === info.path);
+      const next = remember(list, info);
+      return had?.label || had?.kind ? next : editKnown(next, info.path, defaults);
+    });
+  }, []);
 
   const showInAnalysis = useCallback(
     (tab: PaneTab, sec?: SectionId) => {
@@ -605,26 +676,38 @@ export default function App() {
     }
   }, [gamePgn, notify]);
 
+  /** Saves the game on the board into the database in the folder `path`. */
+  const saveInto = useCallback(
+    async (path: string) => {
+      const target = known.find((d) => d.path === path);
+      const tactic = !!target && kindOf(target) === 'tactics';
+      try {
+        const text = tactic ? tacticPgn(boardLine, boardFen) : gamePgn();
+        const r = await call<ImportReport>('import_pgn_text_into', { path, name: 'game.pgn', text });
+        const name = target ? nameOf(target) : r.database.name;
+        if (r.games > 0) notify(tactic ? `Saved the position to ${name}` : `Saved to ${name}`, 'success');
+        else if (r.duplicates > 0) notify(`That ${tactic ? 'position' : 'game'} is already in ${name}`, 'info');
+        else notify('The game has no moves to save yet', 'error');
+        setKnown((list) => remember(list, r.database));
+        if (rawDb?.path === r.database.path) setDb(r.database);
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [known, boardLine, boardFen, gamePgn, notify, rawDb?.path],
+  );
+
+  const [savePick, setSavePick] = useState(false);
   const saveToDatabase = useCallback(async () => {
-    if (!db) {
+    if (known.length === 0) {
       notify('Open or create a database first (Database > Open or New). Or save the game as a PGN file.', 'error');
-      return;
+    } else if (known.length === 1) {
+      await saveInto(known[0].path);
+    } else {
+      // More than one: say which, so it never lands in the wrong one.
+      setSavePick(true);
     }
-    if (db.read_only) {
-      notify(`${db.name} is read-only. Open or create a database of your own to save games.`, 'error');
-      return;
-    }
-    try {
-      const r = await call<ImportReport>('import_pgn_text', { name: 'game.pgn', text: gamePgn() });
-      if (r.games > 0) notify(`Saved to ${db.name}`, 'success');
-      else if (r.duplicates > 0) notify(`That game is already in ${db.name}`, 'info');
-      else notify('The game has no moves to save yet', 'error');
-      const d = await call<DbInfo | null>('database_info');
-      if (d) setDb(d);
-    } catch (e) {
-      notify((e as Error).message, 'error');
-    }
-  }, [db, gamePgn, notify]);
+  }, [known, notify, saveInto]);
 
   const loadText = useCallback(
     async (text: string): Promise<boolean> => {
@@ -769,6 +852,9 @@ export default function App() {
     known,
     switchDatabase,
     forgetDatabase,
+    openDatabaseTab,
+    editDatabase,
+    addKnownDatabase,
     info,
     db,
     setDb,
@@ -810,7 +896,6 @@ export default function App() {
               onActivate={setActiveId}
               onClose={closeTab}
               onMove={moveTabTo}
-              onNew={() => openGameTab({ startFen: START_FEN, moves: [] })}
               previews
             />
           }
@@ -1083,6 +1168,16 @@ export default function App() {
       </main>
 
       {changelogOpen && <Changelog version={info?.version ?? ''} onClose={() => setChangelogOpen(false)} />}
+      {savePick && (
+        <SaveToDialog
+          shell={shell}
+          onClose={() => setSavePick(false)}
+          onPick={(path) => {
+            setSavePick(false);
+            void saveInto(path);
+          }}
+        />
+      )}
       {buildOpen && <BuildBook shell={shell} onClose={() => setBuildOpen(false)} />}
       {pasteBox !== false && (
         <PasteDialog

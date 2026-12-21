@@ -32,8 +32,6 @@ export interface DbInfo {
   white_wins: number;
   draws: number;
   black_wins: number;
-  /** A database that ships with the app or was downloaded: games cannot be added to it. */
-  read_only?: boolean;
 }
 
 export interface ImportReport {

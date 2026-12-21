@@ -23,7 +23,7 @@ const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ];
 
-type Group = 'appearance' | 'engines' | 'updates' | 'about';
+type Group = 'appearance' | 'engines' | 'lichess' | 'updates' | 'about';
 
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
@@ -32,6 +32,7 @@ export function Settings({ shell }: { shell: Shell }) {
   const groups: { id: Group; label: string; badge?: number; hidden?: boolean }[] = [
     { id: 'appearance', label: 'General' },
     { id: 'engines', label: 'Engines' },
+    { id: 'lichess', label: 'Lichess' },
     { id: 'updates', label: 'Updates', badge: waiting, hidden: !inNativeApp },
     { id: 'about', label: 'About' },
   ];
@@ -52,6 +53,7 @@ export function Settings({ shell }: { shell: Shell }) {
         <div className="settings-panel">
           {group === 'appearance' && <Appearance shell={shell} />}
           {group === 'engines' && <Engines shell={shell} />}
+          {group === 'lichess' && <LichessSettings shell={shell} />}
           {group === 'updates' && inNativeApp && <Updates />}
           {group === 'about' && <About shell={shell} />}
         </div>
@@ -69,6 +71,33 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
         {hint && <div className="settings-row-hint">{hint}</div>}
       </div>
       <div className="settings-row-control">{children}</div>
+    </div>
+  );
+}
+
+function LichessSettings({ shell }: { shell: Shell }) {
+  const sync = usePref('lichessSync');
+  const mine = shell.known.find((d) => d.kind === 'lichess');
+  return (
+    <div className="settings-card">
+      <h2>Lichess</h2>
+      <Row title="Lichess sync" hint="Keep the games you play on Lichess in a database called Lichess: the ones you play here are saved when they end, and the others come in each time you open the Lichess screen. Off, nothing is saved.">
+        <Switch on={sync} onChange={(on) => setPref('lichessSync', on)} label="Lichess sync" />
+      </Row>
+      <Row title="Where they go" hint={mine ? `${mine.games.toLocaleString()} games so far. You can rename it or change its icon on the Databases screen.` : 'The database is made when the first game is saved.'}>
+        {mine ? (
+          <button className="button" onClick={() => shell.openDatabaseTab(mine.path)}>
+            <RIcon name="database" size={18} /> Open it
+          </button>
+        ) : (
+          <span className="muted small">Not made yet</span>
+        )}
+      </Row>
+      <Row title="Sign-in" hint="Sign in on the Lichess screen, in a click. Signing out there takes the permission back at Lichess.">
+        <button className="button" onClick={() => shell.go('lichess')}>
+          Open Lichess
+        </button>
+      </Row>
     </div>
   );
 }

@@ -42,7 +42,7 @@ describe('prefs', () => {
     setPref('turnDot', true);
     assert.equal(store.get(PREF_KEYS.annotate), 'true');
     resetPrefs();
-    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines' });
+    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines', lichessSync: true });
   });
 });
 
@@ -51,4 +51,12 @@ test('the trainer mode is lines unless the book is stored', () => {
   assert.equal(cleanPref('trainerMode', 'anything'), 'lines');
   assert.equal(cleanPref('trainerMode', null), 'lines');
   assert.equal(DEFAULT_PREFS.trainerMode, 'lines');
+});
+
+test('Lichess sync is on unless it was turned off', () => {
+  assert.equal(DEFAULT_PREFS.lichessSync, true);
+  assert.equal(cleanPref('lichessSync', null), true);
+  assert.equal(cleanPref('lichessSync', 'no'), true);
+  assert.equal(cleanPref('lichessSync', false), false);
+  assert.equal(cleanPref('lichessSync', true), true);
 });

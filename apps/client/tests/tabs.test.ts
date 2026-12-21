@@ -7,6 +7,9 @@ import { fromMoves } from '../src/shell/gametree';
 import {
   HOME_ID,
   MAX_SAVED,
+  databaseTabId,
+  lineFen,
+  lineLength,
   afterClose,
   homeTab,
   indexInList,
@@ -153,5 +156,60 @@ describe('tabs', () => {
     assert.equal(saved.tabs.length, MAX_SAVED);
     assert.ok(saved.tabs.some((t) => t.id === 'g0'));
     assert.ok(saved.tabs.some((t) => t.id === `g${MAX_SAVED + 4}`));
+  });
+});
+
+describe('database tabs', () => {
+  const screens = ['database', 'manager', 'play'];
+  const label = (m: string) => m.toUpperCase();
+  const dbTab = (path: string): Tab => ({ id: databaseTabId(path), kind: 'screen', module: 'database', dbPath: path, section: 'database' });
+
+  test('there is one tab for each database, named after it', () => {
+    assert.notEqual(databaseTabId('/a'), databaseTabId('/b'));
+    const name = (p: string) => (p === '/a' ? 'Lichess' : undefined);
+    assert.equal(tabTitle(dbTab('/a'), label, name), 'Lichess');
+    // A database that is not known is called by the screen's name.
+    assert.equal(tabTitle(dbTab('/zzz'), label, name), 'DATABASE');
+    // An older tab without a database is the screen.
+    assert.equal(tabTitle({ id: 'screen:database', kind: 'screen', module: 'database' }, label, name), 'DATABASE');
+  });
+
+  test('the database of a tab is saved and read back', () => {
+    const tabs = [homeTab(), dbTab('/a'), dbTab('/b')];
+    const back = restoreTabs(JSON.parse(JSON.stringify(saveTabs(tabs, databaseTabId('/b')))), screens, ['database']);
+    assert.deepEqual(back?.tabs.map((t) => t.dbPath), [undefined, '/a', '/b']);
+    assert.equal(back?.active, databaseTabId('/b'));
+  });
+
+  test('a database path on any other screen, or a damaged one, is dropped', () => {
+    const raw = {
+      v: 1,
+      active: 'home',
+      tabs: [
+        { id: 'screen:play', kind: 'screen', module: 'play', dbPath: '/a' },
+        { id: 'screen:database:1', kind: 'screen', module: 'database', dbPath: 5 },
+        { id: 'screen:database:2', kind: 'screen', module: 'database', dbPath: '' },
+      ],
+    };
+    const back = restoreTabs(raw, screens, []);
+    assert.deepEqual(back?.tabs.map((t) => t.dbPath), [undefined, undefined, undefined, undefined]);
+  });
+});
+
+describe('the position a game tab shows', () => {
+  const m = (uci: string): MoveJson => ({ uci, san: uci, fen: `after ${uci}` }) as MoveJson;
+  test('a plain line opens at its half-move', () => {
+    const moves = [m('e2e4'), m('e7e5'), m('g1f3')];
+    assert.equal(lineFen({ startFen: 'start', moves }), 'start');
+    assert.equal(lineFen({ startFen: 'start', moves, cur: 2 }), 'after e7e5');
+    assert.equal(lineFen({ startFen: 'start', moves, cur: 99 }), 'start');
+    assert.equal(lineLength({ startFen: 'start', moves }), 3);
+  });
+  test('a game with variations opens at its node', () => {
+    const tree = fromMoves([m('e2e4'), m('e7e5')]);
+    assert.equal(lineFen({ startFen: 'start', moves: [], imported: { tree, notes: {} }, cur: 2 }), 'after e7e5');
+    assert.equal(lineFen({ startFen: 'start', moves: [], imported: { tree, notes: {} }, cur: 0 }), 'start');
+    assert.equal(lineFen({ startFen: 'start', moves: [], imported: { tree, notes: {} }, cur: 77 }), 'start');
+    assert.equal(lineLength({ startFen: 'start', moves: [], imported: { tree, notes: {} } }), 2);
   });
 });

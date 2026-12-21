@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { forget, remember, type KnownDb } from '../src/shell/databases';
+import { tacticPgn } from '../src/shell/tactic';
+import type { MoveJson } from '../src/types';
+import { cleanName, edit, forget, kindOf, named, nameOf, remember, KINDS, type KnownDb } from '../src/shell/databases';
 import { looksLikeFen } from '../src/shell/paste';
 import { headerOf, importGame, readShapes, type ParsedGame } from '../src/shell/pgnImport';
 import { keyOf, mainline } from '../src/shell/gametree';
@@ -99,5 +101,82 @@ describe('known databases', () => {
     list = remember(list, db('/a', 11, 2001, 2001), 3);
     assert.deepEqual(list.map((d) => [d.path, d.games, d.years]), [['/a', 11, '2001'], ['/b', 20, '1990–2020']]);
     assert.deepEqual(forget(list, '/a').map((d) => d.path), ['/b']);
+  });
+
+  test('the name and kind a user gave are kept when the database is remembered again', () => {
+    (globalThis as { localStorage?: unknown }).localStorage = { setItem() {}, getItem: () => null };
+    let list = remember([], db('/a', 10), 1);
+    list = edit(list, '/a', { label: '  My   lichess games ', kind: 'lichess' });
+    assert.equal(nameOf(list[0]), 'My lichess games');
+    list = remember(list, db('/a', 25, 2001, 2001), 5);
+    assert.equal(list[0].label, 'My lichess games');
+    assert.equal(list[0].kind, 'lichess');
+    assert.equal(list[0].games, 25);
+    // Emptying the name goes back to the folder's own.
+    list = edit(list, '/a', { label: '   ' });
+    assert.equal(nameOf(list[0]), list[0].name);
+    list = edit(list, '/a', { label: 'X' });
+    list = edit(list, '/a', { label: null });
+    assert.equal(list[0].label, undefined);
+    // Editing one leaves the others.
+    list = remember(list, db('/b', 1), 6);
+    list = edit(list, '/b', { kind: 'tactics' });
+    assert.equal(list.find((d) => d.path === '/a')?.kind, 'lichess');
+    assert.equal(list.find((d) => d.path === '/b')?.kind, 'tactics');
+  });
+
+  test('the database that is open shows under its new name', () => {
+    (globalThis as { localStorage?: unknown }).localStorage = { setItem() {}, getItem: () => null };
+    const info = db('/a', 3);
+    assert.equal(named(info, [])?.name, info.name);
+    assert.equal(named(null, []), null);
+    const list = edit(remember([], info, 1), '/a', { label: 'Mine' });
+    assert.equal(named(info, list)?.name, 'Mine');
+    assert.equal(named(info, list)?.games, 3);
+  });
+
+  test('the built-in databases have a kind from the start, and names are cleaned', () => {
+    assert.equal(kindOf({ name: 'Masters Chess Database' }), 'masters');
+    assert.equal(kindOf({ name: 'Open Chess Database' }), 'reference');
+    assert.equal(kindOf({ name: 'whatever' }), 'general');
+    assert.equal(kindOf({ name: 'Masters Chess Database', kind: 'favourites' }), 'favourites');
+    assert.equal(cleanName('  a\n\tb  '), 'a b');
+    assert.equal(cleanName('   '), null);
+    assert.equal(cleanName('x'.repeat(200))?.length, 60);
+    assert.equal(new Set(KINDS.map((k) => k.id)).size, KINDS.length);
+    assert.equal(new Set(KINDS.map((k) => k.icon)).size, KINDS.length);
+  });
+});
+
+describe('a tactic as a database holds it', () => {
+  const m = (san: string, fen: string): MoveJson => ({ uci: '', san, fen }) as MoveJson;
+  const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const line = { startFen: start, moves: [m('e4', 'F1'), m('e5', 'F2'), m('Qh5', 'F3'), m('Nc6', 'F4')] };
+
+  test('the position and the moves after it are written as a game that starts there', () => {
+    const pgn = tacticPgn(line, 'F2');
+    assert.ok(pgn.includes('[FEN "F2"]'), pgn);
+    assert.ok(pgn.includes('[SetUp "1"]'), pgn);
+    assert.ok(pgn.includes('[Event "Tactic"]'), pgn);
+    assert.ok(/Qh5.*Nc6/.test(pgn), pgn);
+    assert.ok(!/e4|e5/.test(pgn.split('\n\n')[1]), pgn);
+  });
+
+  test('from the start of the game, the whole line is the solution', () => {
+    assert.ok(/e4.*e5.*Qh5.*Nc6/.test(tacticPgn(line, start).split('\n\n')[1]));
+  });
+
+  test('with no moves after it, or off the main line, it says what to do', () => {
+    const why = (f: () => string): string => {
+      try {
+        f();
+      } catch (e) {
+        return (e as Error).message;
+      }
+      return '';
+    };
+    assert.ok(/Play the solution/.test(why(() => tacticPgn(line, 'F4'))));
+    assert.ok(/main line/.test(why(() => tacticPgn(line, 'somewhere else'))));
+    assert.ok(/Play the solution/.test(why(() => tacticPgn({ startFen: start, moves: [] }, start))));
   });
 });

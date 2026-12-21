@@ -75,11 +75,12 @@ export async function masters(fen: string): Promise<Explorer> {
   return r.json();
 }
 
-/** A player's latest public games as PGN. */
-export async function userGames(name: string, max: number): Promise<string> {
+/** A player's public games as PGN: the latest `max`, or those played since `since` (ms since 1970), oldest first. */
+export async function userGames(name: string, max: number, since?: number): Promise<string> {
   const user = name.trim();
   if (!/^[A-Za-z0-9_-]{2,30}$/.test(user)) throw new Error('That is not a Lichess user name.');
-  const r = await get(`https://lichess.org/api/games/user/${user}?max=${max}`, 'application/x-chess-pgn');
+  const range = since ? `&since=${Math.max(0, Math.floor(since))}&sort=dateAsc` : '';
+  const r = await get(`https://lichess.org/api/games/user/${user}?max=${max}&clocks=true&opening=true${range}`, 'application/x-chess-pgn');
   if (r.status === 404) throw new Error(`There is no Lichess user called ${user}.`);
   if (r.status === 429) throw new Error('Lichess asks for a pause. Try again in a minute.');
   if (!r.ok) throw new Error(`Lichess answered ${r.status}.`);
