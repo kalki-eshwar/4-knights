@@ -6,7 +6,9 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
 import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
 import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
+import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
+import { PositionEditor } from '../components/PositionEditor';
 import { describeProgress } from '../importProgress';
 import type { GameHeader, GameJson, ImportProgress, ImportReport, SearchReport } from '../types';
 
@@ -22,7 +24,25 @@ interface Filters {
   eco: string;
   material: string;
   fen: string;
+  /** What the list is in order by (see SORTS); empty is the order games were added in. */
+  sort: string;
+  order: 'asc' | 'desc';
 }
+
+/** How the list can be ordered: the value the app understands, its name, and which way is the first click. */
+const SORTS: { key: string; label: string; first: 'asc' | 'desc' }[] = [
+  { key: '', label: 'Order added', first: 'asc' },
+  { key: 'elo', label: 'Rating (both players)', first: 'desc' },
+  { key: 'white_elo', label: 'White rating', first: 'desc' },
+  { key: 'black_elo', label: 'Black rating', first: 'desc' },
+  { key: 'date', label: 'Date', first: 'desc' },
+  { key: 'moves', label: 'Length', first: 'desc' },
+  { key: 'white', label: 'White', first: 'asc' },
+  { key: 'black', label: 'Black', first: 'asc' },
+  { key: 'event', label: 'Event', first: 'asc' },
+  { key: 'result', label: 'Result', first: 'asc' },
+  { key: 'eco', label: 'ECO', first: 'asc' },
+];
 
 const EMPTY: Filters = {
   player: '',
@@ -36,6 +56,8 @@ const EMPTY: Filters = {
   eco: '',
   material: '',
   fen: '',
+  sort: '',
+  order: 'asc',
 };
 
 const PAGE = 100;
@@ -79,6 +101,8 @@ function args(f: Filters, offset: number) {
     eco: f.eco,
     material: f.material,
     fen: f.fen,
+    sort: f.sort,
+    descending: f.order === 'desc',
     min_elo: wholeNumber(f.min_elo, 'Min Elo', '2200'),
     year_from: from,
     year_to: to,
@@ -94,6 +118,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const [report, setReport] = useState<SearchReport | null>(null);
   const [searching, setSearching] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
+  const [editingPosition, setEditingPosition] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
 
   // While an import runs, ask the app how far it has got. Asking is a
@@ -243,6 +268,21 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     search(filters, 0);
   }
 
+  /** Puts the games shown in another order: the same search, sorted. */
+  function resort(sort: string, order: 'asc' | 'desc') {
+    setFilters((f) => ({ ...f, sort, order }));
+    search({ ...searched.current, sort, order }, 0);
+  }
+
+  /** A click on a column heading: that order, then the other way round. */
+  function sortBy(key: string) {
+    if (filters.sort === key) {
+      resort(key, filters.order === 'asc' ? 'desc' : 'asc');
+    } else {
+      resort(key, SORTS.find((o) => o.key === key)?.first ?? 'asc');
+    }
+  }
+
   if (!db && inMobileApp) {
     // Phones and tablets keep one database in the app's own storage; there
     // are no folders to choose, so only say what went wrong.
@@ -292,9 +332,24 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const filtersShown = !narrow || moreFilters;
   // Filters set while folded away still apply, so say how many there are.
   const hiddenSet = (Object.keys(filters) as (keyof Filters)[]).filter(
-    (k) => k !== 'player' && filters[k].trim(),
+    (k) => k !== 'player' && k !== 'sort' && k !== 'order' && filters[k].trim(),
   ).length;
   const elo = (n: number | null) => (n ? <span className="muted small"> {n}</span> : null);
+  /** A column heading that puts the list in order by that column. */
+  const head = (key: string, label: string, className = '') => {
+    const on = filters.sort === key;
+    return (
+      <th
+        className={`sortable ${className}`}
+        onClick={() => sortBy(key)}
+        aria-sort={on ? (filters.order === 'asc' ? 'ascending' : 'descending') : undefined}
+        title={key === '' ? 'Put the games in the order they were added' : `Sort by ${SORTS.find((o) => o.key === key)?.label.toLowerCase() ?? label}`}
+      >
+        {label}
+        <span className="sort-mark">{on ? (filters.order === 'asc' ? ' ▲' : ' ▼') : ''}</span>
+      </th>
+    );
+  };
   const resultText = (g: GameHeader) => (g.result === '1/2-1/2' ? '½-½' : g.result);
 
   return (
@@ -364,7 +419,22 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             {field('year_to', 'To', { inputMode: 'numeric', placeholder: 'Year' })}
             {field('eco', 'ECO', { placeholder: 'e.g. B90' })}
             {field('material', 'Material', { placeholder: 'e.g. KRPkr' })}
-            {field('fen', 'Position', { placeholder: 'Paste a FEN' })}
+            <div className="field">
+              <span>Position</span>
+              <div className="pos-filter">
+                {filters.fen && <Diagram fen={filters.fen} size={56} caption={undefined} />}
+                <div className="pos-filter-buttons">
+                  <button className="button" type="button" onClick={() => setEditingPosition(true)}>
+                    {filters.fen ? 'Edit position…' : 'Set up position…'}
+                  </button>
+                  {filters.fen && (
+                    <button className="button ghost small" type="button" onClick={() => setFilters({ ...filters, fen: '' })}>
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </>
         )}
         {narrow && (
@@ -385,8 +455,10 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             className="button ghost"
             type="button"
             onClick={() => {
-              setFilters(EMPTY);
-              search(EMPTY, 0);
+              // The order the games are in is not a filter: it stays.
+              const cleared = { ...EMPTY, sort: filters.sort, order: filters.order };
+              setFilters(cleared);
+              search(cleared, 0);
             }}
           >
             Clear
@@ -395,6 +467,28 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       </form>
 
       <div className="results-head" aria-live="polite">
+        <div className="sort-select">
+          <label className="muted small" htmlFor="sort-by">
+            Sort by
+          </label>
+          <select id="sort-by" value={filters.sort} onChange={(e) => resort(e.target.value, SORTS.find((o) => o.key === e.target.value)?.first ?? 'asc')} disabled={searching}>
+            {SORTS.map((o) => (
+              <option key={o.key} value={o.key}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <button
+            className="button ghost small"
+            type="button"
+            disabled={searching}
+            onClick={() => resort(filters.sort, filters.order === 'asc' ? 'desc' : 'asc')}
+            title={filters.order === 'asc' ? 'Smallest or first at the top: click to reverse' : 'Largest or latest at the top: click to reverse'}
+            aria-label="Reverse the order"
+          >
+            {filters.order === 'asc' ? '↑ Ascending' : '↓ Descending'}
+          </button>
+        </div>
         {searchError ? (
           <span className="small">Search failed: {searchError}</span>
         ) : report ? (
@@ -419,16 +513,16 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               </tr>
             ) : (
               <tr>
-                <th className="num">#</th>
-                <th>White</th>
-                <th className="num">Elo</th>
-                <th>Black</th>
-                <th className="num">Elo</th>
-                <th>Result</th>
-                <th>Date</th>
-                <th>Event</th>
-                <th>ECO</th>
-                <th className="num">Moves</th>
+                {head('', '#', 'num')}
+                {head('white', 'White')}
+                {head('white_elo', 'Elo', 'num')}
+                {head('black', 'Black')}
+                {head('black_elo', 'Elo', 'num')}
+                {head('result', 'Result')}
+                {head('date', 'Date')}
+                {head('event', 'Event')}
+                {head('eco', 'ECO')}
+                {head('moves', 'Moves', 'num')}
               </tr>
             )}
           </thead>
@@ -492,6 +586,19 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           </div>
         )}
       </div>
+
+      {editingPosition && (
+        <PositionEditor
+          initialFen={filters.fen}
+          onClose={() => setEditingPosition(false)}
+          onSearch={(fen) => {
+            setEditingPosition(false);
+            const next = { ...filters, fen };
+            setFilters(next);
+            search(next, 0);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -311,3 +311,61 @@ fn the_index_mends_itself() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn games_sort_by_rating_date_and_length() {
+    use sq_db::SortBy;
+
+    let dir = temp_db("sort");
+    let mut db = Database::open(&dir).unwrap();
+    db.import_pgn_bytes(PGN.as_bytes(), &ImportOptions::default(), &mut |_| {})
+        .unwrap();
+    let all = db.search(&Query::default()).unwrap().ids;
+    let sorted = |by: SortBy, descending: bool| {
+        let mut ids = all.clone();
+        db.sort_ids(&mut ids, by, descending).unwrap();
+        ids
+    };
+
+    // Games 1 and 2 are the only rated ones: they lead (tied, so in the
+    // order they were added) when the highest ratings come first, and also
+    // when the lowest do, because a game without a rating always goes last.
+    for descending in [true, false] {
+        let by_elo = sorted(SortBy::Elo, descending);
+        assert_eq!(&by_elo[..2], &[1, 2], "descending: {descending}");
+        assert_eq!(by_elo.len(), all.len());
+    }
+    // One side's rating on its own: White has 2850 in game 1 and 2100 in game 2.
+    assert_eq!(sorted(SortBy::WhiteElo, true)[..2], [1, 2]);
+    assert_eq!(sorted(SortBy::BlackElo, true)[..2], [2, 1]);
+    assert_eq!(sorted(SortBy::WhiteElo, false)[..2], [2, 1]);
+
+    // The 2022 game has no month or day but still sorts as 2022, after
+    // the 2021 games; ascending puts the oldest first.
+    let by_date = sorted(SortBy::Date, false);
+    assert_eq!(&by_date[..2], &[1, 2]);
+    assert!(by_date.iter().position(|&i| i == 3) > by_date.iter().position(|&i| i == 2));
+    assert_eq!(sorted(SortBy::Date, true)[..2], [3, 2]);
+
+    // The longest game (the endgame) leads when the longest come first.
+    let longest = *sorted(SortBy::Moves, true).first().unwrap();
+    let plies = |id: u32| db.headers(&[id]).unwrap()[0].plies;
+    assert!(all.iter().all(|&i| plies(i) <= plies(longest)));
+    assert_eq!(
+        sorted(SortBy::Moves, false).first().map(|&i| plies(i)),
+        all.iter().map(|&i| plies(i)).min()
+    );
+
+    // Names sort without regard to case; the default order leaves ids alone, and can run backwards.
+    let by_white = sorted(SortBy::White, false);
+    let first_white = db.headers(&[by_white[0]]).unwrap()[0].white.clone();
+    assert!(first_white.starts_with('A'), "{first_white}");
+    assert_eq!(sorted(SortBy::Id, false), all);
+    assert_eq!(
+        sorted(SortBy::Id, true),
+        all.iter().rev().copied().collect::<Vec<_>>()
+    );
+    assert!("rating".parse::<SortBy>().is_ok());
+    assert!("nonsense".parse::<SortBy>().is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

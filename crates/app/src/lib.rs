@@ -19,7 +19,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sq_db::{
-    Database, GameResult, ImportOptions, ImportStats, Material, Query, SearchMethod, TreeSource,
+    Database, GameResult, ImportOptions, ImportStats, Material, Query, SearchMethod, SortBy,
+    TreeSource,
 };
 use sq_engine::{BOT_LEVELS, Limits, Score, bot_move, longest_defence, mates_within, search};
 use sq_rules::{Color, Ending, Game, Move, Position, Termination, can_checkmate};
@@ -1172,6 +1173,8 @@ impl App {
             Some(f) => Some(fen_position(&f)?),
             None => None,
         };
+        let sort = a.sort.as_deref().unwrap_or("").parse::<SortBy>()?;
+        let descending = a.descending.unwrap_or(false);
         let limit = a.limit.unwrap_or(100).min(1000);
         let offset = a.offset.unwrap_or(0);
         let query = Query {
@@ -1188,12 +1191,17 @@ impl App {
             position,
             deep: false,
             material,
-            limit: Some(offset.saturating_add(limit)),
+            // In the order they were added, oldest first, the first page is all
+            // that is needed; in any other, every match must be known to find the
+            // ones that come first.
+            limit: (sort == SortBy::Id && !descending).then(|| offset.saturating_add(limit)),
         };
         self.with_db("searching games", |db| {
             let started = Instant::now();
-            let r = db.search(&query).map_err(|e| e.to_string())?;
-            let page: Vec<u32> = r.ids.iter().skip(offset).copied().collect();
+            let mut r = db.search(&query).map_err(|e| e.to_string())?;
+            db.sort_ids(&mut r.ids, sort, descending)
+                .map_err(|e| e.to_string())?;
+            let page: Vec<u32> = r.ids.iter().skip(offset).take(limit).copied().collect();
             let games = db.headers(&page).map_err(|e| e.to_string())?;
             Ok(SearchReport {
                 total: r.total,
@@ -2069,6 +2077,26 @@ done
             .unwrap();
         assert_eq!(s["total"], 2);
         assert_eq!(s["games"][0]["white"], "A");
+        // Sorted, with paging: the order holds across pages.
+        let by_moves = |descending: bool, offset: u64| {
+            app.call(
+                "search_games",
+                json!({ "sort": "moves", "descending": descending, "offset": offset, "limit": 1 }),
+            )
+            .unwrap()
+        };
+        let longest = by_moves(true, 0);
+        let shortest = by_moves(false, 0);
+        assert_eq!(longest["total"], 2);
+        assert!(longest["games"][0]["plies"].as_u64() >= shortest["games"][0]["plies"].as_u64());
+        assert_eq!(
+            by_moves(true, 1)["games"][0]["id"],
+            shortest["games"][0]["id"]
+        );
+        assert!(
+            app.call("search_games", json!({ "sort": "nonsense" }))
+                .is_err()
+        );
         let g = app.call("load_game", json!({ "id": 2 })).unwrap();
         assert_eq!(g["moves"][3]["san"], "Qh4#");
         let t = app

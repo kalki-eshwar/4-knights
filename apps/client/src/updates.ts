@@ -1,7 +1,8 @@
 // Updates: the app itself (desktop; the stores update the phone apps) and
 // content published upstream, such as game collections, opening books and
-// engines. Checked once a day at launch, and on demand from Settings.
-// With "Install updates automatically" on (the default) a new app version
+// engines. Checked when the app starts and every few hours while it is open
+// (unless "Check for updates automatically" is switched off), and on demand
+// from Settings. With "Install updates automatically" on (the default) a new app version
 // is installed as the app starts, and new versions of books and engines that
 // were already downloaded are fetched in the background. Game collections
 // change the user's database, so those always wait for a click.
@@ -49,6 +50,8 @@ interface State {
   installed: Record<string, string>;
   /** Pack id or 'app' while it downloads, with progress 0 to 1 (null when unknown). */
   busy: { id: string; progress: number | null } | null;
+  /** Look for updates by itself, at launch and every few hours. */
+  autoCheck: boolean;
   autoInstall: boolean;
 }
 
@@ -62,6 +65,7 @@ let state: State = {
   content: [],
   installed: storageGet('sq.content.installed', {}),
   busy: null,
+  autoCheck: storageGet('sq.updates.autocheck', true),
   autoInstall: storageGet('sq.updates.autoinstall', true),
 };
 const listeners = new Set<() => void>();
@@ -107,7 +111,7 @@ export async function checkForUpdates(opts: { automatic?: boolean; atLaunch?: bo
   await checkContent().catch((e) => errors.push(`Content: ${message(e)}`));
   storageSet('sq.updates.checked', Date.now());
   set({ checking: false, checkedAt: Date.now(), error: errors.length ? errors.join(' ') : null });
-  if (opts.automatic && state.autoInstall) {
+  if (opts.automatic && state.autoCheck && state.autoInstall) {
     for (const o of contentDue(state)) {
       // Games change the user's database, so they wait for a click, and so do
       // things never downloaded: updates only, never first installs.
@@ -176,6 +180,13 @@ export async function installAppUpdate(): Promise<void> {
   }
 }
 
+/** Switches the automatic look for updates on or off. Switched on, it looks at once. */
+export function setAutoCheck(autoCheck: boolean) {
+  storageSet('sq.updates.autocheck', autoCheck);
+  set({ autoCheck });
+  if (autoCheck) void checkForUpdates({ automatic: true });
+}
+
 export function setAutoInstall(autoInstall: boolean) {
   storageSet('sq.updates.autoinstall', autoInstall);
   set({ autoInstall });
@@ -189,6 +200,7 @@ export function checkAtLaunch() {
   if (started) return;
   started = true;
   const run = (atLaunch: boolean) => {
+    if (!state.autoCheck) return;
     if (Date.now() - state.checkedAt < (atLaunch ? SIX_HOURS : DAY)) return;
     void checkForUpdates({ automatic: true, atLaunch });
   };

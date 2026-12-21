@@ -3,15 +3,17 @@
 // around the square. The square is the board, and the shape holds up at
 // icon size.
 
-/** The brand colours: the two tones of the default board, the ink the
- *  interface writes in, and the one accent for links and highlights. */
+/** The brand colours, the same as the interface uses: near-black ink and
+ *  near-white paper, and the one terracotta that appears only in artwork
+ *  (darker on light backgrounds, lighter on dark ones). */
 export const BRAND = {
-  light: '#dfe4e8',
-  dark: '#8ba2b2',
-  ink: '#1c2430',
-  accent: '#2f6f9f',
-  /** The accent as it is on dark backgrounds. */
-  accentOnDark: '#5d9fd1',
+  ink: '#201f20',
+  paper: '#f1f0f0',
+  art: '#9a4b2c',
+  /** The artwork colour as it is on dark backgrounds. */
+  artOnDark: '#e08d63',
+  /** The dark backdrop of the app icon. */
+  night: '#141314',
 };
 
 export const TAGLINE = 'Your games, your prep, everywhere';

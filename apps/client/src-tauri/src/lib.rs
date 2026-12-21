@@ -160,7 +160,10 @@ fn desktop_app() -> App {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        // Links in the app (the source, release notes) open in the browser.
+        .plugin(tauri_plugin_opener::init());
     // The app replaces itself on desktop; the phone apps update through the stores.
     #[cfg(desktop)]
     let builder = builder

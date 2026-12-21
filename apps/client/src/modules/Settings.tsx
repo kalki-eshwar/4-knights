@@ -11,8 +11,10 @@ import { RIcon } from '../components/Art';
 import { Icon } from '../components/Icon';
 import { Switch } from '../components/Switch';
 import { ShortcutSettings } from '../components/ShortcutSettings';
-import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoInstall, useUpdates, type Offer } from '../updates';
-import { coverage } from '../shell/sections';
+import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoCheck, setAutoInstall, useUpdates, type Offer } from '../updates';
+import { ExternalLink } from '../components/ExternalLink';
+import { ReleaseNotes } from '../components/ReleaseNotes';
+import { RELEASES } from '../releaseNotes';
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: 'system', label: 'Automatic' },
@@ -190,14 +192,24 @@ function Updates() {
       <div className="settings-card">
         <h2>Updates</h2>
         <Row
-          title="Install updates automatically"
-          hint="Installs a new version of the app as it starts, and keeps the books and engines you have downloaded up to date. Game collections always wait for you."
+          title="Check for updates automatically"
+          hint="Looks when 4Knights starts and every few hours while it is open. Switched off, it only looks when you press Check for updates."
         >
-          <Switch on={u.autoInstall} onChange={setAutoInstall} label="Install updates automatically" />
+          <Switch on={u.autoCheck} onChange={setAutoCheck} label="Check for updates automatically" />
+        </Row>
+        <Row
+          title="Install updates automatically"
+          hint={
+            inDesktopApp
+              ? 'Installs a new version of the app as it starts, and keeps the books and engines you have downloaded up to date. Game collections always wait for you.'
+              : 'Keeps the books and engines you have downloaded up to date. Game collections always wait for you.'
+          }
+        >
+          <Switch on={u.autoCheck && u.autoInstall} onChange={setAutoInstall} label="Install updates automatically" disabled={!u.autoCheck} />
         </Row>
         <Row
           title={inDesktopApp ? (u.app ? `4Knights ${u.app.version} is available` : 'The app is up to date') : 'The app'}
-          hint={inDesktopApp ? (u.app?.notes || (u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.')) : 'This app updates through the store.'}
+          hint={inDesktopApp ? (u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.') : 'This app updates through the store.'}
         >
           {inDesktopApp && u.app && (
             <button className="button primary" disabled={!!u.busy} onClick={() => void installAppUpdate().catch(() => undefined)}>
@@ -205,11 +217,18 @@ function Updates() {
             </button>
           )}
           <button className="button" disabled={u.checking || !!u.busy} onClick={() => void checkForUpdates()}>
-            {u.checking ? 'Checking…' : 'Check now'}
+            {u.checking ? 'Checking…' : 'Check for updates'}
           </button>
         </Row>
         {u.error && <p className="settings-error">{u.error}</p>}
       </div>
+
+      {inDesktopApp && u.app && (
+        <div className="settings-card">
+          <h2>What is new in {u.app.version}</h2>
+          {u.app.notes.trim() ? <ReleaseNotes markdown={u.app.notes} /> : <p className="muted settings-empty">This version came without release notes.</p>}
+        </div>
+      )}
 
       <div className="settings-card">
         <h2>Downloads</h2>
@@ -229,16 +248,60 @@ function Updates() {
 }
 
 function About({ shell }: { shell: Shell }) {
-  const cover = coverage();
+  const u = useUpdates();
+  const info = shell.info;
+  const version = info?.version ?? '';
   return (
-    <div className="settings-card">
-      <h2>About</h2>
-      <Row title={shell.info?.name ?? '4Knights'} hint={inNativeApp ? (isMobile ? 'Mobile app' : 'Desktop app') : 'Browser preview'}>
-        <span className="muted">{shell.info?.version ?? ''}</span>
-      </Row>
-      <Row title="Tools" hint={`${cover.built} work today; ${cover.planned} more are planned and marked as such in the ribbon.`}>
-        <span />
-      </Row>
-    </div>
+    <>
+      <div className="settings-card">
+        <h2>About</h2>
+        <Row title={`${info?.name ?? '4Knights'}${version ? ` ${version}` : ''}`} hint={`${inNativeApp ? (isMobile ? 'Mobile app' : 'Desktop app') : 'Browser preview'} · Your games, your prep, everywhere.`}>
+          {inDesktopApp && (
+            <button className="button" disabled={u.checking || !!u.busy} onClick={() => void checkForUpdates()}>
+              {u.checking ? 'Checking…' : 'Check for updates'}
+            </button>
+          )}
+        </Row>
+        {inDesktopApp && (
+          <Row title={u.app ? `4Knights ${u.app.version} is available` : 'Up to date'} hint={u.error ?? (u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.')}>
+            {u.app && (
+              <button className="button primary" disabled={!!u.busy} onClick={() => void installAppUpdate().catch(() => undefined)}>
+                {u.busy?.id === 'app' ? 'Downloading…' : 'Install and restart'}
+              </button>
+            )}
+          </Row>
+        )}
+        <Row title="Chess engine" hint={info?.stockfish ? `${info.stockfish} is built in (GNU GPL v3), next to a small built-in engine for the bots.` : 'A small built-in engine. Add others under Engines.'}>
+          <span className="muted">{info?.stockfish ?? 'Built-in'}</span>
+        </Row>
+        <Row title="Licence" hint="Free software under the GNU Affero General Public License, version 3 or later: you may use, study, change and share it.">
+          <ExternalLink className="button" href="https://www.gnu.org/licenses/agpl-3.0.html">
+            Read it
+          </ExternalLink>
+        </Row>
+        <Row title="Source code" hint="Every release is built from the source at its tag.">
+          <ExternalLink className="button" href="https://github.com/kalki-eshwar/4-knights">
+            Open on GitHub
+          </ExternalLink>
+        </Row>
+        <Row title="Credits" hint="Stockfish by the Stockfish developers; the Masters Chess Database games (CC BY-SA); the Host Grotesk font. The full list is in NOTICE.md in the source.">
+          <span />
+        </Row>
+      </div>
+
+      <div className="settings-card">
+        <h2>Release notes</h2>
+        {RELEASES.length === 0 && <p className="muted settings-empty">There are no release notes in this build.</p>}
+        {RELEASES.map((r, i) => (
+          <details key={r.version} className="release" open={r.version === version || (i === 0 && !RELEASES.some((x) => x.version === version))}>
+            <summary>
+              <strong>{r.version}</strong>
+              {r.version === version && <span className="badge">Installed</span>}
+            </summary>
+            <ReleaseNotes markdown={r.notes} />
+          </details>
+        ))}
+      </div>
+    </>
   );
 }

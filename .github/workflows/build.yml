@@ -44,6 +44,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v5
+      # Every release says what is new in it: the notes are shown on the
+      # release page, in the app's updater and in its Settings.
+      - name: Release notes exist
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          notes="apps/client/release-notes/${GITHUB_REF_NAME#v}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::Write the release notes for $GITHUB_REF_NAME in $notes before tagging."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -168,6 +178,11 @@ jobs:
       NDK_VERSION: 28.2.13676358
       HAS_SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE != '' }}
     steps:
+      # Four phone architectures with Stockfish in each fill the runner's disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
       - uses: actions/checkout@v5
       - name: Put the tag's version in the app
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -284,7 +299,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Write latest.json
-        run: node source/apps/client/scripts/latest-json.mjs assets "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+        run: |
+          notes="source/apps/client/release-notes/${GITHUB_REF_NAME#v}.md"
+          node source/apps/client/scripts/latest-json.mjs assets "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$notes"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -296,4 +313,4 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" --title "4Knights $GITHUB_REF_NAME" \
-            --generate-notes
+            --notes-file "source/apps/client/release-notes/${GITHUB_REF_NAME#v}.md"

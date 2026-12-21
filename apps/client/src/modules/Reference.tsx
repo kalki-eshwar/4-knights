@@ -3,6 +3,7 @@
 
 import { useState } from 'react';
 import type { Shell } from '../App';
+import { ExternalLink } from '../components/ExternalLink';
 import { importPgnFile, importSummary } from '../shell/importer';
 
 const SOURCES: { name: string; size: string; about: string; url: string }[] = [
@@ -41,7 +42,7 @@ export function Reference({ shell }: { shell: Shell }) {
             <strong>{s.name}</strong>
             <span className="muted small">{s.size}</span>
             <span className="muted">{s.about}</span>
-            <a href={s.url} target="_blank" rel="noopener noreferrer">Open the download page</a>
+            <ExternalLink href={s.url}>Open the download page</ExternalLink>
           </li>
         ))}
       </ul>

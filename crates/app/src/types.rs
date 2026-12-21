@@ -152,6 +152,12 @@ pub struct SearchArgs {
     pub eco: Option<String>,
     pub fen: Option<String>,
     pub material: Option<String>,
+    /// What to put the games in order by: `white`, `white_elo`, `black`,
+    /// `black_elo`, `elo` (both ratings), `result`, `date`, `event`, `eco`
+    /// or `moves`. Empty keeps the order they were added in.
+    pub sort: Option<String>,
+    /// Largest or latest first.
+    pub descending: Option<bool>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
 }

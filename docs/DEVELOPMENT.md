@@ -195,13 +195,14 @@ Builds are unsigned until keys are added:
 
 Desktop apps update themselves (Tauri's updater); phones update through the
 stores. Content (game collections, opening books, engines) is downloaded
-separately, so it can change without a new app. Both are checked at launch
-(at most every six hours) and every six hours while the app is open, and from
-Settings > Updates. With *Install updates automatically* on (the default) a
-new app version installs as the app starts, and new versions of books and
-engines already downloaded are fetched in the background. Game collections
-change the user's database, so they always wait for a click, and nothing is
-downloaded for the first time unasked.
+separately, so it can change without a new app. With *Check for updates
+automatically* on (the default) both are checked at launch (at most every six
+hours) and every six hours while the app is open; *Check for updates* in
+Settings > Updates (and in About) checks at once. With *Install updates
+automatically* on (the default) a new app version installs as the app starts,
+and new versions of books and engines already downloaded are fetched in the
+background. Game collections change the user's database, so they always wait
+for a click, and nothing is downloaded for the first time unasked.
 
 - **App**: a release (tag `v*`) also publishes `latest.json`, which the app
   reads from `releases/latest/download/latest.json`. The updater only
@@ -222,6 +223,15 @@ platform. Change it, to a reverse domain name you own, before the first
 store upload, as stores do not allow changing it later. Changing it also
 moves where the desktop app keeps its data, and the Android package
 (`src-tauri/gen/android/app/src/main/java/...`) has to move with it.
+
+### Release notes
+
+Every release has notes, written before the tag: `apps/client/release-notes/<version>.md`
+(for the tag `v0.8.0`, `0.8.0.md`), in small Markdown: `## New` and `## Fixed`
+headings, `- ` bullets, `**bold**`. A tag build fails in its first job when the
+file is missing. The same text is the body of the GitHub release, the `notes`
+of `latest.json` (the app shows it when it offers the update) and part of the
+app (Settings > About lists every version's notes, offline).
 
 ### Working in a browser
 

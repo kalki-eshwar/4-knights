@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
+import { ExternalLink } from '../components/ExternalLink';
 import { userGames } from '../shell/lichess';
 import type { ImportReport } from '../types';
 
@@ -61,7 +62,7 @@ export function Lichess({ shell }: { shell: Shell }) {
       <p className="muted small">Games are read from lichess.org, which only receives the user name you type.</p>
       <h2>Play</h2>
       <p>
-        <a className="button" href="https://lichess.org" target="_blank" rel="noopener noreferrer">Open lichess.org</a>
+        <ExternalLink className="button" href="https://lichess.org">Open lichess.org</ExternalLink>
       </p>
       <p className="muted small">Playing Lichess games from inside the app needs a sign-in with a personal token and is not built yet.</p>
     </div>

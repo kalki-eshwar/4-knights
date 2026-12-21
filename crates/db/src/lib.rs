@@ -26,7 +26,7 @@ mod tree;
 pub use db::{Database, GameRecord, Stats};
 pub use encode::{decode_moves, decode_moves_checked, encode_move};
 pub use error::{Error, Result};
-pub use headers::GameHeader;
+pub use headers::{GameHeader, SortBy};
 pub use import::{ImportOptions, ImportStats};
 pub use index::INDEX_PLIES;
 pub use meta::GameResult;
