@@ -17,9 +17,21 @@ export interface PaneLayout {
   hidden: PaneTab[];
   /** Stacked panes folded to their title. */
   folded: PaneTab[];
+  /** Width of the column of panes next to the board, in pixels. */
+  sideWidth: number;
+  /** Heights the user gave stacked panes, in pixels; the others share what is left. */
+  heights: Partial<Record<PaneTab, number>>;
 }
 
-export const DEFAULT_LAYOUT: PaneLayout = { mode: 'tabs', order: [...PANES], hidden: [], folded: [] };
+export const SIDE_MIN = 300;
+export const SIDE_MAX = 1000;
+export const PANE_MIN = 90;
+export const DEFAULT_SIDE = 440;
+
+export const DEFAULT_LAYOUT: PaneLayout = { mode: 'stack', order: [...PANES], hidden: [], folded: [], sideWidth: DEFAULT_SIDE, heights: {} };
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+const size = (x: unknown, lo: number, hi: number): number | null => (typeof x === 'number' && Number.isFinite(x) ? clamp(Math.round(x), lo, hi) : null);
 
 const isPane = (x: unknown): x is PaneTab => PANES.includes(x as PaneTab);
 const panes = (x: unknown): PaneTab[] => (Array.isArray(x) ? [...new Set(x.filter(isPane))] : []);
@@ -31,7 +43,31 @@ export function cleanLayout(raw: unknown): PaneLayout {
   const order = [...given, ...PANES.filter((p) => !given.includes(p))];
   let hidden = panes(r.hidden);
   if (hidden.length >= order.length) hidden = [];
-  return { mode: r.mode === 'stack' ? 'stack' : 'tabs', order, hidden, folded: panes(r.folded).filter((p) => !hidden.includes(p)) };
+  const heights: PaneLayout['heights'] = {};
+  const given_h = typeof r.heights === 'object' && r.heights !== null ? (r.heights as Record<string, unknown>) : {};
+  for (const p of PANES) {
+    const h = size(given_h[p], PANE_MIN, 3000);
+    if (h !== null) heights[p] = h;
+  }
+  return {
+    mode: r.mode === 'tabs' ? 'tabs' : 'stack',
+    order,
+    hidden,
+    folded: panes(r.folded).filter((p) => !hidden.includes(p)),
+    sideWidth: size(r.sideWidth, SIDE_MIN, SIDE_MAX) ?? DEFAULT_SIDE,
+    heights,
+  };
+}
+
+/** The layout with the side column given a width, kept within bounds. */
+export const withSideWidth = (l: PaneLayout, width: number): PaneLayout => ({ ...l, sideWidth: clamp(Math.round(width), SIDE_MIN, SIDE_MAX) });
+
+/** The layout with a stacked pane given a height (null: back to its share of the room). */
+export function withHeight(l: PaneLayout, id: PaneTab, height: number | null): PaneLayout {
+  const heights = { ...l.heights };
+  if (height === null) delete heights[id];
+  else heights[id] = clamp(Math.round(height), PANE_MIN, 3000);
+  return { ...l, heights };
 }
 
 /** The panes on show, in order; `available` leaves out the ones that cannot be used (a book needs a book). */

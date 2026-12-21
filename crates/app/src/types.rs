@@ -88,6 +88,14 @@ pub struct EndGameArgs {
     pub side: Option<String>,
 }
 
+/// Which analysis's progress to read.
+#[derive(Deserialize)]
+pub struct ProgressArgs {
+    pub fen: String,
+    #[serde(default)]
+    pub engine: String,
+}
+
 #[derive(Deserialize)]
 pub struct AnalyseArgs {
     pub fen: String,
@@ -336,7 +344,7 @@ pub struct TreeMoveJson {
     pub last_year: Option<u16>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct AnalysisJson {
     /// Centipawns from White's point of view.
     pub cp: Option<i32>,
@@ -358,7 +366,7 @@ pub struct AnalysisJson {
 }
 
 /// One candidate line of an analysis.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct AnalysisLine {
     pub cp: Option<i32>,
     pub mate: Option<i32>,

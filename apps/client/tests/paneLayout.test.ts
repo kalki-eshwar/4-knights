@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { DEFAULT_LAYOUT, cleanLayout, moveTo, nudge, shownPanes, toggleHidden, toggleIn } from '../src/shell/paneLayout';
+import { DEFAULT_LAYOUT, DEFAULT_SIDE, PANE_MIN, SIDE_MAX, SIDE_MIN, cleanLayout, moveTo, nudge, shownPanes, toggleHidden, toggleIn, withHeight, withSideWidth } from '../src/shell/paneLayout';
 
 describe('pane layout', () => {
   test('moving a pane to a place', () => {
@@ -50,5 +50,29 @@ describe('pane layout', () => {
     assert.deepEqual(l.folded, ['engine']);
     assert.equal(l.mode, 'stack');
     assert.deepEqual(cleanLayout({ hidden: ['notation', 'engine', 'book', 'database'] }).hidden, []);
+  });
+
+  test('the panes are stacked unless the layout says tabs', () => {
+    assert.equal(DEFAULT_LAYOUT.mode, 'stack');
+    assert.equal(cleanLayout({}).mode, 'stack');
+    assert.equal(cleanLayout({ mode: 'whatever' }).mode, 'stack');
+    assert.equal(cleanLayout({ mode: 'tabs' }).mode, 'tabs');
+  });
+
+  test('the width of the panes stays within bounds', () => {
+    assert.equal(DEFAULT_LAYOUT.sideWidth, DEFAULT_SIDE);
+    assert.equal(withSideWidth(DEFAULT_LAYOUT, 5000).sideWidth, SIDE_MAX);
+    assert.equal(withSideWidth(DEFAULT_LAYOUT, 10).sideWidth, SIDE_MIN);
+    assert.equal(withSideWidth(DEFAULT_LAYOUT, 512.4).sideWidth, 512);
+    assert.equal(cleanLayout({ sideWidth: 'wide' }).sideWidth, DEFAULT_SIDE);
+    assert.equal(cleanLayout({ sideWidth: 99999 }).sideWidth, SIDE_MAX);
+  });
+
+  test('a pane can be given a height and put back', () => {
+    const tall = withHeight(DEFAULT_LAYOUT, 'notation', 300.7);
+    assert.equal(tall.heights.notation, 301);
+    assert.equal(withHeight(tall, 'notation', 3).heights.notation, PANE_MIN);
+    assert.deepEqual(withHeight(tall, 'notation', null).heights, {});
+    assert.deepEqual(cleanLayout({ heights: { notation: 250, nope: 100, engine: 'tall' } }).heights, { notation: 250 });
   });
 });

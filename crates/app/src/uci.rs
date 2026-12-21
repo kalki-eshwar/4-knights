@@ -23,6 +23,9 @@ pub const BUILTIN_STOCKFISH: &str = "builtin:stockfish";
 /// load from disk first.
 const START_WAIT: Duration = Duration::from_secs(15);
 
+/// How often a search in progress reports what it has found so far.
+const UPDATE_EVERY: Duration = Duration::from_millis(250);
+
 /// How long an engine may take to end a search once told to `stop`.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
@@ -356,6 +359,7 @@ impl UciEngine {
         multipv: u32,
         movetime: Duration,
         stop: &AtomicBool,
+        on_update: &mut dyn FnMut(&[Info], Duration),
     ) -> Result<Found, String> {
         self.finish_search()?;
         if multipv != self.multipv && self.has_option("MultiPV") {
@@ -371,6 +375,10 @@ impl UciEngine {
         let mut latest: Vec<Info> = Vec::new();
         let best;
         let mut stopped = false;
+        // What has been reported so far is passed on now and then, so that a
+        // long search shows its depth climbing rather than only its end.
+        let mut told = Instant::now();
+        let mut changed = false;
         // The engine should end by itself at `movetime`; this is for one
         // that does not.
         let mut deadline = started + movetime + STOP_WAIT;
@@ -394,6 +402,7 @@ impl UciEngine {
                         // is not news (engines report each depth in turn).
                         if info.depth >= latest[slot].depth || latest[slot].pv.is_empty() {
                             latest[slot] = info;
+                            changed = true;
                         }
                     } else if let Some(rest) = line.trim().strip_prefix("bestmove") {
                         best = rest
@@ -413,6 +422,18 @@ impl UciEngine {
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(format!("{} has stopped.", self.name));
                 }
+            }
+            if changed && told.elapsed() >= UPDATE_EVERY {
+                let seen: Vec<Info> = latest
+                    .iter()
+                    .filter(|i| !i.pv.is_empty())
+                    .cloned()
+                    .collect();
+                if !seen.is_empty() {
+                    on_update(&seen, started.elapsed());
+                }
+                told = Instant::now();
+                changed = false;
             }
         }
         latest.retain(|i| !i.pv.is_empty());

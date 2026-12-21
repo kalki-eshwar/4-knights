@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
 import { storageGet, storageSet } from '../chess';
 import { setPref, usePref } from '../shell/prefs';
+import { DEFAULT_LAYOUT, setLayout, usePaneLayout } from '../shell/paneLayout';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { Icon } from '../components/Icon';
@@ -76,6 +77,7 @@ function Appearance({ shell }: { shell: Shell }) {
   const [shortcuts, setShortcuts] = useState(false);
   const [restore, setRestore] = useState(() => storageGet<boolean>('sq.tabs.restore', true));
   const turnDot = usePref('turnDot');
+  const panes = usePaneLayout();
   const notationView = usePref('notationView');
   return (
     <>
@@ -97,6 +99,25 @@ function Appearance({ shell }: { shell: Shell }) {
       </Row>
       <Row title="Show whose turn it is" hint="A white or black circle above the board.">
         <Switch on={turnDot} onChange={(on) => setPref('turnDot', on)} label="Show whose turn it is" />
+      </Row>
+      <Row title="Panes next to the board" hint="Notation, engine, book and database: all at once one above the other, or one at a time as tabs. Drag a pane by its title to move it, and drag the edges to resize.">
+        <div className="segmented small" role="radiogroup" aria-label="Panes next to the board">
+          {(
+            [
+              ['stack', 'Stacked'],
+              ['tabs', 'Tabs'],
+            ] as const
+          ).map(([m, text]) => (
+            <button key={m} role="radio" aria-checked={panes.mode === m} className={panes.mode === m ? 'active' : ''} onClick={() => setLayout({ ...panes, mode: m })}>
+              {text}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row title="Reset the pane layout" hint="Puts the panes back in their usual order, sizes and places.">
+        <button className="button" onClick={() => setLayout(DEFAULT_LAYOUT)}>
+          Reset
+        </button>
       </Row>
       <Row title="Notation view" hint="How the moves of a game are written: as running text, or as a scoresheet with a line for each move.">
         <div className="segmented small" role="radiogroup" aria-label="Notation view">

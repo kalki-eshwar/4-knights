@@ -4,16 +4,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PaneTab } from '../shell/pane';
-import { NO_FILTERS, SORTS, filterQuery, filtersActive, type PaneFilters } from '../gameFilters';
+import { NO_FILTERS, describeFilters, filterQuery, filtersActive, type PaneFilters } from '../gameFilters';
+import { EngineDialog } from '../components/EngineDialog';
+import { FiltersDialog } from '../components/FiltersDialog';
 import { PaneHost, type PaneDef } from '../components/PaneHost';
-import { setLayout, shownPanes, usePaneLayout } from '../shell/paneLayout';
+import { DEFAULT_SIDE, setLayout, shownPanes, usePaneLayout, withSideWidth } from '../shell/paneLayout';
+import { Splitter } from '../components/Splitter';
 import { setPref, usePref } from '../shell/prefs';
 import { stepIndex, type GameList, type Snapshot } from '../shell/tabs';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
 import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
-import { STOCKFISH, engineUsable, externalArgs, useEngines } from '../engines';
+import { STOCKFISH, engineUsable, externalArgs, stepMs, useEngines } from '../engines';
 import { evalText, moveLabel, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { EngineStats } from '../components/EngineSettings';
@@ -117,6 +120,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   const [tab, setTab] = useState<Tab>('notation');
   const [dbView, setDbView] = useState<'tree' | 'games'>('tree');
   const [showSettings, setShowSettings] = useState(false);
+  const [filtering, setFiltering] = useState(false);
   const [askPlay, setAskPlay] = useState(false);
   const [found, setFound] = useState<{ fen: string; path: string; filtersKey: string; report: SearchReport | null; error?: string } | null>(null);
   const foundSeq = useRef(0);
@@ -275,22 +279,50 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
     let cancelled = false;
     const path = moves.slice(0, ply).map((m) => m.uci);
     async function run(engine: string) {
-      for (const [ms, final] of [
-        [250, false],
-        [Math.round(think * 1000), true],
-      ] as const) {
+      for (let i = 0; ; i++) {
+        const ms = stepMs(i, think, engine !== '');
+        if (ms === null) return;
+        const final = think > 0 && stepMs(i + 1, think, engine !== '') === null;
         try {
-          // The moves that led here let the engine see repetitions.
-          const result = await call<AnalysisJson>('analyse', {
-            fen,
-            ms,
-            start_fen: startFen,
-            moves: path,
-            ...externalArgs(engine, engineLines),
-          });
+          // While a long search runs, what it has found so far is shown as it
+          // comes in, so the depth climbs instead of waiting for the end.
+          const poll = engine
+            ? setInterval(() => {
+                call<AnalysisJson | null>('analysis_progress', { fen, engine }).then(
+                  (partial) => {
+                    if (partial && !cancelled && !done) setAnalyses((all) => {
+                      const had = all[engine];
+                      // A new search starts shallow: keep the deeper answer on screen until it passes it.
+                      if (had?.fen === fen && (had.final || had.result.depth > partial.depth)) return all;
+                      return { ...all, [engine]: { fen, result: partial, final: false } };
+                    });
+                  },
+                  () => undefined,
+                );
+              }, 400)
+            : undefined;
+          let done = false;
+          let result: AnalysisJson;
+          try {
+            // The moves that led here let the engine see repetitions.
+            result = await call<AnalysisJson>('analyse', {
+              fen,
+              ms,
+              start_fen: startFen,
+              moves: path,
+              ...externalArgs(engine, engineLines),
+            });
+          } finally {
+            done = true;
+            if (poll) clearInterval(poll);
+          }
           if (cancelled) return;
           setAnalyses((all) => ({ ...all, [engine]: { fen, result, final } }));
           if (result.mate === 0 || result.best_uci === null) return;
+          // A forced mate that has been seen at some depth needs no more time.
+          if (result.mate != null && result.depth >= 40) return;
+          // The built-in engine stops at depth 64: nothing more to wait for.
+          if (result.depth >= 64) return;
         } catch (e) {
           if (!cancelled && engine) {
             // Say why the engine did not answer, and drop it rather than
@@ -461,67 +493,18 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   const foundNow = found?.fen === fen && found.path === shell.db?.path && found.filtersKey === filtersKey ? found : null;
   const filterBar = (
     <div className="games-filters">
-      <input
-        type="search"
-        aria-label="Player"
-        placeholder="Player"
-        value={filters.player}
-        onChange={(e) => setFilters({ ...filters, player: e.target.value })}
-      />
-      <select aria-label="Result" value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })}>
-        <option value="">Any result</option>
-        <option value="1-0">1-0</option>
-        <option value="0-1">0-1</option>
-        <option value="1/2-1/2">½-½</option>
-      </select>
-      <input
-        inputMode="numeric"
-        aria-label="Lowest rating"
-        placeholder="Min Elo"
-        value={filters.min_elo}
-        onChange={(e) => setFilters({ ...filters, min_elo: e.target.value })}
-      />
-      <input
-        inputMode="numeric"
-        aria-label="From year"
-        placeholder="From year"
-        value={filters.year_from}
-        onChange={(e) => setFilters({ ...filters, year_from: e.target.value })}
-      />
-      <input
-        inputMode="numeric"
-        aria-label="To year"
-        placeholder="To year"
-        value={filters.year_to}
-        onChange={(e) => setFilters({ ...filters, year_to: e.target.value })}
-      />
-      <div className="games-sort">
-        <select
-          aria-label="Sort by"
-          value={filters.sort}
-          onChange={(e) => setFilters({ ...filters, sort: e.target.value, order: SORTS.find((o) => o.key === e.target.value)?.first ?? 'asc' })}
-        >
-          {SORTS.map((o) => (
-            <option key={o.key} value={o.key}>
-              {o.key === '' ? 'Sort: order added' : `Sort: ${o.label}`}
-            </option>
-          ))}
-        </select>
-        <button
-          className="icon-button"
-          onClick={() => setFilters({ ...filters, order: filters.order === 'asc' ? 'desc' : 'asc' })}
-          disabled={!filters.sort}
-          aria-label={filters.order === 'asc' ? 'Ascending: press for descending' : 'Descending: press for ascending'}
-          title={filters.order === 'asc' ? 'Smallest or first at the top' : 'Largest or latest at the top'}
-        >
-          <Icon name="flip" />
-        </button>
-        {(filtersActive(filters) || filters.sort) && (
+      <button className={`button ghost small ${filtersActive(filters) || filters.sort ? 'active' : ''}`} onClick={() => setFiltering(true)} aria-haspopup="dialog">
+        <Icon name="filter" /> Filter and sort…
+      </button>
+      {(filtersActive(filters) || filters.sort) && (
+        <>
+          <span className="muted small filter-summary">{describeFilters(filters)}</span>
           <button className="button ghost small" onClick={() => setFilters(NO_FILTERS)}>
             Clear
           </button>
-        )}
-      </div>
+        </>
+      )}
+      {filtering && <FiltersDialog filters={filters} onApply={setFilters} onClose={() => setFiltering(false)} />}
     </div>
   );
   const gamesPane = !foundNow ? (
@@ -678,8 +661,8 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
                     {engineOn && (
                       <button
                         className={`icon-button ${showSettings ? 'active' : ''}`}
-                        onClick={() => setShowSettings(!showSettings)}
-                        aria-expanded={showSettings}
+                        onClick={() => setShowSettings(true)}
+                        aria-haspopup="dialog"
                         aria-label="Engine settings"
                         title="Engine settings"
                       >
@@ -688,45 +671,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
                     )}
                   </div>
                 </div>
-                {engineOn && showSettings && (
-                  <div className="engine-popover">
-                    <label className="field-row">
-                      <span>Think time</span>
-                      <select aria-label="Think time" value={think} onChange={(e) => store.setThink(Number(e.target.value))} title="How long the engine thinks about each position">
-                        {[1, 2.5, 10, 30, 60, 300].map((n) => (
-                          <option key={n} value={n}>
-                            {n >= 60 ? `${n / 60} min` : `${n} s`}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {shown.some((p) => p !== '') && (
-                      <label className="field-row">
-                        <span>Lines</span>
-                        <select aria-label="Lines" value={engineLines} onChange={(e) => store.setLines(Number(e.target.value))}>
-                          {[1, 2, 3, 4, 5, 6, 8].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {shell.info?.external_engines === true && (
-                      <button
-                        className="button ghost"
-                        onClick={() => {
-                          store.add().catch((e: Error) => shell.notify(e.message, 'error'));
-                        }}
-                      >
-                        Add engine…
-                      </button>
-                    )}
-                    <button className="button ghost" onClick={() => shell.go('engines', 'analyse')}>
-                      Manage engines…
-                    </button>
-                  </div>
-                )}
+                {showSettings && <EngineDialog shell={shell} onClose={() => setShowSettings(false)} />}
                 {!engineOn && <p className="muted small">The engine is off.</p>}
                 {engineOn &&
                   shown.map((p) => {
@@ -905,8 +850,9 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   };
 
   return (
-    <div className="workspace">
+    <div className="workspace analysis-workspace" style={{ ["--side-w" as string]: `${layout.sideWidth}px` }}>
       <div className="board-column">
+        <div className="board-stack">
         {turnDot && (
           <div className="turn-row">
             <span
@@ -965,8 +911,9 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
           </button>
         </div>
         {over && <div className="result-banner">{over}</div>}
+        </div>
       </div>
-
+      <Splitter width={layout.sideWidth} onChange={(w) => setLayout(withSideWidth(layout, w))} onReset={() => setLayout(withSideWidth(layout, DEFAULT_SIDE))} />
       <div className="side-column">
         {list && (
           <div className="list-bar">

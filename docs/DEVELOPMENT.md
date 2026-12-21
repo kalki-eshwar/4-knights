@@ -217,8 +217,27 @@ tab used last. A game opened from a search keeps the search (not its ids,
 which are read again with `search_games` and `all_ids: true`, at most 100,000)
 so that Previous and Next work, also after a restart. The tabs are saved to
 `sq.tabs` in local storage; a save that does not validate is ignored tab by tab.
+The list is read when the game is opened (so the tab knows "game 3 of 2,000"
+at once), and again after a restart.
+
 The panes on the right of a game (`components/PaneHost.tsx`,
-`shell/paneLayout.ts`) share one layout for every game.
+`shell/paneLayout.ts`) share one layout for every game. They are stacked by
+default (Settings > Appearance can make them tabs). A pane is dragged by its
+title, and the edge under a stacked pane changes its height; the bar between
+the board and the panes (`components/Splitter.tsx`) changes their width. The
+panes sit at the far right and the board is centred in what is left: the board
+size comes from the container's size in CSS (`.analysis-workspace`).
+
+### Engine analysis
+
+The analysis board asks the app to `analyse` a position for some milliseconds.
+An engine that reports as it goes (every UCI engine, including the Stockfish
+inside the program) is given one long search (the think time, or 30 s
+searches one after the other with no limit, the hash carrying it deeper) and
+the board reads what it has found so far with `analysis_progress` every 0.4 s,
+so the depth climbs on screen. The built-in practice engine cannot report
+until it ends, so it gets searches that double in length (`stepMs` in
+`engines.ts`).
 
 - **App**: a release (tag `v*`) also publishes `latest.json`, which the app
   reads from `releases/latest/download/latest.json`. The updater only

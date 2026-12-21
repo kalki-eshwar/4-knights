@@ -59,3 +59,18 @@ export function filtersActive(f: PaneFilters): boolean {
   const q = filterQuery(f);
   return Object.keys(q).some((k) => k !== 'sort' && k !== 'descending');
 }
+
+/** The filters in a few words, for the line beside the button that opens them. */
+export function describeFilters(f: PaneFilters): string {
+  const parts: string[] = [];
+  if (f.player.trim()) parts.push(f.player.trim());
+  if (f.result) parts.push(f.result === '1/2-1/2' ? '½-½' : f.result);
+  const elo = small(f.min_elo);
+  if (elo !== undefined) parts.push(`${elo}+`);
+  const from = small(f.year_from);
+  const to = small(f.year_to);
+  if (from !== undefined || to !== undefined) parts.push(`${from ?? ''}–${to ?? ''}`);
+  const sort = SORTS.find((o) => o.key === f.sort);
+  if (sort && sort.key) parts.push(`by ${sort.label.toLowerCase()} ${f.order === 'desc' ? '↓' : '↑'}`);
+  return parts.join(' · ');
+}

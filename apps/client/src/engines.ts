@@ -29,7 +29,7 @@ let state: State = {
   use: storageGet('sq.engine.use', STOCKFISH),
   shown: [],
   lines: storageGet('sq.engine.lines', 1),
-  think: storageGet('sq.engine.think', 2.5),
+  think: storageGet('sq.engine.think', 0),
   options: storageGet('sq.engine.opts', {}),
 };
 state.shown = storageGet<string[] | null>('sq.engine.shown', null) ?? [state.use];
@@ -40,6 +40,13 @@ if (!storageGet('sq.engine.sf19', false)) {
   storageSet('sq.engine.sf19', true);
 }
 if (state.shown.length === 0) state.shown = [state.use];
+// Once: the old default of 2.5 seconds ended every analysis there, with the
+// depth stuck; the default now is to go on until the position changes.
+if (!storageGet('sq.engine.think2', false)) {
+  if (state.think === 2.5) state.think = 0;
+  storageSet('sq.engine.think2', true);
+  storageSet('sq.engine.think', state.think);
+}
 const listeners = new Set<() => void>();
 
 function set(next: Partial<State>) {
@@ -122,3 +129,42 @@ export const syzygyPath = (): string => storageGet<string>('sq.syzygy', '');
 /** The extra arguments for an analysis by an external engine. */
 export const externalArgs = (engine: string, lines?: number): Record<string, unknown> =>
   engine ? { engine, ...(lines ? { lines } : {}), syzygy: syzygyPath(), options: state.options[engine] ?? {} } : {};
+
+/** The lengths, in milliseconds, of the searches that make up one analysis:
+ *  each twice the one before, the last as long as the think time. Showing the
+ *  result of each is what makes the depth climb while the engine thinks, rather
+ *  than jump once at the end. */
+export function thinkSteps(totalMs: number, first = 200): number[] {
+  const total = Math.max(50, Math.round(totalMs));
+  const steps: number[] = [];
+  for (let ms = first; ms < total; ms *= 2) steps.push(ms);
+  steps.push(total);
+  return steps;
+}
+
+/** The think times to choose from, in seconds; 0 is no limit. */
+export const THINK_TIMES = [0, 1, 2.5, 10, 30, 60, 300];
+export const thinkLabel = (n: number): string => (n === 0 ? 'No limit' : n >= 60 ? `${n / 60} min` : `${n} s`);
+
+/** The longest single search asked of an engine (the app allows 30 s at most). */
+const LONGEST_STEP_MS = 30_000;
+
+/**
+ * How long search number `i` of an analysis lasts, or null once the analysis
+ * is over. An engine that reports as it goes (every UCI engine) is given one
+ * search of the think time, or searches of the longest length one after the
+ * other when there is no limit, the hash carrying it deeper each time. The
+ * built-in engine reports only at the end, so it gets a run of searches that
+ * double in length (see `thinkSteps`), to have something to show early.
+ */
+export function stepMs(i: number, thinkSeconds: number, streaming: boolean, first = 200): number | null {
+  if (streaming) {
+    if (thinkSeconds <= 0) return LONGEST_STEP_MS;
+    return i === 0 ? Math.min(thinkSeconds * 1000, LONGEST_STEP_MS_SET) : null;
+  }
+  if (thinkSeconds > 0) return thinkSteps(thinkSeconds * 1000, first)[i] ?? null;
+  return Math.min(first * 2 ** Math.min(i, 20), LONGEST_STEP_MS);
+}
+
+/** The longest search an engine can be asked for in one go (the app allows a minute). */
+const LONGEST_STEP_MS_SET = 60_000;

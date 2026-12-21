@@ -281,6 +281,7 @@ h2 {
 
 .main {
   position: relative;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -5769,18 +5770,26 @@ a.button {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stack-pane {
+  position: relative;
+  min-width: 0;
   flex: 1 1 0;
   min-height: 90px;
   padding: 8px 12px 10px;
   gap: 6px;
 }
 
-.stack-pane.pane-notation {
-  flex-grow: 1.6;
-}
+.stack-pane.pane-notation { flex-grow: 3; min-height: 170px; }
+.stack-pane.pane-engine { flex-grow: 2; min-height: 150px; }
+.stack-pane.pane-book { flex-grow: 1; min-height: 110px; }
+.stack-pane.pane-database { flex-grow: 2.4; min-height: 190px; }
+.side-stack > .side-toolbar { margin-bottom: -4px; }
+.side-stack > .side-toolbar .icon-button { width: 28px; height: 28px; }
 
 .stack-pane.folded {
   flex: 0 0 auto;
@@ -5796,6 +5805,19 @@ a.button {
   display: flex;
   align-items: center;
   gap: 4px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.stack-head:active {
+  cursor: grabbing;
+}
+
+.stack-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .stack-head strong {
@@ -5834,30 +5856,6 @@ a.button {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
-}
-
-/* Filters over the games of a position */
-.games-filters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 6px;
-}
-
-.games-filters input,
-.games-filters select {
-  min-width: 0;
-  width: 100%;
-}
-
-.games-sort {
-  grid-column: 1 / -1;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-.games-sort select {
-  flex: 1;
 }
 
 /* Whose turn it is (when asked for in Settings) */
@@ -6115,3 +6113,119 @@ a.button {
 .token-form input { flex: 1; min-width: 0; font-family: var(--mono); }
 .lichess-connect .form-error { color: var(--danger); margin: 0; }
 @media (max-width: 760px) { .lichess-grid { grid-template-columns: 1fr; } }
+
+/* The panes beside the board, on a desktop: the board takes the room that is
+   left on the left, centred, and the panes take a column of their own at the
+   far right whose width can be dragged. */
+@media (min-width: 761px) {
+  .workspace.analysis-workspace {
+    --side: var(--side-w, 440px);
+    display: flex;
+    flex-direction: row;
+    justify-content: stretch;
+    gap: 0;
+    padding: 0;
+    height: 100%;
+  }
+  .analysis-workspace .board-column {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    container-type: size;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 14px;
+    /* The room left for the board once the rows above and below it (the
+       material rows and the buttons) and the evaluation bar are taken off. */
+    --board: min(calc(100cqw - 34px), calc(100cqh - 124px));
+  }
+  .analysis-workspace .board-column:has(.turn-row) { --board: min(calc(100cqw - 34px), calc(100cqh - 154px)); }
+  .analysis-workspace .board-column:has(.result-banner) { --board: min(calc(100cqw - 34px), calc(100cqh - 166px)); }
+  .analysis-workspace .board-column:has(.turn-row):has(.result-banner) { --board: min(calc(100cqw - 34px), calc(100cqh - 196px)); }
+  .analysis-workspace .board-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .analysis-workspace .splitter {
+    flex: none;
+    width: 10px;
+    margin: 0 -2px;
+    cursor: col-resize;
+    position: relative;
+    z-index: 2;
+    touch-action: none;
+  }
+  .analysis-workspace .splitter::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 1px;
+    background: var(--border);
+    transition: background 0.1s, width 0.1s, left 0.1s;
+  }
+  .analysis-workspace .splitter:hover::after,
+  .analysis-workspace .splitter:focus-visible::after {
+    background: var(--art);
+    width: 3px;
+    left: 3px;
+  }
+  .analysis-workspace .side-column {
+    flex: none;
+    width: var(--side);
+    padding: 10px 10px 10px 4px;
+    box-sizing: border-box;
+    min-height: 0;
+  }
+}
+body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+.splitter { display: none; }
+@media (min-width: 761px) { .analysis-workspace .splitter { display: block; } }
+.pane-resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 10px;
+  cursor: row-resize;
+  z-index: 3;
+  touch-action: none;
+}
+.pane-resize::after {
+  content: '';
+  position: absolute;
+  left: 30%;
+  right: 30%;
+  top: 4px;
+  height: 2px;
+  background: transparent;
+  transition: background 0.1s;
+}
+.pane-resize:hover::after,
+.pane-resize:focus-visible::after { background: var(--art); }
+
+/* Dialogs for the engine's settings and the games' filters. */
+.modal-body { padding: 4px 20px 16px; overflow-y: auto; min-height: 0; }
+.modal-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); }
+.modal-foot .spacer { flex: 1; }
+.modal.engine-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.modal.filters-dialog { width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; }
+.dialog-section { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.dialog-section:last-child { border-bottom: 0; }
+.dialog-section h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); display: flex; align-items: center; }
+.modal .field-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.modal .field-row > span { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.modal .field-row > span small { font-size: 12px; font-weight: 400; }
+.modal .field-row > input, .modal .field-row > select { width: 240px; flex: none; }
+.range-pair { display: flex; align-items: center; gap: 8px; width: 240px; }
+.range-pair input { width: 100%; min-width: 0; }
+.engine-pick { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.engine-pick li { display: flex; align-items: center; gap: 12px; padding: 4px 8px; border-radius: 8px; }
+.engine-pick li.current { background: var(--panel-2, rgba(255, 255, 255, 0.05)); }
+.engine-pick-name { background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; flex: 1; padding: 6px 0; }
+.games-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.games-filters .filter-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.games-filters .button.active { border-color: var(--art); color: var(--art); }

@@ -403,9 +403,19 @@ export default function App() {
     async (id: number, seed: GameListSeed) => {
       const seq = ++openSeq.current;
       try {
-        const g = await call<GameJson>('load_game', { id });
+        // The list is read now, from the database the game came from, in the
+        // order it was seen in, so the tab opens already knowing "game 3 of
+        // 2,000" and what comes next, whatever happens to the screen after.
+        const [g, all] = await Promise.all([
+          call<GameJson>('load_game', { id }),
+          call<SearchReport>('search_games', { ...seed.query, all_ids: true }).catch(() => null),
+        ]);
         if (seq !== openSeq.current) return;
-        openGameTab(lineOfGame(g, seed.fen), { list: { ...seed, dbPath: db?.path ?? '', ids: null, index: -1, total: null } });
+        const index = all ? all.ids.indexOf(id) : -1;
+        const dbPath = db?.path ?? '';
+        const list: GameList | undefined = all && index >= 0 ? { ...seed, dbPath, ids: all.ids, index, total: all.total } : undefined;
+        if (all && index < 0) notify('This game is further down its search than the list reaches, so there is no next game.', 'info');
+        openGameTab(lineOfGame(g, seed.fen), { list: list ?? (all ? undefined : { ...seed, dbPath, ids: null, index: -1, total: null }) });
         if (g.truncated) {
           notify(`Game ${id} has an unreadable or illegal move after move ${Math.floor(g.moves.length / 2) + 1}; it opens up to there.`, 'info');
         }

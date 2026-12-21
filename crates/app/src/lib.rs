@@ -70,6 +70,9 @@ pub struct App {
     /// the engine's path, empty for the program's own engine): a new
     /// analysis by an engine stops that engine's earlier one, and no other.
     analysis: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// What each running analysis has found so far (by the same key), with
+    /// the position it is of, read by `analysis_progress`.
+    progress: Mutex<HashMap<String, (String, AnalysisJson)>>,
     /// How far the import in progress has got, read by `import_progress`
     /// while the import itself holds the database.
     import: Mutex<ImportProgress>,
@@ -357,6 +360,58 @@ fn board_json(pos: &Position, ending: Option<Ending>) -> PositionJson {
     }
 }
 
+/// An analysis as the app shows it, from an engine's latest report of each
+/// candidate line (best first).
+fn analysis_of(
+    pos: &Position,
+    infos: &[uci::Info],
+    best: Option<String>,
+    elapsed: Duration,
+    engine: &str,
+) -> AnalysisJson {
+    let lines: Vec<AnalysisLine> = infos
+        .iter()
+        .map(|i| {
+            let (cp, mate, text) = score_json(i.score, pos.turn());
+            let (pv_uci, pv_san) = pv_lines(pos, &i.pv);
+            AnalysisLine {
+                cp,
+                mate,
+                text,
+                depth: i.depth,
+                nodes: i.nodes,
+                seldepth: i.seldepth,
+                nps: i.nps,
+                hashfull: i.hashfull,
+                tbhits: i.tbhits,
+                time: i.time,
+                pv_uci,
+                pv_san,
+            }
+        })
+        .collect();
+    let best_uci = best.or_else(|| lines.first().and_then(|l| l.pv_uci.first().cloned()));
+    let best_san = best_uci
+        .as_deref()
+        .and_then(|m| pos.parse_uci(m).ok())
+        .map(|m| pos.san(m));
+    let top = lines.first();
+    AnalysisJson {
+        cp: top.map_or(Some(0), |l| l.cp),
+        mate: top.and_then(|l| l.mate),
+        text: top.map_or_else(|| "0.00".into(), |l| l.text.clone()),
+        depth: infos.first().map_or(0, |i| i.depth),
+        nodes: infos.iter().map(|i| i.nodes).sum(),
+        ms: elapsed.as_secs_f64() * 1e3,
+        best_uci,
+        best_san,
+        pv_uci: top.map(|l| l.pv_uci.clone()).unwrap_or_default(),
+        pv_san: top.map(|l| l.pv_san.clone()).unwrap_or_default(),
+        engine: engine.to_owned(),
+        lines,
+    }
+}
+
 fn score_json(score: Score, turn: Color) -> (Option<i32>, Option<i32>, String) {
     // Report from White's point of view, as boards usually display it.
     let sign = if turn.is_white() { 1 } else { -1 };
@@ -562,6 +617,7 @@ impl App {
                 to_json(self.tree(&fen_position(&a.fen)?)?)
             }
             "analyse" => to_json(self.analyse(parse(args)?)?),
+            "analysis_progress" => to_json(self.analysis_progress(parse(args)?)),
             "bot_move" => to_json(self.bot(parse(args)?)?),
             "puzzles" => {
                 let a: PuzzleArgs = parse(args)?;
@@ -1381,7 +1437,7 @@ impl App {
         let slot = self.engine_slot(&path);
         let mut guard = lock(&slot);
         let engine = self.running_engine(&mut guard, &path)?;
-        let name = engine.name.clone();
+        let engine_name = engine.name.clone();
         let mut settings = a.options.clone();
         // The tablebase folder from Settings, unless the engine's own
         // settings name one.
@@ -1392,7 +1448,20 @@ impl App {
             *guard = None;
             return Err(e);
         }
-        let found = match engine.analyse(position, wanted, Duration::from_millis(ms), stop) {
+        let key = path.to_string_lossy().into_owned();
+        let name = engine_name.clone();
+        let fen = a.fen.clone();
+        let mut report = |infos: &[uci::Info], elapsed: Duration| {
+            let json = analysis_of(pos, infos, None, elapsed, &name);
+            lock(&self.progress).insert(key.clone(), (fen.clone(), json));
+        };
+        let found = match engine.analyse(
+            position,
+            wanted,
+            Duration::from_millis(ms),
+            stop,
+            &mut report,
+        ) {
             Ok(f) => f,
             Err(e) => {
                 // An engine that failed is started afresh next time.
@@ -1401,52 +1470,26 @@ impl App {
             }
         };
         drop(guard);
-        let lines: Vec<AnalysisLine> = found
-            .lines
-            .iter()
-            .map(|i| {
-                let (cp, mate, text) = score_json(i.score, pos.turn());
-                let (pv_uci, pv_san) = pv_lines(pos, &i.pv);
-                AnalysisLine {
-                    cp,
-                    mate,
-                    text,
-                    depth: i.depth,
-                    nodes: i.nodes,
-                    seldepth: i.seldepth,
-                    nps: i.nps,
-                    hashfull: i.hashfull,
-                    tbhits: i.tbhits,
-                    time: i.time,
-                    pv_uci,
-                    pv_san,
-                }
-            })
-            .collect();
-        let best_uci = found
-            .best
-            .clone()
-            .filter(|m| pos.parse_uci(m).is_ok())
-            .or_else(|| lines.first().and_then(|l| l.pv_uci.first().cloned()));
-        let best_san = best_uci
-            .as_deref()
-            .and_then(|m| pos.parse_uci(m).ok())
-            .map(|m| pos.san(m));
-        let top = lines.first();
-        Ok(AnalysisJson {
-            cp: top.map_or(Some(0), |l| l.cp),
-            mate: top.and_then(|l| l.mate),
-            text: top.map_or_else(|| "0.00".into(), |l| l.text.clone()),
-            depth: found.lines.first().map_or(0, |i| i.depth),
-            nodes: found.lines.iter().map(|i| i.nodes).sum(),
-            ms: found.elapsed.as_secs_f64() * 1e3,
-            best_uci,
-            best_san,
-            pv_uci: top.map(|l| l.pv_uci.clone()).unwrap_or_default(),
-            pv_san: top.map(|l| l.pv_san.clone()).unwrap_or_default(),
-            engine: name,
-            lines,
-        })
+        lock(&self.progress).remove(&path.to_string_lossy().into_owned());
+        let best = found.best.clone().filter(|m| pos.parse_uci(m).is_ok());
+        Ok(analysis_of(
+            pos,
+            &found.lines,
+            best,
+            found.elapsed,
+            &engine_name,
+        ))
+    }
+
+    /// What the analysis in progress by an engine has found so far, if it is
+    /// of the position asked about.
+    fn analysis_progress(&self, a: ProgressArgs) -> Option<AnalysisJson> {
+        let path = self.engine_path(a.engine.trim()).ok()?;
+        let key = path.to_string_lossy().into_owned();
+        lock(&self.progress)
+            .get(&key)
+            .filter(|(fen, _)| *fen == a.fen)
+            .map(|(_, json)| json.clone())
     }
 
     fn bot(&self, a: BotArgs) -> Result<BotReply, String> {
@@ -1923,6 +1966,50 @@ done
         assert_eq!(list[1]["games"], 3);
         assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 3);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_search_in_progress_reports_what_it_has_found() {
+        if !sq_stockfish::AVAILABLE {
+            return;
+        }
+        let app = std::sync::Arc::new(App::new());
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let ask = json!({ "fen": fen, "engine": "builtin:stockfish" });
+        // Nothing is running yet.
+        assert!(
+            app.call("analysis_progress", ask.clone())
+                .unwrap()
+                .is_null()
+        );
+        let worker = {
+            let app = std::sync::Arc::clone(&app);
+            std::thread::spawn(move || {
+                app.call(
+                    "analyse",
+                    json!({ "fen": fen, "ms": 1500, "engine": "builtin:stockfish" }),
+                )
+                .unwrap()
+            })
+        };
+        // While it runs, a report arrives, for this position only.
+        let mut seen = None;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(100));
+            let p = app.call("analysis_progress", ask.clone()).unwrap();
+            if !p.is_null() {
+                seen = Some(p);
+                break;
+            }
+        }
+        let p = seen.expect("a report while the search ran");
+        assert!(p["depth"].as_u64().unwrap() >= 1);
+        let other = json!({ "fen": "8/8/8/8/8/8/8/K6k w - - 0 1", "engine": "builtin:stockfish" });
+        assert!(app.call("analysis_progress", other).unwrap().is_null());
+        let done = worker.join().unwrap();
+        assert!(done["depth"].as_u64().unwrap() >= p["depth"].as_u64().unwrap());
+        // And it is gone once the search has ended.
+        assert!(app.call("analysis_progress", ask).unwrap().is_null());
     }
 
     #[test]

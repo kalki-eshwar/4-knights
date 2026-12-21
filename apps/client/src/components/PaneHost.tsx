@@ -1,12 +1,14 @@
-// The panes on the right of a game (notation, engine, book, database): shown
-// as tabs or stacked, in the order the user chose. Drag a pane's tab or grip
-// to move it (or focus the grip and press the arrow keys), fold a stacked
-// pane to its title, and take panes off the screen or bring them back from
-// the Panes menu. The choice is shared by every game (see shell/paneLayout.ts).
+// The panes on the right of a game (notation, engine, book, database): stacked
+// one above the other (the default) or as tabs, in the order the user chose.
+// Drag a pane by its title to move it (or focus the title and press the arrow
+// keys), drag the edge under a stacked pane to change its height, fold a
+// stacked pane to its title, and take panes off the screen or bring them back
+// from the Panes menu. Tabs or stacked is chosen in Settings. The choice is
+// shared by every game (see shell/paneLayout.ts).
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PaneTab } from '../shell/pane';
-import { DEFAULT_LAYOUT, PANE_LABEL, PANES, moveTo, nudge, setLayout, toggleHidden, toggleIn, type PaneLayout } from '../shell/paneLayout';
+import { DEFAULT_LAYOUT, PANE_LABEL, PANES, moveTo, nudge, setLayout, toggleHidden, toggleIn, withHeight, type PaneLayout } from '../shell/paneLayout';
 import { Icon } from './Icon';
 
 export interface PaneDef {
@@ -102,6 +104,23 @@ export function PaneHost({ layout, defs, shown, activeTab, onActive }: Props) {
     if (e.button !== 0) return;
     press.current = { id, x: e.clientX, y: e.clientY, started: false };
   };
+  /** Dragging the edge under a stacked pane gives it a height. */
+  const startResize = (e: React.PointerEvent, id: PaneTab) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const section = (e.currentTarget as HTMLElement).closest('section') as HTMLElement;
+    const startHeight = section.getBoundingClientRect().height;
+    const y0 = e.clientY;
+    const move = (ev: PointerEvent) => setLayout(withHeight(latest.current.layout, id, startHeight + ev.clientY - y0));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
   const arrows = (e: React.KeyboardEvent, id: PaneTab, prev: string, next: string) => {
     const by = e.key === prev ? -1 : e.key === next ? 1 : 0;
     if (!by) return;
@@ -135,14 +154,6 @@ export function PaneHost({ layout, defs, shown, activeTab, onActive }: Props) {
         </div>
       )}
       <div className="side-toolbar-tools" ref={menuBox}>
-        <div className="view-switch" role="group" aria-label="Panes as">
-          <button className={!stacked ? 'active' : ''} aria-pressed={!stacked} onClick={() => setLayout({ ...layout, mode: 'tabs' })} title="One pane at a time, as tabs">
-            Tabs
-          </button>
-          <button className={stacked ? 'active' : ''} aria-pressed={stacked} onClick={() => setLayout({ ...layout, mode: 'stack' })} title="All the panes at once, one above the other">
-            Stacked
-          </button>
-        </div>
         <button className={`icon-button ${menu ? 'active' : ''}`} onClick={() => setMenu((v) => !v)} aria-haspopup="menu" aria-expanded={menu} title="Choose the panes">
           <Icon name="layers" />
         </button>
@@ -190,17 +201,16 @@ export function PaneHost({ layout, defs, shown, activeTab, onActive }: Props) {
             data-pane-id={p}
             className={`panel stack-pane ${folded ? 'folded' : ''} ${dragging === p ? 'dragging' : ''} pane-${p}`}
             aria-label={PANE_LABEL[p]}
+            style={!folded && layout.heights[p] ? { flex: `0 0 ${layout.heights[p]}px` } : undefined}
           >
-            <div className="stack-head">
-              <button
-                className="icon-button pane-grip"
-                onPointerDown={(e) => down(e, p)}
-                onKeyDown={(e) => arrows(e, p, 'ArrowUp', 'ArrowDown')}
-                aria-label={`Move the ${PANE_LABEL[p]} pane (drag, or use the up and down arrow keys)`}
-                title="Drag to move"
-              >
-                <Icon name="grip" />
-              </button>
+            <div
+              className="stack-head"
+              tabIndex={0}
+              onPointerDown={(e) => !(e.target as HTMLElement).closest('button') && down(e, p)}
+              onKeyDown={(e) => e.target === e.currentTarget && arrows(e, p, 'ArrowUp', 'ArrowDown')}
+              aria-label={`${PANE_LABEL[p]} pane. Drag to move it, or use the up and down arrow keys.`}
+              title="Drag to move"
+            >
               <strong>{PANE_LABEL[p]}</strong>
               <span className="controls-gap" />
               <button
@@ -219,6 +229,24 @@ export function PaneHost({ layout, defs, shown, activeTab, onActive }: Props) {
               )}
             </div>
             {!folded && <div className="pane-body">{defs[p].body()}</div>}
+            {!folded && (
+              <div
+                className="pane-resize"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={`Change the height of the ${PANE_LABEL[p]} pane (drag, or use the up and down arrow keys; double-click to reset)`}
+                tabIndex={0}
+                onPointerDown={(e) => startResize(e, p)}
+                onDoubleClick={() => setLayout(withHeight(layout, p, null))}
+                onKeyDown={(e) => {
+                  const by = e.key === 'ArrowUp' ? -24 : e.key === 'ArrowDown' ? 24 : 0;
+                  if (!by) return;
+                  e.preventDefault();
+                  const h = (e.currentTarget.closest('section') as HTMLElement).getBoundingClientRect().height;
+                  setLayout(withHeight(layout, p, h + by));
+                }}
+              />
+            )}
           </section>
         );
       })}
