@@ -1,4 +1,5 @@
 import type { Shell } from '../App';
+import { getPrefs, setPref } from './prefs';
 import type { SectionId, Target } from './sections';
 
 /** Does what a ribbon item or home chip says, from within `section`. */
@@ -16,6 +17,7 @@ export function runTarget(shell: Shell, target: Target, section: SectionId): voi
   else if (target.action === 'buildBook') shell.openBuildBook();
   else if (target.action === 'searchHere') shell.showInAnalysis('database', section);
   else if (target.action === 'engineHere') shell.showInAnalysis('engine', section);
+  else if (target.action === 'annotate') setPref('annotate', !getPrefs().annotate);
   else if (target.action === 'playHere') window.dispatchEvent(new CustomEvent('sq-action', { detail: { id: 'board.playHere', handled: false } }));
   else shell.openBoardSettings();
 }

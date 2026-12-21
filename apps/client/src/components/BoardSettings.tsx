@@ -139,6 +139,14 @@ export function BoardSettings({
           />
           Show coordinates
         </label>
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={prefs.blindfold}
+            onChange={(e) => onChange({ ...prefs, blindfold: e.target.checked })}
+          />
+          Blindfold: hide the pieces
+        </label>
       </div>
     </div>
   );

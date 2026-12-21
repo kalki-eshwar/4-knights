@@ -23,6 +23,7 @@ export type ShellAction =
   | 'searchHere'
   | 'engineHere'
   | 'playHere'
+  | 'annotate'
   | 'buildBook';
 export type ScreenId = Exclude<ModuleId, 'home' | 'soon'>;
 
@@ -131,7 +132,10 @@ export const SECTIONS: Section[] = [
     groups: [
       {
         label: 'Board',
-        items: [m('Analysis board', 'board', 'Variations, annotation, engines, book and database', 'analysis')],
+        items: [
+          m('Analysis board', 'board', 'Variations, engines, book and database', 'analysis'),
+          x('Annotate', 'pen', 'Annotation mode: add symbols, comments and drawings to the game', 'annotate'),
+        ],
       },
       { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search(), engineHere(), playHere()] },
       {

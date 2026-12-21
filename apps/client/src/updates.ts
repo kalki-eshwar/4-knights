@@ -1,11 +1,12 @@
 // Updates: the app itself (desktop; the stores update the phone apps) and
 // content published upstream, such as game collections, opening books and
-// engines. Checked when the app starts and every few hours while it is open
-// (unless "Check for updates automatically" is switched off), and on demand
-// from Settings. With "Install updates automatically" on (the default) a new app version
-// is installed as the app starts, and new versions of books and engines that
-// were already downloaded are fetched in the background. Game collections
-// change the user's database, so those always wait for a click.
+// engines. Looked for when the app starts and every few hours while it is
+// open, and on demand from Settings. With "Install updates automatically" on
+// (the default) a new app version is installed in the background, and new
+// versions of books and engines that were already downloaded are fetched.
+// An installed app update waits for a restart, which the user chooses; the
+// open tabs come back after it. Game collections change the user's database,
+// so those always wait for a click.
 
 import { useSyncExternalStore } from 'react';
 import { call, inDesktopApp, inNativeApp } from './api';
@@ -44,28 +45,26 @@ interface State {
   checkedAt: number;
   error: string | null;
   app: AppUpdate | null;
+  /** A new version that is installed and starts with the next restart. */
+  ready: AppUpdate | null;
   /** Everything upstream offers for this device. */
   content: Offer[];
   /** Content versions installed here, by pack id. */
   installed: Record<string, string>;
   /** Pack id or 'app' while it downloads, with progress 0 to 1 (null when unknown). */
   busy: { id: string; progress: number | null } | null;
-  /** Look for updates by itself, at launch and every few hours. */
-  autoCheck: boolean;
   autoInstall: boolean;
 }
-
-const DAY = 24 * 3600 * 1000;
 
 let state: State = {
   checking: false,
   checkedAt: storageGet('sq.updates.checked', 0),
   error: null,
   app: null,
+  ready: null,
   content: [],
   installed: storageGet('sq.content.installed', {}),
   busy: null,
-  autoCheck: storageGet('sq.updates.autocheck', true),
   autoInstall: storageGet('sq.updates.autoinstall', true),
 };
 const listeners = new Set<() => void>();
@@ -91,6 +90,8 @@ async function checkApp(): Promise<void> {
   if (!inDesktopApp) return;
   const { check } = await import('@tauri-apps/plugin-updater');
   const update = await check();
+  // The version just installed is still "new" to the updater until the restart.
+  if (update && state.ready?.version === update.version) return set({ app: null });
   pendingApp = update;
   set({ app: update ? { version: update.version, notes: update.body ?? '' } : null });
 }
@@ -103,7 +104,7 @@ async function checkContent(): Promise<void> {
 }
 
 /** Looks for updates. Errors are kept for Settings; a quiet failure is fine offline. */
-export async function checkForUpdates(opts: { automatic?: boolean; atLaunch?: boolean } = {}): Promise<void> {
+export async function checkForUpdates(opts: { automatic?: boolean } = {}): Promise<void> {
   if (state.checking || !inNativeApp) return;
   set({ checking: true, error: null });
   const errors: string[] = [];
@@ -111,15 +112,15 @@ export async function checkForUpdates(opts: { automatic?: boolean; atLaunch?: bo
   await checkContent().catch((e) => errors.push(`Content: ${message(e)}`));
   storageSet('sq.updates.checked', Date.now());
   set({ checking: false, checkedAt: Date.now(), error: errors.length ? errors.join(' ') : null });
-  if (opts.automatic && state.autoCheck && state.autoInstall) {
+  if (opts.automatic && state.autoInstall) {
     for (const o of contentDue(state)) {
       // Games change the user's database, so they wait for a click, and so do
       // things never downloaded: updates only, never first installs.
       if (o.kind === 'games' || state.installed[o.id] === undefined) continue;
       await installContent(o).catch(() => undefined);
     }
-    // The app replaces itself as it starts, when a restart costs nothing.
-    if (opts.atLaunch && state.app) await installAppUpdate().catch(() => undefined);
+    // The app is installed in the background; the restart is the user's call.
+    if (state.app && !state.busy) await installAppUpdate().catch(() => undefined);
   }
 }
 
@@ -158,9 +159,10 @@ export async function installContent(offer: Offer): Promise<void> {
   }
 }
 
-/** Downloads the new app and restarts into it. */
+/** Downloads and installs the new app. It starts with the next restart (see `restartApp`). */
 export async function installAppUpdate(): Promise<void> {
-  if (!pendingApp) return;
+  if (!pendingApp || state.busy) return;
+  const offered = state.app;
   set({ busy: { id: 'app', progress: 0 }, error: null });
   let total = 0;
   let done = 0;
@@ -172,19 +174,31 @@ export async function installAppUpdate(): Promise<void> {
         set({ busy: { id: 'app', progress: total ? done / total : null } });
       }
     });
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-    await relaunch();
+    pendingApp = null;
+    set({ busy: null, app: null, ready: offered });
   } catch (e) {
     set({ error: `Update: ${message(e)}`, busy: null });
     throw e;
   }
 }
 
-/** Switches the automatic look for updates on or off. Switched on, it looks at once. */
-export function setAutoCheck(autoCheck: boolean) {
-  storageSet('sq.updates.autocheck', autoCheck);
-  set({ autoCheck });
-  if (autoCheck) void checkForUpdates({ automatic: true });
+let beforeRestart: () => void = () => undefined;
+
+/** The shell says what must be saved before the app restarts (the open tabs). */
+export function onBeforeRestart(fn: () => void) {
+  beforeRestart = fn;
+}
+
+/** Restarts the app, which then runs the version that was installed. */
+export async function restartApp(): Promise<void> {
+  try {
+    beforeRestart();
+    const { relaunch } = await import('@tauri-apps/plugin-process');
+    await relaunch();
+  } catch (e) {
+    set({ error: `Restart: ${message(e)}` });
+    throw e;
+  }
 }
 
 export function setAutoInstall(autoInstall: boolean) {
@@ -199,13 +213,12 @@ let started = false;
 export function checkAtLaunch() {
   if (started) return;
   started = true;
-  const run = (atLaunch: boolean) => {
-    if (!state.autoCheck) return;
-    if (Date.now() - state.checkedAt < (atLaunch ? SIX_HOURS : DAY)) return;
-    void checkForUpdates({ automatic: true, atLaunch });
+  const run = () => {
+    if (Date.now() - state.checkedAt < SIX_HOURS) return;
+    void checkForUpdates({ automatic: true });
   };
-  run(true);
-  window.setInterval(() => run(false), SIX_HOURS);
+  run();
+  window.setInterval(run, SIX_HOURS);
 }
 
 export const useUpdates = () => useSyncExternalStore(subscribe, () => state);

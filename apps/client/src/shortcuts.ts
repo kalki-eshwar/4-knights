@@ -20,10 +20,10 @@ export const ACTIONS: ActionDef[] = [
   { id: 'board.first', label: 'Start of the game', group: 'Board', keys: ['ArrowUp', 'Home'] },
   { id: 'board.last', label: 'End of the game', group: 'Board', keys: ['ArrowDown', 'End'] },
   { id: 'board.flip', label: 'Flip the board', group: 'Board', keys: ['F'] },
-  { id: 'board.blindfold', label: 'Blindfold: hide the pieces', group: 'Board', keys: ['B'] },
   { id: 'board.new', label: 'New board', group: 'Board', keys: ['Mod+N'] },
   { id: 'board.style', label: 'Board and piece style', group: 'Board', keys: ['Mod+Shift+B'] },
   // Notation
+  { id: 'notation.annotate', label: 'Annotation mode on or off', group: 'Notation', keys: ['Mod+Shift+A'] },
   { id: 'notation.draw', label: 'Drawing mode', group: 'Notation', keys: ['D'] },
   { id: 'notation.view', label: 'Switch between notation and scoresheet', group: 'Notation', keys: ['V'] },
   { id: 'notation.delete', label: 'Delete from here', group: 'Notation', keys: ['Delete', 'Backspace'] },
@@ -50,6 +50,9 @@ export const ACTIONS: ActionDef[] = [
   { id: 'db.open', label: 'Open a database', group: 'Games and databases', keys: ['Mod+O'] },
   { id: 'db.new', label: 'New database', group: 'Games and databases', keys: ['Mod+Shift+N'] },
   { id: 'db.search', label: 'Search the database for this position', group: 'Games and databases', keys: ['Mod+F'] },
+  { id: 'game.prev', label: 'Previous game of the list', group: 'Games and databases', keys: ['Mod+Alt+ArrowLeft'] },
+  { id: 'game.next', label: 'Next game of the list', group: 'Games and databases', keys: ['Mod+Alt+ArrowRight'] },
+  { id: 'tab.close', label: 'Close the tab', group: 'Go to', keys: ['Mod+Alt+W'] },
   { id: 'game.review', label: 'Review the game', group: 'Games and databases', keys: ['Alt+R'] },
   // Moving around
   { id: 'nav.home', label: 'Home', group: 'Go to', keys: ['Alt+0'] },

@@ -1,18 +1,20 @@
 // Desktop: the top bar with the section tabs, and the ribbon of tools for
 // the open section.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ModuleId, Shell } from '../App';
+import { usePref } from '../shell/prefs';
 import { runTarget } from '../shell/run';
 import { SECTIONS, type RibbonGroup, type RibbonItem, type SectionId, type Target } from '../shell/sections';
-import { RIcon, SectionMark } from './Art';
-import { Logo } from './Logo';
+import { RIcon } from './Art';
 
 interface Props {
   shell: Shell;
   module: ModuleId;
   section: SectionId | null;
   soon: string | null;
+  /** The tabs, drawn at the left of the bar. */
+  tabBar: ReactNode;
 }
 
 function isCurrent(target: Target, module: ModuleId, soon: string | null): boolean {
@@ -21,40 +23,14 @@ function isCurrent(target: Target, module: ModuleId, soon: string | null): boole
   return false;
 }
 
-export function TopBar({ shell, module, section, soon }: Props) {
+export function TopBar({ shell, module, section, soon, tabBar }: Props) {
   const { db } = shell;
   const open = SECTIONS.find((s) => s.id === section) ?? null;
 
   return (
     <header className={`topbar ${open ? '' : 'compact'}`}>
       <div className="topbar-row">
-        <button
-          className={`brand-button ${module === 'home' ? 'active' : ''}`}
-          onClick={() => shell.go('home')}
-          aria-label="Home"
-          title="Home"
-        >
-          <Logo size={26} />
-          <span className="brand-name">{shell.info?.name ?? '4Knights'}</span>
-        </button>
-
-        {module !== 'home' && (
-        <nav className="section-tabs" aria-label="Sections">
-          {SECTIONS.map((s) => (
-            <button
-              key={s.id}
-              className={`section-tab ${section === s.id ? 'active' : ''}`}
-              onClick={() => shell.go(s.start, s.id)}
-              aria-current={section === s.id ? 'page' : undefined}
-            >
-              <SectionMark id={s.id} size={30} />
-              <span>{s.label}</span>
-            </button>
-          ))}
-        </nav>
-        )}
-
-        <div className="topbar-spacer" />
+        {tabBar}
 
         <button className="db-chip" onClick={() => shell.go('database', 'database')} title={db?.path}>
           <RIcon name="database" size={18} />
@@ -65,14 +41,6 @@ export function TopBar({ shell, module, section, soon }: Props) {
           ) : (
             <span className="muted">No database</span>
           )}
-        </button>
-        <button
-          className={`icon-tool ${module === 'settings' ? 'active' : ''}`}
-          onClick={() => shell.go('settings')}
-          aria-label="Settings"
-          title="Settings"
-        >
-          <RIcon name="cog" size={22} />
         </button>
       </div>
 
@@ -110,8 +78,10 @@ function RibbonButton({
     };
   }, [menu]);
 
+  const annotating = usePref('annotate');
+  const toggle = 'action' in item.target && item.target.action === 'annotate';
   const planned = 'soon' in item.target;
-  const current = !item.menu && isCurrent(item.target, module, soon);
+  const current = !item.menu && (isCurrent(item.target, module, soon) || (toggle && annotating));
   const size = item.small ? 'small' : 'large';
   return (
     <div className={`ribbon-slot ${size}`} ref={box}>
@@ -119,7 +89,8 @@ function RibbonButton({
         className={`ribbon-button ${size} ${current ? 'active' : ''} ${planned ? 'planned' : ''} ${menu ? 'open' : ''}`}
         onClick={() => (item.menu ? setMenu((v) => !v) : runTarget(shell, item.target, section))}
         title={planned ? `${item.hint} (not built yet)` : item.hint}
-        aria-current={current ? 'page' : undefined}
+        aria-current={current && !toggle ? 'page' : undefined}
+        aria-pressed={toggle ? annotating : undefined}
         aria-haspopup={item.menu ? 'menu' : undefined}
         aria-expanded={item.menu ? menu : undefined}
       >

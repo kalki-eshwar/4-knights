@@ -10,6 +10,8 @@ import { useId } from 'react';
 import { KNIGHT_HEAD } from '../logo';
 
 export type SectionKey = 'home' | 'play' | 'analyse' | 'prepare' | 'database';
+/** The tiles on the Home screen: the sections, and Settings and Lichess. */
+export type TileKey = SectionKey | 'settings' | 'lichess';
 
 const LIGHT = '#f4efeb';
 const WARM = '#e08d63';
@@ -28,7 +30,7 @@ function head(cx: number, cy: number, size: number, fill: string, facing: 'left'
   );
 }
 
-function SectionGlyph({ id }: { id: SectionKey }) {
+function SectionGlyph({ id }: { id: TileKey }) {
   switch (id) {
     case 'home':
       return (
@@ -93,11 +95,29 @@ function SectionGlyph({ id }: { id: SectionKey }) {
           {head(50, 31, 17, '#141314')}
         </>
       );
+    case 'settings':
+      // A cog.
+      return (
+        <>
+          <circle cx={50} cy={50} r={16} fill="none" stroke={LIGHT} strokeWidth={5.5} />
+          <path d="M50 18v10M50 72v10M18 50h10M72 50h10M27.5 27.5l7 7M65.500 65.500l7 7M72.500 27.500l-7 7M34.500 65.500l-7 7" stroke={WARM} strokeWidth={6} strokeLinecap="round" />
+          <circle cx={50} cy={50} r={5} fill={WARM} />
+        </>
+      );
+    case 'lichess':
+      // A knight over the globe: games from the web.
+      return (
+        <>
+          <circle cx={50} cy={50} r={29} fill="none" stroke={LIGHT} strokeWidth={5.5} />
+          <path d="M21 50h58M50 21c10 8 14 17 14 29s-4 21-14 29c-10-8-14-17-14-29s4-21 14-29z" fill="none" stroke={LIGHT} strokeOpacity={0.4} strokeWidth={3.5} />
+          {head(50, 52, 26, WARM)}
+        </>
+      );
   }
 }
 
 /** An app-icon tile: dark rounded square, light pieces, a warm accent. */
-export function SectionMark({ id, size = 40 }: { id: SectionKey; size?: number }) {
+export function SectionMark({ id, size = 40 }: { id: TileKey; size?: number }) {
   const gid = `tile${useId().replace(/:/g, '')}`;
   return (
     <svg className="section-mark" width={size} height={size} viewBox="0 0 100 100" aria-hidden>

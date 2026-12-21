@@ -195,14 +195,30 @@ Builds are unsigned until keys are added:
 
 Desktop apps update themselves (Tauri's updater); phones update through the
 stores. Content (game collections, opening books, engines) is downloaded
-separately, so it can change without a new app. With *Check for updates
-automatically* on (the default) both are checked at launch (at most every six
-hours) and every six hours while the app is open; *Check for updates* in
-Settings > Updates (and in About) checks at once. With *Install updates
-automatically* on (the default) a new app version installs as the app starts,
-and new versions of books and engines already downloaded are fetched in the
-background. Game collections change the user's database, so they always wait
-for a click, and nothing is downloaded for the first time unasked.
+separately, so it can change without a new app. Both are checked at launch
+(at most every six hours) and every six hours while the app is open; *Check
+for updates* in Settings > Updates (and in About) checks at once. With
+*Install updates automatically* on (the default) a new app version installs in
+the background and the app offers a restart (it never restarts by itself), and
+new versions of books and engines already downloaded are fetched. The tabs
+are saved before the restart and always come back (`sq.tabs.force`, see
+`App.tsx`), whatever the *Reopen my tabs* setting says. Game collections change
+the user's database, so they always wait for a click, and nothing is
+downloaded for the first time unasked.
+
+### Tabs
+
+`apps/client/src/shell/tabs.ts` holds the plain logic (open, close, reorder,
+step through a list of games, save and restore); `App.tsx` holds the state.
+Home is always the first tab. A screen tab is one per screen; a game tab has
+its own analysis board (`modules/Analysis.tsx`), and "the game on the board"
+for Review, Print, Export and the other screens that work on a game is the game
+tab used last. A game opened from a search keeps the search (not its ids,
+which are read again with `search_games` and `all_ids: true`, at most 100,000)
+so that Previous and Next work, also after a restart. The tabs are saved to
+`sq.tabs` in local storage; a save that does not validate is ignored tab by tab.
+The panes on the right of a game (`components/PaneHost.tsx`,
+`shell/paneLayout.ts`) share one layout for every game.
 
 - **App**: a release (tag `v*`) also publishes `latest.json`, which the app
   reads from `releases/latest/download/latest.json`. The updater only

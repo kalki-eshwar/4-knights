@@ -1,10 +1,10 @@
-// Home: the four working areas. On a desktop each is a card with its tools;
-// on a phone they are large tiles, like an app launcher.
+// Home: six tiles: the four working areas, Settings and Lichess. On a desktop
+// each is a card; on a phone they are large tiles, like an app launcher.
 
 import type { Shell } from '../App';
 import { isMobile } from '../api';
 import { Logo } from '../components/Logo';
-import { RIcon, SectionMark } from '../components/Art';
+import { RIcon, SectionMark, type TileKey } from '../components/Art';
 import { TAGLINE } from '../logo';
 import { SECTIONS } from '../shell/sections';
 import { usePhone } from '../shell/usePhone';
@@ -35,17 +35,29 @@ function DatabaseLine({ shell }: { shell: Shell }) {
   );
 }
 
+interface Tile {
+  id: TileKey;
+  label: string;
+  tagline: string;
+  open: () => void;
+}
+
 export function Home({ shell }: { shell: Shell }) {
   const phone = usePhone();
   const { info } = shell;
+  const tiles: Tile[] = [
+    ...SECTIONS.map((s) => ({ id: s.id as TileKey, label: s.label, tagline: s.tagline, open: () => shell.go(s.start, s.id) })),
+    { id: 'settings', label: 'Settings', tagline: 'Appearance, engines, updates and keyboard shortcuts.', open: () => shell.go('settings') },
+    { id: 'lichess', label: 'Lichess', tagline: "Bring a player's public games from lichess.org into your database.", open: () => shell.go('lichess', 'play') },
+  ];
 
   if (phone) {
     return (
       <div className="page launcher">
         <p className="tagline">{TAGLINE}</p>
         <div className="launcher-grid">
-          {SECTIONS.map((s) => (
-            <button key={s.id} className="launcher-tile" onClick={() => shell.go(s.start, s.id)}>
+          {tiles.map((s) => (
+            <button key={s.id} className="launcher-tile" onClick={s.open}>
               <SectionMark id={s.id} size={72} />
               <strong>{s.label}</strong>
               <span className="muted small">{s.tagline}</span>
@@ -73,9 +85,9 @@ export function Home({ shell }: { shell: Shell }) {
       </div>
 
       <div className="section-cards">
-        {SECTIONS.map((s) => (
+        {tiles.map((s) => (
           <article className="section-card" key={s.id}>
-            <button className="section-card-main" onClick={() => shell.go(s.start, s.id)}>
+            <button className="section-card-main" onClick={s.open}>
               <SectionMark id={s.id} size={64} />
               <span className="section-card-text">
                 <strong>{s.label}</strong>

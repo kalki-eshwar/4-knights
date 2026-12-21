@@ -77,6 +77,8 @@ export interface SearchReport {
   total: number;
   offset: number;
   games: GameHeader[];
+  /** With `all_ids`: every matching game's id, in order (at most 100,000). */
+  ids: number[];
   method: string;
   ms: number;
 }
@@ -215,6 +217,8 @@ export interface Line {
   orientation?: Color;
   /** The whole game as PGN with variations and comments, when the board has them. */
   pgn?: string;
+  /** The move (a node of the game tree; for a plain line, its half-move number) to show first. */
+  cur?: number;
   /** Variations and notes that came with the game (pasted PGN); the board starts from these instead of the plain line. */
   imported?: { tree: import('./shell/gametree').GTree; notes: import('./annotations').Notes };
 }

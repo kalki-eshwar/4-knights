@@ -1,7 +1,7 @@
 // The release notes that travel inside the app: every version's, newest
 // first, so Settings can say what is new offline.
 
-import { newerFirst } from './notesText';
+import { newerFirst } from './markdown';
 
 const files = import.meta.glob('../release-notes/*.md', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 

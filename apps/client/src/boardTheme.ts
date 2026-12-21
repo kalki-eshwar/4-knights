@@ -44,9 +44,11 @@ export interface BoardPrefs {
   coords: boolean;
   /** The piece style (see pieceSets.ts). */
   pieces: string;
+  /** Blindfold: the pieces are hidden on every board (the position editor excepted). */
+  blindfold: boolean;
 }
 
-const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET };
+const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET, blindfold: false };
 
 /** The stored choice. Runs before the app's first render, outside any
  *  error boundary, so a damaged entry must never throw here. */
@@ -58,6 +60,8 @@ export function loadBoardPrefs(): BoardPrefs {
     coords: typeof p.coords === 'boolean' ? p.coords : DEFAULT_PREFS.coords,
     // Choices stored before piece styles existed have none.
     pieces: PIECE_SETS.some((x) => x.id === p.pieces) ? (p.pieces as string) : DEFAULT_PREFS.pieces,
+    // The old switch lived on the analysis board and kept its own entry.
+    blindfold: typeof p.blindfold === 'boolean' ? p.blindfold : storageGet<boolean>('sq.blindfold', false) === true,
   };
 }
 
@@ -84,6 +88,7 @@ export function applyBoardPrefs(prefs: BoardPrefs) {
   }
   root.dataset.board = theme.id;
   root.dataset.coords = prefs.coords ? 'on' : 'off';
+  root.dataset.blindfold = prefs.blindfold ? 'on' : 'off';
   applyPieceImages(root);
   root.dataset.pieces = usablePieceSet(prefs.pieces);
   storageSet('sq.board', prefs);

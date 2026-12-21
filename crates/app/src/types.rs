@@ -158,6 +158,9 @@ pub struct SearchArgs {
     pub sort: Option<String>,
     /// Largest or latest first.
     pub descending: Option<bool>,
+    /// Give the id of every game that matches, in the order asked for, and
+    /// no game headers: for stepping from one game of a search to the next.
+    pub all_ids: Option<bool>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
 }
@@ -231,6 +234,8 @@ pub struct SearchReport {
     pub total: usize,
     pub offset: usize,
     pub games: Vec<HeaderJson>,
+    /// With `all_ids`: every matching game's id, in order; empty otherwise.
+    pub ids: Vec<u32>,
     pub method: String,
     pub ms: f64,
 }

@@ -4792,7 +4792,8 @@ table.stats .bar-cell {
 }
 
 /* Blindfold: the pieces are hidden, the squares and coordinates stay. */
-.board.blindfold .piece:not(.dragging) {
+.board.blindfold .piece:not(.dragging),
+html[data-blindfold='on'] .board:not(.pe-board) .piece:not(.dragging) {
   visibility: hidden;
 }
 
@@ -5376,4 +5377,547 @@ details.release > summary {
 a.button {
   text-decoration: none;
   color: var(--text);
+}
+
+/* Markdown text (the changelog) */
+.markdown {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: 14px 0 6px;
+  line-height: 1.25;
+}
+
+.markdown h2 {
+  font-size: 17px;
+}
+
+.markdown h3 {
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.markdown p {
+  margin: 6px 0;
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 6px 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 5px;
+}
+
+.markdown code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: var(--surface-2);
+  padding: 1px 5px;
+}
+
+.markdown pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  overflow: auto;
+  background: var(--surface-2);
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  margin: 8px 0;
+  padding: 2px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text-2);
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.markdown a {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.modal.changelog {
+  width: min(640px, 100%);
+  height: min(720px, 100%);
+}
+
+.changelog-body {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding-right: 4px;
+}
+
+.changelog-release + .changelog-release {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.changelog-release > h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ==========================================================================
+   Tabs
+   ========================================================================== */
+
+.topbar-row {
+  height: 44px;
+  gap: 8px;
+  padding: 0 12px 0 0;
+}
+
+.tab-bar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The tabs share the width: with many open they shrink (their titles are cut
+   short) instead of running off the edge. */
+.tab-strip {
+  display: flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+  /* Past the point where tabs cannot get narrower, the strip scrolls (with no
+     bar) and keeps the tab in front in view. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 200px;
+  min-width: 38px;
+  padding: 0 8px 0 10px;
+  border-right: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+}
+
+.tab-item > svg {
+  flex: none;
+}
+
+.tab-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tab-item.home {
+  flex: none;
+  padding: 0 14px 0 12px;
+  font-weight: 650;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+
+/* The tab in front stays wide enough to read and to close. */
+.tab-item.active {
+  min-width: 96px;
+  color: var(--text);
+  background: var(--surface-2);
+  font-weight: 650;
+}
+
+.tab-item.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--text);
+}
+
+.tab-item.dragging {
+  opacity: 0.75;
+  background: var(--accent-soft);
+}
+
+.tab-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.tab-item:hover .tab-close,
+.tab-item.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 0.8;
+}
+
+.tab-close:hover {
+  opacity: 1 !important;
+  background: var(--border);
+}
+
+/* Very narrow tabs: the title goes, the close button shows on hover. */
+.tab-item:not(.active):not(.home) {
+  min-width: 34px;
+}
+
+.tab-item:not(.active):not(.home):not(:hover) .tab-close {
+  display: none;
+}
+
+.tab-new {
+  flex: none;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-left: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tab-new:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tab-item:focus-visible,
+.tab-new:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+.tab-peek {
+  position: fixed;
+  z-index: 60;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+.tab-preview {
+  display: grid;
+  gap: 6px;
+}
+
+.tab-preview p {
+  margin: 0;
+}
+
+.tab-preview .preview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tab-preview.game {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.tab-preview .preview-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tab-preview .preview-text strong {
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
+   The panes of a game
+   ========================================================================== */
+
+.side-pane {
+  height: auto;
+  flex: 1 1 auto;
+}
+
+.side-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.side-toolbar-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pane-tabs {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pane-tabs .tab {
+  touch-action: none;
+}
+
+.pane-tabs .tab.dragging {
+  opacity: 0.7;
+  background: var(--accent-soft);
+}
+
+.side-toolbar-tools {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.pane-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 190px;
+  display: grid;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+.pane-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pane-menu-item:hover {
+  background: var(--surface-2);
+}
+
+.side-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stack-pane {
+  flex: 1 1 0;
+  min-height: 90px;
+  padding: 8px 12px 10px;
+  gap: 6px;
+}
+
+.stack-pane.pane-notation {
+  flex-grow: 1.6;
+}
+
+.stack-pane.folded {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.stack-pane.dragging {
+  opacity: 0.7;
+  outline: 2px dashed var(--border);
+}
+
+.stack-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.stack-head strong {
+  font-weight: 650;
+}
+
+.pane-grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+.pane-grip:active {
+  cursor: grabbing;
+}
+
+/* Stepping through the games of a search */
+.list-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.list-count {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.list-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* Filters over the games of a position */
+.games-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+}
+
+.games-filters input,
+.games-filters select {
+  min-width: 0;
+  width: 100%;
+}
+
+.games-sort {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.games-sort select {
+  flex: 1;
+}
+
+/* Whose turn it is (when asked for in Settings) */
+.turn-row {
+  display: flex;
+  justify-content: center;
+  height: 18px;
+  align-items: center;
+}
+
+.turn-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--text-2);
+}
+
+.turn-dot.w {
+  background: #fff;
+}
+
+.turn-dot.b {
+  background: #151416;
+}
+
+/* The game's players */
+.game-players {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.game-players .player {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.game-players .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-2);
+  flex: none;
+}
+
+.game-players .dot.w {
+  background: #fff;
+}
+
+.game-players .dot.b {
+  background: #151416;
+}
+
+.game-result {
+  font-weight: 700;
+  padding: 1px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
 }

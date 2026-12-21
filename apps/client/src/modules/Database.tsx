@@ -9,8 +9,9 @@ import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
 import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
 import { PositionEditor } from '../components/PositionEditor';
+import { SORTS } from '../gameFilters';
 import { describeProgress } from '../importProgress';
-import type { GameHeader, GameJson, ImportProgress, ImportReport, SearchReport } from '../types';
+import type { GameHeader, ImportProgress, ImportReport, SearchReport } from '../types';
 
 interface Filters {
   player: string;
@@ -28,21 +29,6 @@ interface Filters {
   sort: string;
   order: 'asc' | 'desc';
 }
-
-/** How the list can be ordered: the value the app understands, its name, and which way is the first click. */
-const SORTS: { key: string; label: string; first: 'asc' | 'desc' }[] = [
-  { key: '', label: 'Order added', first: 'asc' },
-  { key: 'elo', label: 'Rating (both players)', first: 'desc' },
-  { key: 'white_elo', label: 'White rating', first: 'desc' },
-  { key: 'black_elo', label: 'Black rating', first: 'desc' },
-  { key: 'date', label: 'Date', first: 'desc' },
-  { key: 'moves', label: 'Length', first: 'desc' },
-  { key: 'white', label: 'White', first: 'asc' },
-  { key: 'black', label: 'Black', first: 'asc' },
-  { key: 'event', label: 'Event', first: 'asc' },
-  { key: 'result', label: 'Result', first: 'asc' },
-  { key: 'eco', label: 'ECO', first: 'asc' },
-];
 
 const EMPTY: Filters = {
   player: '',
@@ -151,8 +137,6 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const searched = useRef<Filters>(EMPTY);
   // Only the latest search may change the list.
   const requestSeq = useRef(0);
-  // Only the game clicked last may open, however the loads finish.
-  const openSeq = useRef(0);
 
   // Show the first games whenever a database is opened, with the form
   // cleared so it matches the list.
@@ -237,23 +221,12 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     }
   }
 
-  async function openGame(id: number) {
-    const seq = ++openSeq.current;
-    try {
-      const g = await call<GameJson>('load_game', { id });
-      // Another game was clicked while this one loaded.
-      if (seq !== openSeq.current) return;
-      shell.openInAnalysis({ startFen: g.start_fen, moves: g.moves, header: g.header });
-      if (g.truncated) {
-        shell.notify(
-          `Game ${id} has an unreadable or illegal move after move ${Math.floor(g.moves.length / 2) + 1}; ` +
-            'it opens up to there.',
-          'info',
-        );
-      }
-    } catch (e) {
-      if (seq === openSeq.current) shell.notify((e as Error).message, 'error');
-    }
+  /** Opens a game of the list in a new tab; the tab steps through the games of this search. */
+  function openGame(id: number) {
+    const f = searched.current;
+    // Paging is not part of the search: the tab reads all the games of it.
+    const { offset: _offset, limit: _limit, ...query } = args(f, 0);
+    void shell.openGameFrom(id, { query, fen: f.fen.trim() || undefined, label: 'Search results' });
   }
 
   function rowKey(e: KeyboardEvent<HTMLTableRowElement>, id: number) {

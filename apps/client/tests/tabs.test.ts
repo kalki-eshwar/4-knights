@@ -1,0 +1,157 @@
+// The tab list: opening, closing, stepping through a list of games, and
+// what is saved for the next start (a damaged save must never open a broken tab).
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { fromMoves } from '../src/shell/gametree';
+import {
+  HOME_ID,
+  MAX_SAVED,
+  afterClose,
+  homeTab,
+  indexInList,
+  moveTab,
+  lastGameTab,
+  restoreTabs,
+  saveTabs,
+  stepIndex,
+  tabTitle,
+  validTree,
+  withTab,
+  withoutTab,
+  type Tab,
+} from '../src/shell/tabs';
+import type { MoveJson } from '../src/types';
+
+const mv = (uci: string): MoveJson => ({ uci, san: uci, fen: `fen after ${uci}`, ...({} as object) }) as MoveJson;
+const game = (id: string, white = 'A', black = 'B'): Tab => {
+  const tree = fromMoves([mv('e2e4'), mv('e7e5')]);
+  return {
+    id,
+    kind: 'game',
+    version: 1,
+    line: { startFen: 'start', moves: [] },
+    snap: {
+      startFen: 'start',
+      tree,
+      notes: {},
+      cur: 2,
+      fen: 'x',
+      plies: 2,
+      header: { id: 7, white, black, white_elo: null, black_elo: null, event: '?', site: '?', date: '?', round: null, result: '1-0', eco: null, plies: 2 },
+      orientation: 'w',
+    },
+  };
+};
+const screen = (m: string): Tab => ({ id: `screen:${m}`, kind: 'screen', module: m, section: 'database' });
+const SCREENS = ['database', 'settings', 'play'];
+const SECTIONS = ['play', 'analyse', 'prepare', 'database'];
+
+describe('tabs', () => {
+  test('a screen is opened once, games always', () => {
+    let tabs = [homeTab()];
+    tabs = withTab(tabs, screen('database'));
+    tabs = withTab(tabs, screen('database'));
+    tabs = withTab(tabs, game('g1'));
+    tabs = withTab(tabs, game('g2'));
+    assert.deepEqual(tabs.map((t) => t.id), [HOME_ID, 'screen:database', 'g1', 'g2']);
+  });
+
+  test('closing shows the tab to the right, else the left; Home stays', () => {
+    const tabs = [homeTab(), game('a'), game('b'), game('c')];
+    assert.equal(afterClose(tabs, 'b', 'b'), 'c');
+    assert.equal(afterClose(tabs, 'c', 'c'), 'b');
+    assert.equal(afterClose(tabs, 'a', 'c'), 'a');
+    assert.equal(afterClose([homeTab(), game('a')], 'a', 'a'), HOME_ID);
+    assert.equal(withoutTab(tabs, HOME_ID).length, 4);
+    assert.deepEqual(withoutTab(tabs, 'b').map((t) => t.id), [HOME_ID, 'a', 'c']);
+  });
+
+  test('tabs can be reordered, but Home stays first', () => {
+    const tabs = [homeTab(), game('a'), game('b'), game('c')];
+    assert.deepEqual(moveTab(tabs, 'c', 1).map((t) => t.id), [HOME_ID, 'c', 'a', 'b']);
+    assert.deepEqual(moveTab(tabs, 'a', 3).map((t) => t.id), [HOME_ID, 'b', 'c', 'a']);
+    assert.deepEqual(moveTab(tabs, 'b', 0).map((t) => t.id), [HOME_ID, 'b', 'a', 'c']);
+    assert.deepEqual(moveTab(tabs, 'a', 99).map((t) => t.id), [HOME_ID, 'b', 'c', 'a']);
+    assert.equal(moveTab(tabs, HOME_ID, 2), tabs);
+    assert.equal(moveTab(tabs, 'zzz', 2), tabs);
+    assert.equal(moveTab(tabs, 'b', 2), tabs);
+  });
+
+  test('the game on the board is the last one used, else the last open', () => {
+    const tabs = [homeTab(), game('a'), screen('settings'), game('b')];
+    assert.equal(lastGameTab(tabs, 'a')?.id, 'a');
+    assert.equal(lastGameTab(tabs, 'gone')?.id, 'b');
+    assert.equal(lastGameTab([homeTab(), screen('play')], null), null);
+  });
+
+  test('stepping through a list of games', () => {
+    const list = { ids: [10, 20, 30], index: 1, total: 3 };
+    assert.equal(stepIndex(list, 1), 2);
+    assert.equal(stepIndex(list, -1), 0);
+    assert.equal(stepIndex({ ...list, index: 2 }, 1), null);
+    assert.equal(stepIndex({ ...list, index: 0 }, -1), null);
+    assert.equal(stepIndex({ ids: null, index: -1, total: 3 }, 1), null);
+    assert.equal(stepIndex({ ids: [1], index: -1, total: 1 }, 1), null);
+    assert.equal(indexInList([5, 6, 7], 7), 2);
+    assert.equal(indexInList([5, 6, 7], 6, 1), 1);
+    assert.equal(indexInList([5, 6, 7], 9), -1);
+    assert.equal(indexInList([5, 6, 7], undefined), -1);
+  });
+
+  test('titles', () => {
+    const label = (m: string) => m.toUpperCase();
+    assert.equal(tabTitle(homeTab(), label), 'Home');
+    assert.equal(tabTitle(screen('play'), label), 'PLAY');
+    assert.equal(tabTitle(game('g', 'Carlsen', 'Nepo'), label), 'Carlsen – Nepo');
+    assert.equal(tabTitle({ id: 'x', kind: 'game', line: { startFen: 's', moves: [] } }, label), 'Analysis board');
+  });
+
+  test('saved tabs read back the same, with their search but not their ids', () => {
+    const g = game('g1');
+    g.list = { query: { player: 'Carlsen' }, fen: 'f', label: 'l', dbPath: '/db', ids: [1, 2, 3], index: 1, total: 3 };
+    const saved = JSON.parse(JSON.stringify(saveTabs([homeTab(), screen('database'), g], 'g1')));
+    assert.equal(saved.tabs.length, 2);
+    assert.equal(saved.tabs[1].list.ids, undefined);
+    const back = restoreTabs(saved, SCREENS, SECTIONS)!;
+    assert.deepEqual(back.tabs.map((t) => t.id), [HOME_ID, 'screen:database', 'g1']);
+    assert.equal(back.active, 'g1');
+    const t = back.tabs[2];
+    assert.equal(t.line!.cur, 2);
+    assert.equal(t.line!.imported!.tree.nodes.length, 3);
+    assert.equal(t.line!.header!.white, 'A');
+    assert.deepEqual(t.list, { query: { player: 'Carlsen' }, fen: 'f', label: 'l', dbPath: '/db', ids: null, index: 1, total: 3 });
+  });
+
+  test('damaged saves open nothing broken', () => {
+    assert.equal(restoreTabs(null, SCREENS, SECTIONS), null);
+    assert.equal(restoreTabs({ v: 2, tabs: [] }, SCREENS, SECTIONS), null);
+    const saved = JSON.parse(JSON.stringify(saveTabs([homeTab(), screen('play'), game('g1'), game('g2')], 'g2')));
+    saved.tabs[0].module = 'a-screen-that-is-gone';
+    saved.tabs[1].game.tree.nodes[1].parent = 99;
+    saved.tabs[2].game.cur = 500;
+    saved.active = 'nope';
+    const back = restoreTabs(saved, SCREENS, SECTIONS)!;
+    assert.deepEqual(back.tabs.map((t) => t.id), [HOME_ID, 'g2']);
+    assert.equal(back.tabs[1].line!.cur, 0);
+    assert.equal(back.active, HOME_ID);
+    assert.deepEqual(restoreTabs({ v: 1, active: 'x', tabs: [{ id: 'home', kind: 'screen', module: 'play' }] }, SCREENS, SECTIONS)!.tabs.map((t) => t.id), [HOME_ID]);
+  });
+
+  test('a game tree must be linked both ways', () => {
+    assert.equal(validTree(fromMoves([mv('e2e4')])), true);
+    assert.equal(validTree({ nodes: [] }), false);
+    assert.equal(validTree({ nodes: [{ id: 0, move: null, parent: -1, children: [1] }] }), false);
+    const t = fromMoves([mv('e2e4'), mv('e7e5')]);
+    t.nodes[1].children = [];
+    assert.equal(validTree(t), false);
+  });
+
+  test('only the newest tabs are kept, and the active one stays', () => {
+    const many = [homeTab(), ...Array.from({ length: MAX_SAVED + 5 }, (_, i) => game(`g${i}`))];
+    const saved = saveTabs(many, 'g0');
+    assert.equal(saved.tabs.length, MAX_SAVED);
+    assert.ok(saved.tabs.some((t) => t.id === 'g0'));
+    assert.ok(saved.tabs.some((t) => t.id === `g${MAX_SAVED + 4}`));
+  });
+});

@@ -5,16 +5,16 @@
 import type { Shell, Theme } from '../App';
 import { useEffect, useRef, useState } from 'react';
 import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
-import { storageSet } from '../chess';
+import { storageGet, storageSet } from '../chess';
+import { setPref, usePref } from '../shell/prefs';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { Icon } from '../components/Icon';
 import { Switch } from '../components/Switch';
 import { ShortcutSettings } from '../components/ShortcutSettings';
-import { checkForUpdates, contentDue, installAppUpdate, installContent, setAutoCheck, setAutoInstall, useUpdates, type Offer } from '../updates';
+import { checkForUpdates, contentDue, installAppUpdate, installContent, restartApp, setAutoInstall, useUpdates, type Offer } from '../updates';
 import { ExternalLink } from '../components/ExternalLink';
-import { ReleaseNotes } from '../components/ReleaseNotes';
-import { RELEASES } from '../releaseNotes';
+import { Markdown } from '../components/Markdown';
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: 'system', label: 'Automatic' },
@@ -27,7 +27,7 @@ type Group = 'appearance' | 'engines' | 'updates' | 'about';
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
   const updates = useUpdates();
-  const waiting = (updates.app ? 1 : 0) + contentDue(updates).length;
+  const waiting = (updates.app || updates.ready ? 1 : 0) + contentDue(updates).length;
   const groups: { id: Group; label: string; badge?: number; hidden?: boolean }[] = [
     { id: 'appearance', label: 'General' },
     { id: 'engines', label: 'Engines' },
@@ -74,6 +74,9 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 
 function Appearance({ shell }: { shell: Shell }) {
   const [shortcuts, setShortcuts] = useState(false);
+  const [restore, setRestore] = useState(() => storageGet<boolean>('sq.tabs.restore', true));
+  const turnDot = usePref('turnDot');
+  const notationView = usePref('notationView');
   return (
     <>
     <div className="settings-card">
@@ -87,10 +90,35 @@ function Appearance({ shell }: { shell: Shell }) {
           ))}
         </div>
       </Row>
-      <Row title="Board and pieces" hint="Square colours, piece style and coordinates.">
+      <Row title="Board and pieces" hint="Square colours, piece style, coordinates and blindfold.">
         <button className="button" onClick={shell.openBoardSettings}>
           <RIcon name="palette" size={18} /> Change
         </button>
+      </Row>
+      <Row title="Show whose turn it is" hint="A white or black circle above the board.">
+        <Switch on={turnDot} onChange={(on) => setPref('turnDot', on)} label="Show whose turn it is" />
+      </Row>
+      <Row title="Notation view" hint="How the moves of a game are written: as running text, or as a scoresheet with a line for each move.">
+        <div className="segmented small" role="radiogroup" aria-label="Notation view">
+          {(['moves', 'sheet'] as const).map((v) => (
+            <button key={v} role="radio" aria-checked={notationView === v} className={notationView === v ? 'active' : ''} onClick={() => setPref('notationView', v)}>
+              {v === 'moves' ? 'Notation' : 'Scoresheet'}
+            </button>
+          ))}
+        </div>
+      </Row>
+    </div>
+    <div className="settings-card">
+      <h2>Tabs</h2>
+      <Row title="Reopen my tabs when 4Knights starts" hint="The games and screens that were open come back as they were, with their variations and notes. After an update restart they always come back.">
+        <Switch
+          on={restore}
+          onChange={(on) => {
+            setRestore(on);
+            storageSet('sq.tabs.restore', on);
+          }}
+          label="Reopen my tabs when 4Knights starts"
+        />
       </Row>
     </div>
       {!isMobile && (
@@ -192,28 +220,43 @@ function Updates() {
       <div className="settings-card">
         <h2>Updates</h2>
         <Row
-          title="Check for updates automatically"
-          hint="Looks when 4Knights starts and every few hours while it is open. Switched off, it only looks when you press Check for updates."
-        >
-          <Switch on={u.autoCheck} onChange={setAutoCheck} label="Check for updates automatically" />
-        </Row>
-        <Row
           title="Install updates automatically"
           hint={
             inDesktopApp
-              ? 'Installs a new version of the app as it starts, and keeps the books and engines you have downloaded up to date. Game collections always wait for you.'
-              : 'Keeps the books and engines you have downloaded up to date. Game collections always wait for you.'
+              ? '4Knights looks for updates when it starts and every few hours. Switched on, a new version of the app installs in the background, and the books and engines you have downloaded stay up to date. You choose when to restart; the tabs come back. Game collections always wait for you.'
+              : '4Knights looks for updates when it starts and every few hours. Switched on, the books and engines you have downloaded stay up to date. Game collections always wait for you.'
           }
         >
-          <Switch on={u.autoCheck && u.autoInstall} onChange={setAutoInstall} label="Install updates automatically" disabled={!u.autoCheck} />
+          <Switch on={u.autoInstall} onChange={setAutoInstall} label="Install updates automatically" />
         </Row>
         <Row
-          title={inDesktopApp ? (u.app ? `4Knights ${u.app.version} is available` : 'The app is up to date') : 'The app'}
-          hint={inDesktopApp ? (u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.') : 'This app updates through the store.'}
+          title={
+            inDesktopApp
+              ? u.ready
+                ? `4Knights ${u.ready.version} is installed`
+                : u.app
+                  ? `4Knights ${u.app.version} is available`
+                  : 'The app is up to date'
+              : 'The app'
+          }
+          hint={
+            inDesktopApp
+              ? u.ready
+                ? 'Restart to start using it. Your tabs reopen as they are.'
+                : u.checkedAt
+                  ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.`
+                  : 'Not checked yet.'
+              : 'This app updates through the store.'
+          }
         >
-          {inDesktopApp && u.app && (
+          {inDesktopApp && u.ready && (
+            <button className="button primary" onClick={() => void restartApp().catch(() => undefined)}>
+              Restart now
+            </button>
+          )}
+          {inDesktopApp && !u.ready && u.app && (
             <button className="button primary" disabled={!!u.busy} onClick={() => void installAppUpdate().catch(() => undefined)}>
-              {u.busy?.id === 'app' ? `Downloading…${percent('app')}` : 'Install and restart'}
+              {u.busy?.id === 'app' ? `Downloading…${percent('app')}` : 'Install'}
             </button>
           )}
           <button className="button" disabled={u.checking || !!u.busy} onClick={() => void checkForUpdates()}>
@@ -223,10 +266,10 @@ function Updates() {
         {u.error && <p className="settings-error">{u.error}</p>}
       </div>
 
-      {inDesktopApp && u.app && (
+      {inDesktopApp && (u.ready ?? u.app) && (
         <div className="settings-card">
-          <h2>What is new in {u.app.version}</h2>
-          {u.app.notes.trim() ? <ReleaseNotes markdown={u.app.notes} /> : <p className="muted settings-empty">This version came without release notes.</p>}
+          <h2>What is new in {(u.ready ?? u.app)!.version}</h2>
+          {(u.ready ?? u.app)!.notes.trim() ? <Markdown text={(u.ready ?? u.app)!.notes} /> : <p className="muted settings-empty">This version came without release notes.</p>}
         </div>
       )}
 
@@ -262,12 +305,26 @@ function About({ shell }: { shell: Shell }) {
             </button>
           )}
         </Row>
+        <Row title="Changelog" hint="What changed in every version.">
+          <button className="button" onClick={shell.openChangelog}>
+            View changelog
+          </button>
+        </Row>
         {inDesktopApp && (
-          <Row title={u.app ? `4Knights ${u.app.version} is available` : 'Up to date'} hint={u.error ?? (u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.')}>
-            {u.app && (
-              <button className="button primary" disabled={!!u.busy} onClick={() => void installAppUpdate().catch(() => undefined)}>
-                {u.busy?.id === 'app' ? 'Downloading…' : 'Install and restart'}
+          <Row
+            title={u.ready ? `4Knights ${u.ready.version} is installed` : u.app ? `4Knights ${u.app.version} is available` : 'Up to date'}
+            hint={u.error ?? (u.ready ? 'Restart to start using it. Your tabs reopen as they are.' : u.checkedAt ? `Last checked ${new Date(u.checkedAt).toLocaleString()}.` : 'Not checked yet.')}
+          >
+            {u.ready ? (
+              <button className="button primary" onClick={() => void restartApp().catch(() => undefined)}>
+                Restart now
               </button>
+            ) : (
+              u.app && (
+                <button className="button primary" disabled={!!u.busy} onClick={() => void installAppUpdate().catch(() => undefined)}>
+                  {u.busy?.id === 'app' ? 'Downloading…' : 'Install'}
+                </button>
+              )
             )}
           </Row>
         )}
@@ -289,19 +346,6 @@ function About({ shell }: { shell: Shell }) {
         </Row>
       </div>
 
-      <div className="settings-card">
-        <h2>Release notes</h2>
-        {RELEASES.length === 0 && <p className="muted settings-empty">There are no release notes in this build.</p>}
-        {RELEASES.map((r, i) => (
-          <details key={r.version} className="release" open={r.version === version || (i === 0 && !RELEASES.some((x) => x.version === version))}>
-            <summary>
-              <strong>{r.version}</strong>
-              {r.version === version && <span className="badge">Installed</span>}
-            </summary>
-            <ReleaseNotes markdown={r.notes} />
-          </details>
-        ))}
-      </div>
     </>
   );
 }

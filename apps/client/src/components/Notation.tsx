@@ -177,6 +177,8 @@ interface EditorProps {
   setPen: (on: boolean) => void;
   penColor: ShapeColor;
   setPenColor: (c: ShapeColor) => void;
+  /** Annotation mode: symbols, drawing and comments are shown only then. */
+  annotate: boolean;
 }
 
 const MOVE_SYMBOLS = SYMBOLS.filter((s) => s.nag <= 6);
@@ -184,7 +186,7 @@ const POSITION_SYMBOLS = SYMBOLS.filter((s) => s.nag > 6);
 const COLOR_NAME = { G: 'Green', R: 'Red', B: 'Blue', Y: 'Yellow' } as const;
 
 /** The symbols, comment, drawing tools and variation controls for the move the board is on. */
-export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, pen, setPen, penColor, setPenColor }: EditorProps) {
+export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, pen, setPen, penColor, setPenColor, annotate }: EditorProps) {
   const key = keyOf(tree, current);
   const note = notes[key] ?? EMPTY_NOTE;
   const onMove = current !== 0;
@@ -227,6 +229,8 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
   const chosen = POSITION_SYMBOLS.find((s) => s.id === note.symbol);
   return (
     <div className="note-editor">
+      {annotate && (
+      <>
       <div className="note-line">
         <div className="note-symbols" role="group" aria-label="Move symbols">
           {MOVE_SYMBOLS.map((s) => button(s, !onMove))}
@@ -290,6 +294,8 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
         aria-label="Comment"
         rows={1}
       />
+      </>
+      )}
       <div className="note-actions">
         {onMove && !isMain(tree, current) && (
           <button className="button ghost small" onClick={onPromote} title="Make this variation the main line">

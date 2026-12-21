@@ -31,7 +31,11 @@ export type IconName =
   | 'check'
   | 'x'
   | 'copy'
-  | 'palette';
+  | 'palette'
+  | 'grip'
+  | 'chevron-up'
+  | 'chevron-down'
+  | 'layers';
 
 const PATHS: Record<IconName, string> = {
   home: 'M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10',
@@ -66,6 +70,10 @@ const PATHS: Record<IconName, string> = {
   eyeoff: 'M3 3l18 18M10.6 6a9.6 9.6 0 0 1 1.4-.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3.2 4M6.3 7.6A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a9.4 9.4 0 0 0 3.4-.7M9.9 9.9a2.5 2.5 0 0 0 3.2 3.2',
   palette:
     'M12 3a9 9 0 0 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.9-.7-1.3-.7-2.1 0-.8.7-1.4 1.5-1.4H17a4 4 0 0 0 4-4c0-5-4-8.9-9-8.9ZM7.5 11.5h.01M10 7.5h.01M14.5 7.5h.01M17 11h.01',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  'chevron-up': 'M6 15l6-6 6 6',
+  'chevron-down': 'M6 9l6 6 6-6',
+  layers: 'M3 8l9-5 9 5-9 5zM3 13l9 5 9-5',
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

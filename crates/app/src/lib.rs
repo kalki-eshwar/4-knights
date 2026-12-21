@@ -47,6 +47,10 @@ const LONG_TASKS: [&str; 3] = ["importing games", "exporting games", "looking fo
 /// game of a big database takes seconds, not minutes.
 const SHORT_WAIT: Duration = Duration::from_secs(60);
 
+/// The most game ids `search_games` gives for `all_ids`: enough to step through,
+/// small enough to send.
+const ALL_IDS_CAP: usize = 100_000;
+
 /// The application state, shared by every thread that runs commands.
 ///
 /// Locks are taken in this order, never the other way round:
@@ -1175,6 +1179,7 @@ impl App {
         };
         let sort = a.sort.as_deref().unwrap_or("").parse::<SortBy>()?;
         let descending = a.descending.unwrap_or(false);
+        let all_ids = a.all_ids.unwrap_or(false);
         let limit = a.limit.unwrap_or(100).min(1000);
         let offset = a.offset.unwrap_or(0);
         let query = Query {
@@ -1194,19 +1199,31 @@ impl App {
             // In the order they were added, oldest first, the first page is all
             // that is needed; in any other, every match must be known to find the
             // ones that come first.
-            limit: (sort == SortBy::Id && !descending).then(|| offset.saturating_add(limit)),
+            limit: (sort == SortBy::Id && !descending && !all_ids)
+                .then(|| offset.saturating_add(limit)),
         };
         self.with_db("searching games", |db| {
             let started = Instant::now();
             let mut r = db.search(&query).map_err(|e| e.to_string())?;
             db.sort_ids(&mut r.ids, sort, descending)
                 .map_err(|e| e.to_string())?;
-            let page: Vec<u32> = r.ids.iter().skip(offset).take(limit).copied().collect();
+            let page: Vec<u32> = if all_ids {
+                Vec::new()
+            } else {
+                r.ids.iter().skip(offset).take(limit).copied().collect()
+            };
             let games = db.headers(&page).map_err(|e| e.to_string())?;
             Ok(SearchReport {
                 total: r.total,
                 offset,
                 games: games.into_iter().map(HeaderJson::from).collect(),
+                ids: if all_ids {
+                    let mut ids = r.ids;
+                    ids.truncate(ALL_IDS_CAP);
+                    ids
+                } else {
+                    Vec::new()
+                },
                 method: match r.method {
                     SearchMethod::Headers => "headers",
                     SearchMethod::PositionIndex => "position index",
