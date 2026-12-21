@@ -69,12 +69,14 @@ const Option& OptionsMap::operator[](const std::string& name) const {
 void OptionsMap::add(const std::string& name, const Option& option) {
     if (!options_map.count(name))
     {
-        static usize insert_order = 0;
-
         options_map[name] = option;
 
         options_map[name].parent = this;
-        options_map[name].idx    = insert_order++;
+        // 4Knights: the place in this map, not in a counter for the whole
+        // program. With a program-wide counter, an engine started a second
+        // time in one process numbered its options from where the first
+        // left off, and `uci` then listed none of them.
+        options_map[name].idx = options_map.size() - 1;
     }
     else
     {

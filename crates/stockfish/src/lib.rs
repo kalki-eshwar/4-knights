@@ -249,7 +249,17 @@ mod tests {
         );
         drop(engine);
         // It can be started again afterwards.
-        let (again, _rx) = Stockfish::start().expect("restart");
+        let (again, rx) = Stockfish::start().expect("restart");
+        again.send("uci");
+        let hello = lines_until(&rx, "uciok", Duration::from_secs(20));
+        for name in ["Hash", "Threads", "MultiPV"] {
+            assert!(
+                hello
+                    .iter()
+                    .any(|l| l.starts_with(&format!("option name {name} "))),
+                "a restarted engine lacks {name}: {hello:?}"
+            );
+        }
         drop(again);
     }
 }

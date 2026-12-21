@@ -15,8 +15,6 @@ interface State {
   shown: string[];
   /** Candidate lines asked of an external engine. */
   lines: number;
-  /** Seconds the analysis board thinks per position before it settles. */
-  think: number;
   /** Options chosen on the engine settings screen, by engine path ('' is the built-in engine). */
   options: Record<string, Record<string, string>>;
 }
@@ -29,7 +27,6 @@ let state: State = {
   use: storageGet('sq.engine.use', STOCKFISH),
   shown: [],
   lines: storageGet('sq.engine.lines', 1),
-  think: storageGet('sq.engine.think', 0),
   options: storageGet('sq.engine.opts', {}),
 };
 state.shown = storageGet<string[] | null>('sq.engine.shown', null) ?? [state.use];
@@ -40,13 +37,6 @@ if (!storageGet('sq.engine.sf19', false)) {
   storageSet('sq.engine.sf19', true);
 }
 if (state.shown.length === 0) state.shown = [state.use];
-// Once: the old default of 2.5 seconds ended every analysis there, with the
-// depth stuck; the default now is to go on until the position changes.
-if (!storageGet('sq.engine.think2', false)) {
-  if (state.think === 2.5) state.think = 0;
-  storageSet('sq.engine.think2', true);
-  storageSet('sq.engine.think', state.think);
-}
 const listeners = new Set<() => void>();
 
 function set(next: Partial<State>) {
@@ -57,7 +47,6 @@ function set(next: Partial<State>) {
   storageSet('sq.engines', state.engines);
   storageSet('sq.engine.use', state.use);
   storageSet('sq.engine.lines', state.lines);
-  storageSet('sq.engine.think', state.think);
   storageSet('sq.engine.opts', state.options);
   listeners.forEach((l) => l());
 }
@@ -106,7 +95,6 @@ export function useEngines() {
     toggleShown: (path: string) =>
       set({ shown: state.shown.includes(path) ? state.shown.filter((p) => p !== path) : [...state.shown, path] }),
     setLines: (lines: number) => set({ lines }),
-    setThink: (think: number) => set({ think }),
     setOption: (path: string, name: string, value: string) =>
       set({ options: { ...state.options, [path]: { ...(state.options[path] ?? {}), [name]: value } } }),
     resetOptions: (path: string) => {
@@ -141,10 +129,6 @@ export function thinkSteps(totalMs: number, first = 200): number[] {
   steps.push(total);
   return steps;
 }
-
-/** The think times to choose from, in seconds; 0 is no limit. */
-export const THINK_TIMES = [0, 1, 2.5, 10, 30, 60, 300];
-export const thinkLabel = (n: number): string => (n === 0 ? 'No limit' : n >= 60 ? `${n / 60} min` : `${n} s`);
 
 /** The longest single search asked of an engine (the app allows 30 s at most). */
 const LONGEST_STEP_MS = 30_000;

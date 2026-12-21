@@ -88,6 +88,13 @@ pub struct EndGameArgs {
     pub side: Option<String>,
 }
 
+/// The sign-in to wait for: its `state` and how long to wait.
+#[derive(Deserialize)]
+pub struct OauthWaitArgs {
+    pub state: String,
+    pub seconds: Option<u64>,
+}
+
 /// Which analysis's progress to read.
 #[derive(Deserialize)]
 pub struct ProgressArgs {

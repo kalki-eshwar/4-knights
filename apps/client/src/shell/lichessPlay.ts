@@ -1,8 +1,8 @@
 // Playing on lichess.org from the app, through the Board API
-// (https://lichess.org/api#tag/Board). It needs a personal access token with
-// the "Play games with the board API" permission, which the user makes on
-// lichess.org and pastes in; the token is kept on this device and sent only
-// to lichess.org.
+// (https://lichess.org/api#tag/Board). It needs an access token with the
+// "Play games with the board API" permission. The person gets one by signing
+// in with Lichess (shell/lichessAuth.ts), or by pasting a personal token;
+// either way it is kept on this device and sent only to lichess.org.
 
 import { storageGet, storageSet } from '../chess';
 import type { Color } from '../types';
@@ -49,8 +49,8 @@ async function request(token: string, path: string, init: RequestInit = {}): Pro
     if ((e as Error).name === 'AbortError') throw e;
     throw new Error('Could not reach lichess.org. Check the internet connection.');
   }
-  if (r.status === 401) throw new AuthError('Lichess did not accept that token. Make a new one and paste it in.');
-  if (r.status === 403) throw new AuthError('That token does not allow playing. Make a new one with the permissions the link asks for.');
+  if (r.status === 401) throw new AuthError('Lichess did not accept the sign-in any more. Sign in again.');
+  if (r.status === 403) throw new AuthError('That sign-in does not allow playing. Sign in again and allow everything it asks for.');
   if (!r.ok) throw new Error(await words(r));
   return r;
 }

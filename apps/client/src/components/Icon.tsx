@@ -32,6 +32,10 @@ export type IconName =
   | 'x'
   | 'copy'
   | 'filter'
+  | 'pause'
+  | 'resume'
+  | 'lock'
+  | 'unlock'
   | 'palette'
   | 'grip'
   | 'chevron-up'
@@ -71,6 +75,10 @@ const PATHS: Record<IconName, string> = {
   eyeoff: 'M3 3l18 18M10.6 6a9.6 9.6 0 0 1 1.4-.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3.2 4M6.3 7.6A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a9.4 9.4 0 0 0 3.4-.7M9.9 9.9a2.5 2.5 0 0 0 3.2 3.2',
   palette:
     'M12 3a9 9 0 0 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.9-.7-1.3-.7-2.1 0-.8.7-1.4 1.5-1.4H17a4 4 0 0 0 4-4c0-5-4-8.9-9-8.9ZM7.5 11.5h.01M10 7.5h.01M14.5 7.5h.01M17 11h.01',
+  pause: 'M8 5v14M16 5v14',
+  resume: 'M7 4.5v15l12-7.5L7 4.5Z',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+  unlock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2',
   filter: 'M4 5h16l-6 7.5V19l-4 2v-8.5L4 5Z',
   grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   'chevron-up': 'M6 15l6-6 6 6',

@@ -1,10 +1,9 @@
-// Everything about how the engine analyses, in a dialog: how long it thinks,
-// how many lines it shows, which engines run, and each engine's own options
+// Everything about how the engine analyses, in a dialog: how many lines it shows, which engines run, and each engine's own options
 // (threads, hash, tablebases…).
 
 import { useState } from 'react';
 import type { Shell } from '../App';
-import { STOCKFISH, THINK_TIMES, engineUsable, thinkLabel, useEngines } from '../engines';
+import { STOCKFISH, engineUsable, useEngines } from '../engines';
 import { EngineSettings } from './EngineSettings';
 import { Modal } from './Modal';
 import { Switch } from './Switch';
@@ -47,19 +46,6 @@ export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => 
     >
       <section className="dialog-section">
         <h3>Analysis</h3>
-        <label className="field-row">
-          <span>
-            Think time
-            <small className="muted">How long the engine looks at each position. With no limit it keeps going deeper until you move.</small>
-          </span>
-          <select aria-label="Think time" value={store.think} onChange={(e) => store.setThink(Number(e.target.value))}>
-            {THINK_TIMES.map((n) => (
-              <option key={n} value={n}>
-                {thinkLabel(n)}
-              </option>
-            ))}
-          </select>
-        </label>
         <label className="field-row">
           <span>
             Lines

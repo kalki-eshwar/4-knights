@@ -4,6 +4,7 @@
 //! interface behaves the same in the desktop window and in a browser.
 //! Positions travel as FEN and moves as UCI strings.
 
+mod oauth;
 mod puzzles;
 mod types;
 mod uci;
@@ -73,6 +74,10 @@ pub struct App {
     /// What each running analysis has found so far (by the same key), with
     /// the position it is of, read by `analysis_progress`.
     progress: Mutex<HashMap<String, (String, AnalysisJson)>>,
+    /// The address "Sign in with Lichess" comes back to, while one is open.
+    oauth: Mutex<Option<std::net::TcpListener>>,
+    /// Set to end the wait for that sign-in.
+    oauth_cancel: AtomicBool,
     /// How far the import in progress has got, read by `import_progress`
     /// while the import itself holds the database.
     import: Mutex<ImportProgress>,
@@ -618,6 +623,10 @@ impl App {
             }
             "analyse" => to_json(self.analyse(parse(args)?)?),
             "analysis_progress" => to_json(self.analysis_progress(parse(args)?)),
+            "stop_analysis" => to_json(self.stop_analysis()),
+            "oauth_begin" => to_json(self.oauth_begin()?),
+            "oauth_wait" => to_json(self.oauth_wait(parse(args)?)?),
+            "oauth_cancel" => to_json(self.oauth_cancel()),
             "bot_move" => to_json(self.bot(parse(args)?)?),
             "puzzles" => {
                 let a: PuzzleArgs = parse(args)?;
@@ -1481,6 +1490,48 @@ impl App {
         ))
     }
 
+    /// Opens the address a sign-in on another website returns to, and says
+    /// which port it is on.
+    fn oauth_begin(&self) -> Result<Value, String> {
+        let (listener, port) = oauth::listen()?;
+        self.oauth_cancel.store(false, Ordering::Relaxed);
+        *lock(&self.oauth) = Some(listener);
+        Ok(json!({ "port": port }))
+    }
+
+    /// Waits for the person to be sent back to that address, and gives the
+    /// code that came with them.
+    fn oauth_wait(&self, a: OauthWaitArgs) -> Result<Value, String> {
+        let listener = lock(&self.oauth)
+            .take()
+            .ok_or("No sign-in is waiting to be finished.")?;
+        let seconds = a.seconds.unwrap_or(300).clamp(5, 900);
+        let found = oauth::wait(
+            &listener,
+            &a.state,
+            Duration::from_secs(seconds),
+            &self.oauth_cancel,
+        )?;
+        Ok(json!({ "code": found.code }))
+    }
+
+    /// Ends a sign-in that is being waited for.
+    fn oauth_cancel(&self) -> bool {
+        self.oauth_cancel.store(true, Ordering::Relaxed);
+        // One that was opened but not yet waited for is closed too.
+        lock(&self.oauth).take().is_some()
+    }
+
+    /// Tells every analysis in progress to stop (the board's engine was
+    /// paused or switched off). Each one answers with what it has found.
+    fn stop_analysis(&self) -> bool {
+        let running = lock(&self.analysis);
+        for stop in running.values() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        !running.is_empty()
+    }
+
     /// What the analysis in progress by an engine has found so far, if it is
     /// of the position asked about.
     fn analysis_progress(&self, a: ProgressArgs) -> Option<AnalysisJson> {
@@ -1968,11 +2019,16 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The Stockfish inside the program is one engine for the whole process,
+    /// so the tests that search with it take turns.
+    static STOCKFISH_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_search_in_progress_reports_what_it_has_found() {
         if !sq_stockfish::AVAILABLE {
             return;
         }
+        let _one_at_a_time = STOCKFISH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let app = std::sync::Arc::new(App::new());
         let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let ask = json!({ "fen": fen, "engine": "builtin:stockfish" });
@@ -2013,10 +2069,47 @@ done
     }
 
     #[test]
+    fn a_search_can_be_stopped_before_its_time_is_up() {
+        if !sq_stockfish::AVAILABLE {
+            return;
+        }
+        let _one_at_a_time = STOCKFISH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let app = std::sync::Arc::new(App::new());
+        let worker = {
+            let app = std::sync::Arc::clone(&app);
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                let r = app
+                    .call(
+                        "analyse",
+                        json!({ "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                                "ms": 30000, "engine": "builtin:stockfish" }),
+                    )
+                    .unwrap();
+                (r, started.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(app.call("stop_analysis", json!({})).unwrap(), true);
+        let (r, took) = worker.join().unwrap();
+        assert!(took < Duration::from_secs(5), "stopped after {took:?}");
+        assert!(
+            r["depth"].as_u64().unwrap() >= 1,
+            "it still answers with what it found"
+        );
+        assert_eq!(
+            app.call("stop_analysis", json!({})).unwrap(),
+            true,
+            "flags of finished searches stay until replaced"
+        );
+    }
+
+    #[test]
     fn the_stockfish_inside_analyses_without_any_permission() {
         if !sq_stockfish::AVAILABLE {
             return;
         }
+        let _one_at_a_time = STOCKFISH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         // External engines are not allowed here; this one is not external.
         let app = App::new();
         assert_eq!(

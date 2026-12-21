@@ -232,8 +232,8 @@ size comes from the container's size in CSS (`.analysis-workspace`).
 
 The analysis board asks the app to `analyse` a position for some milliseconds.
 An engine that reports as it goes (every UCI engine, including the Stockfish
-inside the program) is given one long search (the think time, or 30 s
-searches one after the other with no limit, the hash carrying it deeper) and
+inside the program) is given 30 s searches one after the other until the
+position changes (there is no think-time setting; the hash carries it deeper) and
 the board reads what it has found so far with `analysis_progress` every 0.4 s,
 so the depth climbs on screen. The built-in practice engine cannot report
 until it ends, so it gets searches that double in length (`stepMs` in
@@ -264,7 +264,9 @@ moves where the desktop app keeps its data, and the Android package
 - **Books** (`src/books.ts`) are `4knights-book` JSON: positions by the first four FEN fields, each with its moves, game counts and weights. The Masters book is `src/data/masters-book.json`, built from the Masters Chess Database with `scripts/make-book.mjs` (point `sq serve --db` at the database, then `node scripts/make-book.mjs "Masters" apps/client/src/data/masters-book.json 20 4 40`). It is registered in `src/data/builtinBooks.ts` and read the first time a screen asks for books, so it costs nothing at start-up. Books a user makes or loads are kept in local storage; the built-in one is not.
 - **The trainer** (`modules/Trainer.tsx`, `modules/BookTrainer.tsx`) either drills the lines of the repertoire or plays against a book: `pickBookMove` chooses the other side's reply in proportion to games played, and any book move is right.
 - **The repertoire** (`modules/Repertoire.tsx`, `components/LineBuilder.tsx`, `openingLines.ts`) adds named openings written in SAN (`shell/sanLine.ts` turns them into moves with the rules engine, so a typo is an error, not a silent wrong line) or builds a line beside a book.
-- **Lichess play** (`modules/Lichess.tsx`, `shell/lichessPlay.ts`, `shell/lichessGame.ts`) uses the Board API with a personal token the user pastes in (kept in local storage, sent only to lichess.org). The event stream announces games and challenges, each game has its own stream (`gameFull`, then `gameState`), moves are POSTed as UCI. Clocks are counted down from the time a state arrived. The desktop web view's content security policy (`src-tauri/tauri.conf.json`) must list every host the page fetches from.
+- **Lichess play** (`modules/Lichess.tsx`, `shell/lichessPlay.ts`, `shell/lichessGame.ts`) uses the Board API with a token the person gets by signing in (`shell/lichessAuth.ts`; a pasted personal token is the fallback). The token is kept in local storage and sent only to lichess.org. The event stream announces games and challenges, each game has its own stream (`gameFull`, then `gameState`), moves are POSTed as UCI. Clocks are counted down from the time a state arrived. 
+  *Sign in* is OAuth with PKCE, which lichess.org needs no registration for (the client id is just `4knights`). The app makes a secret and sends its SHA-256; the person approves in their own browser; lichess.org sends the browser to `http://127.0.0.1:<port>/callback?code=…&state=…`, where `crates/app/src/oauth.rs` is listening (`oauth_begin`, `oauth_wait`, `oauth_cancel`; loopback only, and only a request with the right `state` ends the wait); the page then trades the code and the secret for a token at `/api/token`. Signing out revokes the token. A phone that suspends the app while the browser is in front can lose the way back; the pasted token still works there.
+  The desktop web view's content security policy (`src-tauri/tauri.conf.json`) must list every host the page fetches from.
 
 ### Releasing
 

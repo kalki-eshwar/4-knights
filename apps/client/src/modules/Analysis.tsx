@@ -113,7 +113,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
-  const { engines, lines: engineLines, think } = store;
+  const { engines, lines: engineLines } = store;
   const request = useRef(0);
   /** The last evaluation shown, kept on the bar while the next position is being searched. */
   const lastEval = useRef<{ share: number; text: string } | null>(null);
@@ -273,28 +273,41 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
   const optionsKey = JSON.stringify(shown.map((p) => store.options[p] ?? {}));
+  // Paused: the engine stops and what it found stays. Locked: it goes on with
+  // the position it was locked on, whatever the board shows.
+  const [paused, setPaused] = useState(false);
+  const [locked, setLocked] = useState<{ fen: string; startFen: string; path: string[] } | null>(null);
+  const analysedFen = locked?.fen ?? fen;
+  useEffect(() => {
+    // A search runs for up to half a minute at a time, so it is told to stop.
+    if (!engineOn || paused || !active) void call('stop_analysis', {}).catch(() => undefined);
+  }, [engineOn, paused, active]);
+  // A different game on the board lets go of the lock.
+  useEffect(() => setLocked(null), [version]);
   useEffect(() => {
     storageSet('sq.engine.on', engineOn);
-    if (!engineOn || !active) return;
+    if (!engineOn || !active || paused) return;
     let cancelled = false;
-    const path = moves.slice(0, ply).map((m) => m.uci);
+    // The position on the board, or the one the engine was locked on.
+    const at = locked ?? { fen, startFen, path: moves.slice(0, ply).map((m) => m.uci) };
     async function run(engine: string) {
       for (let i = 0; ; i++) {
-        const ms = stepMs(i, think, engine !== '');
+        const ms = stepMs(i, 0, engine !== '');
         if (ms === null) return;
-        const final = think > 0 && stepMs(i + 1, think, engine !== '') === null;
+        // An analysis goes on until the position changes: it is never final.
+        const final = false;
         try {
           // While a long search runs, what it has found so far is shown as it
           // comes in, so the depth climbs instead of waiting for the end.
           const poll = engine
             ? setInterval(() => {
-                call<AnalysisJson | null>('analysis_progress', { fen, engine }).then(
+                call<AnalysisJson | null>('analysis_progress', { fen: at.fen, engine }).then(
                   (partial) => {
                     if (partial && !cancelled && !done) setAnalyses((all) => {
                       const had = all[engine];
                       // A new search starts shallow: keep the deeper answer on screen until it passes it.
-                      if (had?.fen === fen && (had.final || had.result.depth > partial.depth)) return all;
-                      return { ...all, [engine]: { fen, result: partial, final: false } };
+                      if (had?.fen === at.fen && (had.final || had.result.depth > partial.depth)) return all;
+                      return { ...all, [engine]: { fen: at.fen, result: partial, final: false } };
                     });
                   },
                   () => undefined,
@@ -306,10 +319,10 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
           try {
             // The moves that led here let the engine see repetitions.
             result = await call<AnalysisJson>('analyse', {
-              fen,
+              fen: at.fen,
               ms,
-              start_fen: startFen,
-              moves: path,
+              start_fen: at.startFen,
+              moves: at.path,
               ...externalArgs(engine, engineLines),
             });
           } finally {
@@ -317,7 +330,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
             if (poll) clearInterval(poll);
           }
           if (cancelled) return;
-          setAnalyses((all) => ({ ...all, [engine]: { fen, result, final } }));
+          setAnalyses((all) => ({ ...all, [engine]: { fen: at.fen, result, final } }));
           if (result.mate === 0 || result.best_uci === null) return;
           // A forced mate that has been seen at some depth needs no more time.
           if (result.mate != null && result.depth >= 40) return;
@@ -341,9 +354,9 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fen, engineOn, active, shownKey, engineLines, think, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [analysedFen, engineOn, active, paused, shownKey, engineLines, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const answerOf = (p: string) => (analyses[p]?.fen === fen ? analyses[p] : null);
+  const answerOf = (p: string) => (analyses[p]?.fen === analysedFen ? analyses[p] : null);
   const current = answerOf(chosenEngine);
 
   // Games that reached this position, while that pane is shown: searched
@@ -545,18 +558,19 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
   const ending = status ? positionEnding(status) : null;
   const over = ending ? endingText(ending) : null;
   // A finished position shows its result rather than an evaluation.
-  const evalShown = ending
-    ? resultEval(ending.result)
-    : current
-      ? {
-          share: whiteShare(current.result.cp, current.result.mate, fen),
-          text: evalText(current.result.text, current.result.mate, fen),
-        }
-      : null;
+  const evalShown =
+    ending && !locked
+      ? resultEval(ending.result)
+      : current
+        ? {
+            share: whiteShare(current.result.cp, current.result.mate, analysedFen),
+            text: evalText(current.result.text, current.result.mate, analysedFen),
+          }
+        : null;
   if (evalShown) lastEval.current = evalShown;
   const barEval = evalShown ?? (engineOn ? lastEval.current : null);
   const engineArrow =
-    current?.result.best_uci && engineOn
+    current?.result.best_uci && engineOn && analysedFen === fen
       ? [{ from: current.result.best_uci.slice(0, 2), to: current.result.best_uci.slice(2, 4), kind: 'engine' as const }]
       : [];
 
@@ -568,7 +582,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
     sans.slice(0, 24).map((san, i) => (
       <span key={i}>
         {(i === 0 || (turnOf(fenAt) === 'w') === (i % 2 === 0)) && <span className="muted">{moveLabel(fenAt, i)} </span>}
-        {i === 0 ? (
+        {i === 0 && fenAt === fen ? (
           <button className="link" onClick={() => playMove(ucis[0])}>
             {san}
           </button>
@@ -660,6 +674,28 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
                     <Switch on={engineOn} onChange={setEngineOn} label={engineOn ? 'Turn the engine off' : 'Turn the engine on'} />
                     {engineOn && (
                       <button
+                        className={`icon-button ${locked ? 'active' : ''}`}
+                        onClick={() => setLocked(locked ? null : { fen, startFen, path: moves.slice(0, ply).map((m) => m.uci) })}
+                        aria-pressed={!!locked}
+                        aria-label={locked ? 'Unlock the engine' : 'Lock the engine on this position'}
+                        title={locked ? 'Locked on a position: the engine keeps analysing it as you move. Press to follow the board again.' : 'Lock the engine on this position: it keeps analysing it as you move.'}
+                      >
+                        <Icon name={locked ? 'lock' : 'unlock'} />
+                      </button>
+                    )}
+                    {engineOn && (
+                      <button
+                        className={`icon-button ${paused ? 'active' : ''}`}
+                        onClick={() => setPaused(!paused)}
+                        aria-pressed={paused}
+                        aria-label={paused ? 'Resume the engine' : 'Pause the engine'}
+                        title={paused ? 'Resume the engine' : 'Pause the engine (what it found stays)'}
+                      >
+                        <Icon name={paused ? 'resume' : 'pause'} />
+                      </button>
+                    )}
+                    {engineOn && (
+                      <button
                         className={`icon-button ${showSettings ? 'active' : ''}`}
                         onClick={() => setShowSettings(true)}
                         aria-haspopup="dialog"
@@ -672,6 +708,14 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
                   </div>
                 </div>
                 {showSettings && <EngineDialog shell={shell} onClose={() => setShowSettings(false)} />}
+                {engineOn && locked && locked.fen !== fen && (
+                  <p className="muted small engine-locked">
+                    <Icon name="lock" size={14} /> Locked on another position. The engine is not following the board.{' '}
+                    <button className="link" onClick={() => setLocked(null)}>
+                      Follow the board
+                    </button>
+                  </p>
+                )}
                 {!engineOn && <p className="muted small">The engine is off.</p>}
                 {engineOn &&
                   shown.map((p) => {
@@ -682,18 +726,18 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
                         {cur ? (
                           <>
                             <div className="engine-line">
-                              <span className={`engine-score ${p === chosenEngine ? '' : 'minor'}`}>{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, fen)}</span>
+                              <span className={`engine-score ${p === chosenEngine ? '' : 'minor'}`}>{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, analysedFen)}</span>
                               <EngineStats line={(cur.result.lines?.[0] ?? cur.result) as never} />
-                              {!cur.final && <span className="muted small">thinking…</span>}
+                              {!cur.final && <span className="muted small">{paused ? 'paused' : 'thinking…'}</span>}
                             </div>
                             {(cur.result.lines && cur.result.lines.length > 0 ? cur.result.lines : [{ ...cur.result, mate: cur.result.mate }]).map((l, n) => (
                               <p key={n} className="pv">
-                                <strong className="pv-score">{evalText(l.text, l.mate, fen)}</strong> {pvLine(fen, l.pv_san, l.pv_uci)}
+                                <strong className="pv-score">{evalText(l.text, l.mate, analysedFen)}</strong> {pvLine(analysedFen, l.pv_san, l.pv_uci)}
                               </p>
                             ))}
                           </>
                         ) : (
-                          <p className="muted small">Thinking…</p>
+                          <p className="muted small">{paused ? 'Paused. Press play to go on.' : 'Thinking…'}</p>
                         )}
                       </div>
                     );

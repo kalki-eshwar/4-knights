@@ -6112,6 +6112,14 @@ a.button {
 .token-form { display: flex; gap: 8px; margin-top: 8px; }
 .token-form input { flex: 1; min-width: 0; font-family: var(--mono); }
 .lichess-connect .form-error { color: var(--danger); margin: 0; }
+.lichess-connect { display: flex; flex-direction: column; gap: 14px; align-items: flex-start; }
+.lichess-connect h2, .lichess-connect p { margin: 0; }
+.button.big { font-size: 16px; padding: 12px 22px; }
+.lichess-waiting { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.lichess-waiting p { margin: 0; }
+.lichess-token-option { width: 100%; }
+.lichess-token-option summary { cursor: pointer; }
+.lichess-token-option .token-form { flex-wrap: wrap; align-items: center; }
 @media (max-width: 760px) { .lichess-grid { grid-template-columns: 1fr; } }
 
 /* The panes beside the board, on a desktop: the board takes the room that is

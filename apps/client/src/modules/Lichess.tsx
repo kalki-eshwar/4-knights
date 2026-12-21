@@ -33,6 +33,7 @@ import {
   TOKEN_URL,
 } from '../shell/lichessPlay';
 import { userGames } from '../shell/lichess';
+import { cancelSignIn, revokeToken, signInWithLichess } from '../shell/lichessAuth';
 import { applyEvent, clockLeft, endText, isOver, type LiveGame, resultOf, speedOf, turnOf, type LichessEvent } from '../shell/lichessGame';
 import type { Color, ImportReport, MoveJson, PlayResult, PositionJson } from '../types';
 
@@ -117,6 +118,7 @@ export function Lichess({ shell }: { shell: Shell }) {
       account={session.account}
       header={header}
       onSignOut={() => {
+        void revokeToken(session.token);
         saveToken('');
         setSession(null);
       }}
@@ -125,56 +127,74 @@ export function Lichess({ shell }: { shell: Shell }) {
 }
 
 function Connect({ problem, onConnect }: { problem: string; onConnect: (token: string) => Promise<void> }) {
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+
+  async function signIn() {
+    setError('');
+    setWaiting(true);
+    try {
+      await onConnect(await signInWithLichess());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setWaiting(false);
+    }
+  }
+
   return (
     <div className="panel lichess-connect">
-      <h2>Connect your Lichess account</h2>
-      <p className="muted">
-        To play from 4Knights, lichess.org needs to know it is you. You make a personal token there, once, and paste it here.
-      </p>
-      <ol className="steps">
-        <li>
-          <ExternalLink className="button" href={TOKEN_URL}>
-            Make a token on lichess.org
-          </ExternalLink>{' '}
-          <span className="muted small">The page already has the permissions ticked (play games, send and read challenges). Press “Submit” at the bottom of it.</span>
-        </li>
-        <li>
-          Copy the token it shows and paste it here:
-          <form
-            className="token-form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              await onConnect(token);
-              setBusy(false);
+      <h2>Sign in with Lichess</h2>
+      <p className="muted">Sign in on lichess.org and allow 4Knights to play for you. Your password stays with Lichess; 4Knights never sees it.</p>
+      {waiting ? (
+        <div className="lichess-waiting">
+          <p>
+            <strong>Waiting for you in your browser…</strong>
+            <br />
+            <span className="muted small">Sign in if it asks you to, then press “Authorize”. Come back here afterwards.</span>
+          </p>
+          <button
+            className="button"
+            onClick={() => {
+              void cancelSignIn();
             }}
           >
-            <input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="lip_…"
-              aria-label="Lichess token"
-              autoComplete="off"
-              spellCheck={false}
-              autoCapitalize="off"
-            />
-            <button className="button primary" type="submit" disabled={busy || token.trim().length < 8}>
-              {busy ? 'Checking…' : 'Connect'}
-            </button>
-          </form>
-        </li>
-      </ol>
-      {problem && (
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button className="button primary big" onClick={() => void signIn()}>
+          Sign in with Lichess
+        </button>
+      )}
+      {(error || problem) && (
         <p className="form-error" role="alert">
-          {problem}
+          {error || problem}
         </p>
       )}
-      <p className="muted small">
-        The token stays on this device and is sent only to lichess.org. You can cancel it any time at lichess.org/account/oauth/token. Only standard chess is supported.
-      </p>
+      <p className="muted small">What you allow: play games, and send and read challenges. You can take that back any time at lichess.org/account/oauth/app. Only standard chess is supported.</p>
+      <details className="lichess-token-option">
+        <summary className="muted small">Use a personal token instead</summary>
+        <form
+          className="token-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            await onConnect(token);
+            setBusy(false);
+          }}
+        >
+          <ExternalLink className="button ghost small" href={TOKEN_URL}>
+            Make a token on lichess.org
+          </ExternalLink>
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="lip_…" aria-label="Lichess token" autoComplete="off" spellCheck={false} autoCapitalize="off" />
+          <button className="button" type="submit" disabled={busy || token.trim().length < 8}>
+            {busy ? 'Checking…' : 'Connect'}
+          </button>
+        </form>
+      </details>
     </div>
   );
 }
