@@ -3,22 +3,24 @@
 // open any of them on the analysis board, or add the round to a database.
 // Public data: nothing here needs a Lichess account.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { RIcon } from '../components/Art';
+import { Diagram } from '../components/Diagram';
 import { ExternalLink } from '../components/ExternalLink';
+import { RunningClock } from '../components/RunningClock';
+import { readPasted } from '../shell/paste';
 import type { ImportReport } from '../types';
 import {
   dateRange,
-  fetchRound,
+  fetchGames,
   fetchSearch,
   fetchTop,
   fetchTour,
   firstView,
   groupCurrent,
   roundStatus,
-  splitGames,
   when,
   who,
   type BroadcastDetail,
@@ -28,7 +30,7 @@ import {
   type RoundGame,
 } from '../shell/broadcasts';
 
-const REFRESH_MS = 30_000;
+const REFRESH_MS = 15_000;
 
 function Badge({ status }: { status: 'live' | 'upcoming' | 'finished' }) {
   return <span className={`bc-badge ${status}`}>{status === 'live' ? 'Live' : status === 'upcoming' ? 'Soon' : 'Done'}</span>;
@@ -46,6 +48,45 @@ function Row({ p, selected, onPick }: { p: BroadcastPreview; selected: boolean; 
       </span>
       <Badge status={status} />
     </button>
+  );
+}
+
+const PREVIEW = 260;
+
+/** The board of a game as it stands: left of the games where there is room, so that it covers none of them, else beside the pointer. */
+function Preview({ game, at }: { game: RoundGame; at: { x: number; y: number; edge: number } }) {
+  // Lichess says the position; where it does not, the moves do.
+  const [read, setRead] = useState<{ pgn: string; fen: string; lastMove: string | null } | null>(null);
+  useEffect(() => {
+    if (game.fen) return;
+    let live = true;
+    readPasted(game.pgn)
+      .then((g) => {
+        const last = g.line.moves[g.line.moves.length - 1];
+        if (live) setRead({ pgn: game.pgn, fen: last?.fen ?? g.line.startFen, lastMove: last?.uci ?? null });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [game.fen, game.pgn]);
+  const board = game.fen ? { fen: game.fen, lastMove: game.lastMove } : read?.pgn === game.pgn ? read : null;
+  const height = PREVIEW + 96;
+  const left = at.edge - PREVIEW - 36 >= 8 ? at.edge - PREVIEW - 36 : at.x + 24 + PREVIEW + 24 <= window.innerWidth ? at.x + 24 : Math.max(8, at.x - PREVIEW - 48);
+  const top = Math.max(8, Math.min(window.innerHeight - height - 8, at.y - height / 2));
+  const player = (side: 'w' | 'b') => (
+    <div className="bc-preview-player">
+      <span>{side === 'w' ? who(game.white, game.whiteTitle, game.whiteElo) : who(game.black, game.blackTitle, game.blackElo)}</span>
+      <RunningClock game={game} side={side} />
+    </div>
+  );
+  return (
+    <div className="bc-preview" style={{ left, top, width: PREVIEW + 24 }} aria-hidden>
+      {player('b')}
+      {board ? <Diagram fen={board.fen} size={PREVIEW} lastMove={board.lastMove} /> : <div style={{ width: PREVIEW, height: PREVIEW }} />}
+      {player('w')}
+      <p className="muted small">{game.live ? `Live, move ${game.moves || 1}. Click to go there.` : `${game.result.replace('1/2-1/2', '½-½')}, final position. Click to open the game.`}</p>
+    </div>
   );
 }
 
@@ -71,6 +112,26 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+
+  // The game under the pointer, after it has rested there for a moment.
+  const [hover, setHover] = useState<{ key: string; x: number; y: number; edge: number } | null>(null);
+  const hoverTimer = useRef(0);
+  const leave = () => {
+    window.clearTimeout(hoverTimer.current);
+    setHover(null);
+  };
+  const over = (e: PointerEvent, key: string) => {
+    if (e.pointerType !== 'mouse') return;
+    const at = { key, x: e.clientX, y: e.clientY, edge: e.currentTarget.getBoundingClientRect().left };
+    window.clearTimeout(hoverTimer.current);
+    // From one game to the next at once; onto the first after a rest.
+    if (hover) setHover(at);
+    else hoverTimer.current = window.setTimeout(() => setHover(at), 150);
+  };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+  useEffect(() => {
+    if (!active) leave();
+  }, [active]);
 
   // Answers from slow requests are dropped when the person has moved on.
   const tourToken = useRef(0);
@@ -116,10 +177,10 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
       setError(null);
     }
     try {
-      const text = await fetchRound(id);
+      const r = await fetchGames(id);
       if (token !== roundToken.current) return;
-      setPgn(text);
-      setGames(splitGames(text));
+      setPgn(r.pgn);
+      setGames(r.games);
     } catch (e) {
       if (token === roundToken.current && !quiet) {
         setGames([]);
@@ -167,7 +228,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   const round = detail?.rounds.find((r) => r.id === roundId) ?? null;
   const status = round ? roundStatus(round) : null;
 
-  // A round that is being played is read again every half minute while the screen is in front.
+  // A round that is being played is read again every 15 seconds while the screen is in front.
   useEffect(() => {
     if (!active || !roundId || status !== 'live') return;
     const timer = window.setInterval(() => void loadRound(roundId, true), REFRESH_MS);
@@ -250,13 +311,14 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     );
   };
   const info = detail?.tour.info;
+  const hovered = hover ? games?.find((g) => g.key === hover.key) : undefined;
 
   return (
     <div className="page bc-page">
       <div className="page-head">
         <div>
           <h1>Broadcasts</h1>
-          <p className="muted">Live and past tournaments from lichess.org, move by move. Open any game on the analysis board.</p>
+          <p className="muted">Live and past tournaments from lichess.org, move by move. Click a game to open it on the analysis board; a live one opens at the move just played.</p>
         </div>
         <button className="button" onClick={() => void loadTop()} disabled={loadingTop}>
           <RIcon name="sync" size={16} /> Refresh
@@ -376,7 +438,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                   <div className="bc-actions">
                     <span className="muted small">
                       {games.length} {games.length === 1 ? 'game' : 'games'}
-                      {status === 'live' ? ' · updates every 30 seconds' : ''}
+                      {status === 'live' ? ' · updates every 15 seconds' : ''}
                     </span>
                     <button className="button" onClick={() => void addRound()} disabled={adding || !pgn}>
                       {adding ? 'Adding…' : `Add round to ${shell.db?.name ?? 'a database'}`}
@@ -392,18 +454,29 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                         <th className="r">Moves</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody onPointerLeave={leave}>
                       {games.map((g) => (
-                        <tr key={g.key} tabIndex={0} onClick={() => open(g)} onKeyDown={(e) => (e.key === 'Enter' ? open(g) : undefined)} title="Open on the analysis board">
+                        <tr key={g.key} tabIndex={0} onClick={() => open(g)} onKeyDown={(e) => (e.key === 'Enter' ? open(g) : undefined)} onPointerEnter={(e) => over(e, g.key)} aria-label={`${g.white} against ${g.black}. ${g.live ? 'Open at the live position' : 'Open the game'}`}>
                           <td className="muted">{g.board}</td>
-                          <td>{who(g.white, g.whiteTitle, g.whiteElo)}</td>
+                          <td>
+                            <span className="bc-player">
+                              <span>{who(g.white, g.whiteTitle, g.whiteElo)}</span>
+                              <RunningClock game={g} side="w" />
+                            </span>
+                          </td>
                           <td className="c">{g.live ? <span className="bc-badge live">Live</span> : g.result.replace('1/2-1/2', '½-½')}</td>
-                          <td>{who(g.black, g.blackTitle, g.blackElo)}</td>
+                          <td>
+                            <span className="bc-player">
+                              <span>{who(g.black, g.blackTitle, g.blackElo)}</span>
+                              <RunningClock game={g} side="b" />
+                            </span>
+                          </td>
                           <td className="r">{g.moves || ''}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  {active && hover && hovered && <Preview game={hovered} at={hover} />}
                 </>
               )}
             </>

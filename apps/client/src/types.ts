@@ -16,6 +16,8 @@ export interface Info {
   external_engines?: boolean;
   /** The Stockfish inside the program, such as "Stockfish 19"; absent where this build has none. */
   stockfish?: string | null;
+  /** Logical processor cores of the computer the engines run on. */
+  cores?: number;
   start_fen: string;
 }
 

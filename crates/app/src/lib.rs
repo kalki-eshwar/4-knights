@@ -17,7 +17,7 @@ mod uci;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,10 @@ use sq_db::{
     Database, GameResult, ImportOptions, ImportStats, Material, Pattern, Query, SearchMethod,
     SearchResult, SortBy, TreeSource,
 };
-use sq_engine::{BOT_LEVELS, Limits, Score, bot_move, longest_defence, mates_within, search};
+use sq_engine::{
+    BOT_LEVELS, Limits, Score, SearchInfo, bot_move, longest_defence, mates_within,
+    search_reporting,
+};
 use sq_rules::{Color, Ending, Game, Move, Piece, Position, Square, Termination, can_checkmate};
 
 pub use puzzles::{Puzzle, mine_puzzles, starter_puzzles};
@@ -107,7 +110,13 @@ pub struct App {
     analysis: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// What each running analysis has found so far (by the same key), with
     /// the position it is of, read by `analysis_progress`.
-    progress: Mutex<HashMap<String, (String, AnalysisJson)>>,
+    progress: Mutex<HashMap<String, Progress>>,
+    /// When the progress of each engine was last asked for (same key): an
+    /// analysis without a limit ends when nobody has looked for a while.
+    asked: Arc<Mutex<HashMap<String, Instant>>>,
+    /// The name and options of the Stockfish inside, once it has started:
+    /// asking the engine itself would wait for its search to end.
+    stockfish_options: Mutex<Option<Value>>,
     /// The address "Sign in with Lichess" comes back to, while one is open.
     oauth: Mutex<Option<std::net::TcpListener>>,
     /// Set to end the wait for that sign-in.
@@ -454,6 +463,67 @@ fn board_json(pos: &Position, ending: Option<Ending>) -> PositionJson {
     }
 }
 
+/// What a running analysis has found so far.
+struct Progress {
+    /// The position it is of.
+    fen: String,
+    started: Instant,
+    found: AnalysisJson,
+    /// The positions looked at, counted on between two reports.
+    nodes: Option<Arc<AtomicU64>>,
+}
+
+/// How long an analysis without a limit goes on with nobody asking about it.
+/// Long, because the timers of a window that is out of sight run seldom.
+const FORGOTTEN: Duration = Duration::from_secs(300);
+
+/// How long an analysis may take: None for one that goes on until stopped,
+/// or that ends at a depth.
+fn think_time(a: &AnalyseArgs) -> Option<Duration> {
+    if a.infinite || (a.depth.is_some() && a.ms.is_none()) {
+        return None;
+    }
+    Some(Duration::from_millis(
+        a.ms.unwrap_or(700).clamp(50, 600_000),
+    ))
+}
+
+/// An analysis by the program's own small engine, as the app shows it.
+fn builtin_analysis(pos: &Position, info: &SearchInfo) -> AnalysisJson {
+    let (cp, mate, text) = score_json(info.score, pos.turn());
+    let pv: Vec<String> = info.pv.iter().map(|&m| pos.uci(m)).collect();
+    let (pv_uci, pv_san) = pv_lines(pos, &pv);
+    let ms = info.elapsed.as_secs_f64() * 1e3;
+    let first = AnalysisLine {
+        cp,
+        mate,
+        text: text.clone(),
+        depth: info.depth,
+        nodes: info.nodes,
+        seldepth: 0,
+        nps: (info.nodes as f64 * 1e3 / ms.max(1.0)) as u64,
+        hashfull: 0,
+        tbhits: 0,
+        time: ms as u64,
+        pv_uci: pv_uci.clone(),
+        pv_san: pv_san.clone(),
+    };
+    AnalysisJson {
+        cp,
+        mate,
+        text,
+        depth: info.depth,
+        nodes: info.nodes,
+        ms,
+        best_uci: info.best.map(|m| pos.uci(m)),
+        best_san: info.best.map(|m| pos.san(m)),
+        pv_uci,
+        pv_san,
+        engine: "Built-in engine".into(),
+        lines: vec![first],
+    }
+}
+
 /// An analysis as the app shows it, from an engine's latest report of each
 /// candidate line (best first).
 fn analysis_of(
@@ -740,7 +810,7 @@ impl App {
             }
             "analyse" => to_json(self.analyse(parse(args)?)?),
             "analysis_progress" => to_json(self.analysis_progress(parse(args)?)),
-            "stop_analysis" => to_json(self.stop_analysis()),
+            "stop_analysis" => to_json(self.stop_analysis(&parse(args)?)),
             "oauth_begin" => to_json(self.oauth_begin()?),
             "oauth_wait" => to_json(self.oauth_wait(parse(args)?)?),
             "oauth_cancel" => to_json(self.oauth_cancel()),
@@ -776,6 +846,7 @@ impl App {
             "external_engines": self.require_engines().is_ok(),
             "stockfish": sq_stockfish::AVAILABLE.then_some(sq_stockfish::VERSION),
             "start_fen": Position::STARTPOS_FEN,
+            "cores": uci::cores(),
         })
     }
 
@@ -1136,7 +1207,10 @@ impl App {
     ) -> Result<&'a mut uci::UciEngine, String> {
         if slot.is_none() {
             *slot = Some(if path == Path::new(uci::BUILTIN_STOCKFISH) {
-                uci::UciEngine::start_builtin()?
+                let engine = uci::UciEngine::start_builtin()?;
+                *lock(&self.stockfish_options) =
+                    Some(json!({ "name": engine.name, "options": engine.declared }));
+                engine
             } else {
                 uci::UciEngine::start(path)?
             });
@@ -1149,6 +1223,9 @@ impl App {
     fn engine_options(&self, a: PathArgs) -> Result<Value, String> {
         let path = self.engine_path(&a.path)?;
         if path == Path::new(uci::BUILTIN_STOCKFISH) {
+            if let Some(known) = lock(&self.stockfish_options).clone() {
+                return Ok(known);
+            }
             // Only one copy can run, so ask the one that is kept.
             let slot = self.engine_slot(&path);
             let mut guard = lock(&slot);
@@ -1561,8 +1638,11 @@ impl App {
         let pos = fen_position(&a.fen)?;
         let stop = Arc::new(AtomicBool::new(false));
         let key = a.engine.as_deref().map_or("", str::trim).to_owned();
-        if let Some(previous) = lock(&self.analysis).insert(key, Arc::clone(&stop)) {
+        if let Some(previous) = lock(&self.analysis).insert(key.clone(), Arc::clone(&stop)) {
             previous.store(true, Ordering::Relaxed);
+        }
+        if think_time(&a).is_none() {
+            self.stop_when_forgotten(&key, &stop);
         }
         // Earlier positions of the game, when they lead to this one.
         let line: Option<Vec<Position>> = a.start_fen.as_ref().and_then(|start| {
@@ -1577,47 +1657,64 @@ impl App {
             };
             return self.analyse_with_engine(&a, &pos, path, &position, &stop);
         }
+        let counter = Arc::new(AtomicU64::new(0));
         let limits = Limits {
-            depth: 64,
-            time: Some(Duration::from_millis(a.ms.unwrap_or(700).clamp(50, 30_000))),
+            depth: a.depth.map_or(64, |d| d.clamp(1, 64)),
+            time: think_time(&a),
             nodes: None,
             stop: Some(stop),
+            counter: Some(Arc::clone(&counter)),
         };
         let history: Vec<u64> = line
             .map(|ps| ps.iter().map(Position::hash).collect())
             .unwrap_or_default();
-        let info = search(&pos, &history, &limits);
-        let (cp, mate, text) = score_json(info.score, pos.turn());
-        let pv: Vec<String> = info.pv.iter().map(|&m| pos.uci(m)).collect();
-        let (pv_uci, pv_san) = pv_lines(&pos, &pv);
-        let first = AnalysisLine {
-            cp,
-            mate,
-            text: text.clone(),
-            depth: info.depth,
-            nodes: info.nodes,
-            seldepth: 0,
-            nps: 0,
-            hashfull: 0,
-            tbhits: 0,
-            time: 0,
-            pv_uci: pv_uci.clone(),
-            pv_san: pv_san.clone(),
-        };
-        Ok(AnalysisJson {
-            cp,
-            mate,
-            text,
-            depth: info.depth,
-            nodes: info.nodes,
-            ms: info.elapsed.as_secs_f64() * 1e3,
-            best_uci: info.best.map(|m| pos.uci(m)),
-            best_san: info.best.map(|m| pos.san(m)),
-            pv_uci,
-            pv_san,
-            engine: "Built-in engine".into(),
-            lines: vec![first],
-        })
+        let started = Instant::now();
+        let info = search_reporting(&pos, &history, &limits, &mut |i| {
+            // The first depths are over before anyone could look.
+            if i.elapsed >= Duration::from_millis(50) {
+                let found = builtin_analysis(&pos, i);
+                self.report_progress(&key, &a.fen, started, found, Some(&counter));
+            }
+        });
+        // A newer analysis may have put its own there already.
+        lock(&self.progress).retain(|k, p| *k != key || p.started != started);
+        Ok(builtin_analysis(&pos, &info))
+    }
+
+    fn report_progress(
+        &self,
+        key: &str,
+        fen: &str,
+        started: Instant,
+        found: AnalysisJson,
+        nodes: Option<&Arc<AtomicU64>>,
+    ) {
+        lock(&self.progress).insert(
+            key.to_owned(),
+            Progress {
+                fen: fen.to_owned(),
+                started,
+                found,
+                nodes: nodes.cloned(),
+            },
+        );
+    }
+
+    /// Ends an analysis without a limit once nobody has asked how it is
+    /// going for [`FORGOTTEN`]: a window that was closed or reloaded says
+    /// nothing, and the engine would run on for ever.
+    fn stop_when_forgotten(&self, key: &str, stop: &Arc<AtomicBool>) {
+        lock(&self.asked).insert(key.to_owned(), Instant::now());
+        let (key, stop, asked) = (key.to_owned(), Arc::clone(stop), Arc::clone(&self.asked));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                let last = lock(&asked).get(&key).copied();
+                if last.is_none_or(|t| t.elapsed() > FORGOTTEN) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+        });
     }
 
     /// An analysis by an external UCI engine, started the first time and
@@ -1631,8 +1728,7 @@ impl App {
         stop: &AtomicBool,
     ) -> Result<AnalysisJson, String> {
         let path = self.engine_path(path)?;
-        let ms = a.ms.unwrap_or(700).clamp(50, 60_000);
-        let wanted = a.lines.unwrap_or(1).clamp(1, 5);
+        let wanted = a.lines.unwrap_or(1).clamp(1, 8);
         // A newer analysis has told this one to stop; it gets the engine
         // when this has let go of it.
         let slot = self.engine_slot(&path);
@@ -1645,33 +1741,34 @@ impl App {
         settings
             .entry("SyzygyPath".into())
             .or_insert_with(|| a.syzygy.as_deref().map(str::trim).unwrap_or("").to_owned());
+        let chosen = settings
+            .get("Threads")
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or_else(uci::default_threads);
+        let threads = uci::shared_threads(chosen, a.share.unwrap_or(1), uci::cores());
+        settings.insert("Threads".into(), threads.to_string());
         if let Err(e) = engine.apply_options(&settings) {
             *guard = None;
             return Err(e);
         }
-        let key = path.to_string_lossy().into_owned();
+        let key = a.engine.as_deref().map_or("", str::trim).to_owned();
         let name = engine_name.clone();
-        let fen = a.fen.clone();
+        let started = Instant::now();
         let mut report = |infos: &[uci::Info], elapsed: Duration| {
             let json = analysis_of(pos, infos, None, elapsed, &name);
-            lock(&self.progress).insert(key.clone(), (fen.clone(), json));
+            self.report_progress(&key, &a.fen, started, json, None);
         };
-        let found = match engine.analyse(
-            position,
-            wanted,
-            Duration::from_millis(ms),
-            stop,
-            &mut report,
-        ) {
-            Ok(f) => f,
-            Err(e) => {
-                // An engine that failed is started afresh next time.
-                *guard = None;
-                return Err(e);
-            }
-        };
+        let found =
+            match engine.analyse(position, wanted, think_time(a), a.depth, stop, &mut report) {
+                Ok(f) => f,
+                Err(e) => {
+                    // An engine that failed is started afresh next time.
+                    *guard = None;
+                    return Err(e);
+                }
+            };
         drop(guard);
-        lock(&self.progress).remove(&path.to_string_lossy().into_owned());
+        lock(&self.progress).retain(|k, p| *k != key || p.started != started);
         let best = found.best.clone().filter(|m| pos.parse_uci(m).is_ok());
         Ok(analysis_of(
             pos,
@@ -1714,25 +1811,47 @@ impl App {
         lock(&self.oauth).take().is_some()
     }
 
-    /// Tells every analysis in progress to stop (the board's engine was
-    /// paused or switched off). Each one answers with what it has found.
-    fn stop_analysis(&self) -> bool {
+    /// Tells the analysis in progress by one engine, or every one, to stop
+    /// (the board's engine was paused or switched off). Each one answers
+    /// with what it has found.
+    fn stop_analysis(&self, a: &StopArgs) -> bool {
         let running = lock(&self.analysis);
-        for stop in running.values() {
+        let only = a.engine.as_deref().map(str::trim);
+        let mut any = false;
+        for (_, stop) in running
+            .iter()
+            .filter(|(key, _)| only.is_none_or(|e| e == key.as_str()))
+        {
             stop.store(true, Ordering::Relaxed);
+            any = true;
         }
-        !running.is_empty()
+        any
     }
 
     /// What the analysis in progress by an engine has found so far, if it is
     /// of the position asked about.
     fn analysis_progress(&self, a: ProgressArgs) -> Option<AnalysisJson> {
-        let path = self.engine_path(a.engine.trim()).ok()?;
-        let key = path.to_string_lossy().into_owned();
-        lock(&self.progress)
-            .get(&key)
-            .filter(|(fen, _)| *fen == a.fen)
-            .map(|(_, json)| json.clone())
+        let key = a.engine.trim();
+        if let Some(asked) = lock(&self.asked).get_mut(key) {
+            *asked = Instant::now();
+        }
+        let running = lock(&self.progress);
+        let p = running.get(key).filter(|p| p.fen == a.fen)?;
+        // How long it has been at it, not how old its last report is: deep
+        // down, minutes pass between two reports.
+        let ms = p.started.elapsed().as_secs_f64() * 1e3;
+        let mut now = AnalysisJson {
+            ms,
+            ..p.found.clone()
+        };
+        if let Some(n) = &p.nodes {
+            now.nodes = now.nodes.max(n.load(Ordering::Relaxed));
+            if let Some(line) = now.lines.first_mut() {
+                line.nodes = now.nodes;
+                line.nps = (now.nodes as f64 * 1e3 / ms.max(1.0)) as u64;
+            }
+        }
+        Some(now)
     }
 
     fn bot(&self, a: BotArgs) -> Result<BotReply, String> {
@@ -2383,6 +2502,75 @@ done
     }
 
     #[test]
+    fn an_analysis_without_a_limit_reports_and_goes_on_until_stopped() {
+        let _one_at_a_time = STOCKFISH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let app = std::sync::Arc::new(App::new());
+        let fen = Position::STARTPOS_FEN;
+        let mut engines = vec![""];
+        if sq_stockfish::AVAILABLE {
+            engines.push("builtin:stockfish");
+        }
+        let start = |engine: &'static str| {
+            let app = std::sync::Arc::clone(&app);
+            std::thread::spawn(move || {
+                app.call(
+                    "analyse",
+                    json!({ "fen": fen, "infinite": true, "share": 2, "engine": engine }),
+                )
+                .unwrap()
+            })
+        };
+        let ask = |engine: &str| {
+            app.call("analysis_progress", json!({ "fen": fen, "engine": engine }))
+                .unwrap()
+        };
+        let running: Vec<_> = engines.iter().map(|e| (*e, start(e))).collect();
+        // Both of them say how they are doing, side by side.
+        for engine in &engines {
+            let until = Instant::now() + Duration::from_secs(20);
+            while ask(engine).is_null() {
+                assert!(Instant::now() < until, "'{engine}' reports nothing");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // The time goes on between reports.
+        let before = ask("")["ms"].as_f64().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(ask("")["ms"].as_f64().unwrap() >= before + 250.0);
+        // The settings can be read while Stockfish is busy.
+        if sq_stockfish::AVAILABLE {
+            let asked = Instant::now();
+            app.call("engine_options", json!({ "path": "builtin:stockfish" }))
+                .unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(1));
+        }
+        assert!(running.iter().all(|(_, t)| !t.is_finished()));
+        // Stopping one leaves the other at work.
+        for (i, (engine, thread)) in running.into_iter().enumerate() {
+            app.call("stop_analysis", json!({ "engine": engine }))
+                .unwrap();
+            let r = thread.join().unwrap();
+            assert!(r["depth"].as_u64().unwrap() >= 1);
+            assert!(ask(engine).is_null());
+            if let Some(next) = engines.get(i + 1) {
+                assert!(!ask(next).is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn an_analysis_can_end_at_a_depth() {
+        let app = App::new();
+        let r = app
+            .call(
+                "analyse",
+                json!({ "fen": Position::STARTPOS_FEN, "depth": 3 }),
+            )
+            .unwrap();
+        assert_eq!(r["depth"], 3);
+    }
+
+    #[test]
     fn a_search_can_be_stopped_before_its_time_is_up() {
         if !sq_stockfish::AVAILABLE {
             return;
@@ -2392,20 +2580,29 @@ done
         let worker = {
             let app = std::sync::Arc::clone(&app);
             std::thread::spawn(move || {
-                let started = Instant::now();
-                let r = app
-                    .call(
-                        "analyse",
-                        json!({ "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                app.call(
+                    "analyse",
+                    json!({ "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
                                 "ms": 30000, "engine": "builtin:stockfish" }),
-                    )
-                    .unwrap();
-                (r, started.elapsed())
+                )
+                .unwrap()
             })
         };
-        std::thread::sleep(Duration::from_millis(800));
+        // Once it has something to say, however busy the computer is.
+        let ask = json!({ "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                          "engine": "builtin:stockfish" });
+        while app
+            .call("analysis_progress", ask.clone())
+            .unwrap()
+            .is_null()
+        {
+            assert!(!worker.is_finished(), "it never reported");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let asked = Instant::now();
         assert_eq!(app.call("stop_analysis", json!({})).unwrap(), true);
-        let (r, took) = worker.join().unwrap();
+        let r = worker.join().unwrap();
+        let took = asked.elapsed();
         assert!(took < Duration::from_secs(5), "stopped after {took:?}");
         assert!(
             r["depth"].as_u64().unwrap() >= 1,

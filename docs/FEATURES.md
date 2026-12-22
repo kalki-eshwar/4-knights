@@ -60,6 +60,7 @@ Please correct this page when something here is wrong or gets built.
 | --- | --- | --- |
 | A strong engine included | Yes | Stockfish 19, on phones too |
 | Other UCI engines, several lines, hash and threads | Yes | |
+| Analysis without a limit, for a time or to a depth | Yes | Several engines side by side share the cores |
 | Deep analysis in the background | Yes | One position at a time |
 | Engine matches | Yes | |
 | Endgame tablebases | Partly | Looked up online; no local files |
@@ -92,7 +93,7 @@ Please correct this page when something here is wrong or gets built.
 
 | Feature | 4Knights | Notes |
 | --- | --- | --- |
-| Lichess: play, download games, broadcasts | Yes | |
+| Lichess: play, download games, broadcasts | Yes | Broadcasts with running clocks, a preview of each board, and live games that follow the moves |
 | Chess.com games | Yes | *Database → Games from the internet*, in the installed app; Chess.com turns some browsers away |
 | Live play | Yes | On Lichess or a 4Knights server |
 | Print and PDF | Yes | With diagrams |

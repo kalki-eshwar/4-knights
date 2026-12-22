@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { addMove, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
+import { addMove, followGame, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
 import { buildTreePgn } from '../src/shell/pgn';
 
 const mv = (uci: string, san: string) => ({ uci, san, fen: `fen-${uci}` });
@@ -66,5 +66,37 @@ describe('tree PGN', () => {
     const t = fromMoves([mv('e7e5', 'e5'), mv('g1f3', 'Nf3')]);
     const pgn = buildTreePgn({ startFen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1', tree: t, notes: {} });
     assert.ok(pgn.includes('1... e5 2. Nf3 *'));
+  });
+});
+
+describe('following a game that is being played', () => {
+  const more = () => fromMoves([mv('e2e4', 'e4'), mv('e7e5', 'e5'), mv('g1f3', 'Nf3'), mv('b8c6', 'Nc6'), mv('f1b5', 'Bb5')]);
+  const sans = (t: ReturnType<typeof line>) => mainline(t).map((n) => t.nodes[n].move!.san);
+
+  test('whoever is at the last move goes along, others stay', () => {
+    const at = followGame(line(), 3, more(), line());
+    assert.deepEqual(sans(at.tree), ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']);
+    assert.equal(at.tree.nodes[at.cur].move!.san, 'Bb5');
+    assert.equal(followGame(line(), 1, more(), line()).cur, 1);
+    // From before the first move.
+    const start = followGame(newTree(), 0, line(), newTree());
+    assert.equal(start.tree.nodes[start.cur].move!.san, 'Nf3');
+  });
+
+  test('what the user tried stays as a variation', () => {
+    const tried = addMove(line(), 3, mv('d7d6', 'd6'));
+    const at = followGame(tried.tree, tried.id, more(), line());
+    assert.deepEqual(sans(at.tree), ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']);
+    assert.equal(at.cur, tried.id);
+    assert.equal(at.tree.nodes[tried.id].move!.san, 'd6');
+    assert.equal(isMain(at.tree, tried.id), false);
+  });
+
+  test('a move that was put right becomes the main line, and clocks come along', () => {
+    const right = fromMoves([mv('e2e4', 'e4'), mv('c7c5', 'c5')]);
+    right.nodes[2] = { ...right.nodes[2], extra: { commands: '[%clk 1:00:00]' } };
+    const at = followGame(line(), 3, right, line());
+    assert.deepEqual(sans(at.tree), ['e4', 'c5']);
+    assert.equal(at.tree.nodes[at.cur].extra?.commands, '[%clk 1:00:00]');
   });
 });

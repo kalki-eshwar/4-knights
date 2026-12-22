@@ -247,14 +247,19 @@ size comes from the container's size in CSS (`.analysis-workspace`).
 
 ### Engine analysis
 
-The analysis board asks the app to `analyse` a position for some milliseconds.
-An engine that reports as it goes (every UCI engine, including the Stockfish
-inside the program) is given 30 s searches one after the other until the
-position changes (there is no think-time setting; the hash carries it deeper) and
-the board reads what it has found so far with `analysis_progress` every 0.4 s,
-so the depth climbs on screen. The built-in practice engine cannot report
-until it ends, so it gets searches that double in length (`stepMs` in
-`engines.ts`).
+The analysis board asks the app to `analyse` a position: `infinite`, for `ms`, or
+to a `depth`, as chosen under *Think for* in the engine settings (`LIMITS` in
+`engines.ts`; no limit is the default). It reads what has been found so far with
+`analysis_progress` every 0.4 s, from every engine, so the depth climbs on
+screen. A new analysis by an engine ends its earlier one; `stop_analysis` ends
+one engine's (`engine`) or all. An analysis with no time limit also ends when
+nobody has asked for its progress for five minutes, as a window that was closed
+says nothing.
+
+Engines analysing side by side share the cores (`share`, `uci::shared_threads`):
+each gets the threads chosen for it, but no more than an even part. When the user
+has added their own copy of the Stockfish that is inside the program, the two are
+listed as one and theirs is used (`engineChoices`, `withoutTwin`).
 
 - **App**: a release (tag `v*`) also publishes `latest.json`, which the app
   reads from `releases/latest/download/latest.json`. The updater only
@@ -289,7 +294,7 @@ position on the board and the moves after it, written as a game with a FEN tag (
 
 ### Opening books, repertoire and Lichess
 
-- **Broadcasts** (`modules/Broadcasts.tsx`, `shell/broadcasts.ts`) read the public Lichess broadcast API without a sign-in: `/api/broadcast/top` for the list (`active`, `upcoming`, and `past` with `nextPage`), `/api/broadcast/<tour>` for the rounds, and `/api/broadcast/round/<round>.pgn` for the games (moves so far, clocks and engine marks in the comments). The list's `active` part also holds tournaments whose next round has not started, so `groupCurrent()` splits them into Live and Soon by `roundStatus()` (a tournament between rounds is Soon) and the screen shows one of Live, Soon and Finished at a time (`firstView()` picks the first). The search box uses `/api/broadcast/search?q=` (24 to a page, at least two letters), which also finds finished broadcasts. `splitGames()` cuts a round's PGN at each `[Event` and reads only the tags the list shows; opening a game passes its PGN to `shell.openText`, adding a round uses `import_pgn_text`. A live round is fetched again every 30 s while the screen is in front. A game opened from the screen is a tab with a `round` (`RoundList` in `shell/tabs.ts`): the games of the round (kept in memory only), the tournament's rounds, the key of the game shown (its `GameURL`, so it is found again when the round is read again) and its place. `App.tsx` `moveInRound` steps, jumps to a game or moves to another round (reading the round again when it is over 20 s old); a tab restored after a restart reads its round when it is shown. Only the round's id, the game's key and place are saved. The images in the API are not used because the desktop web view's content security policy allows no remote images.
+- **Broadcasts** (`modules/Broadcasts.tsx`, `shell/broadcasts.ts`) read the public Lichess broadcast API without a sign-in: `/api/broadcast/top` for the list (`active`, `upcoming`, and `past` with `nextPage`), `/api/broadcast/<tour>` for the rounds, and `/api/broadcast/round/<round>.pgn` for the games (moves so far, clocks and engine marks in the comments). The list's `active` part also holds tournaments whose next round has not started, so `groupCurrent()` splits them into Live and Soon by `roundStatus()` (a tournament between rounds is Soon) and the screen shows one of Live, Soon and Finished at a time (`firstView()` picks the first). The search box uses `/api/broadcast/search?q=` (24 to a page, at least two letters), which also finds finished broadcasts. `splitGames()` cuts a round's PGN at each `[Event` and reads the tags the list shows and the players' last clock times; `fetchGames()` adds the position, clocks and thinking time from `/api/broadcast/-/-/<round>`, so that the clock of the player to move runs (`timeLeft()`) and resting the pointer on a game shows its board. A live game opens at its last move, a finished one at its start. The position is often a move ahead of the PGN: `shell/roundGame.ts` adds that move. While a live game is in front, its round is read every 15 s and new moves are put on the board (`followGame()` in `shell/gametree.ts`), leaving what the user tried as variations; adding a round uses `import_pgn_text`. A live round is fetched again every 15 s while the screen is in front. A game opened from the screen is a tab with a `round` (`RoundList` in `shell/tabs.ts`): the games of the round (kept in memory only), the tournament's rounds, the key of the game shown (its `GameURL`, so it is found again when the round is read again) and its place. `App.tsx` `moveInRound` steps, jumps to a game or moves to another round (reading the round again when it is over 20 s old); a tab restored after a restart reads its round when it is shown. Only the round's id, the game's key and place are saved. The images in the API are not used because the desktop web view's content security policy allows no remote images.
 
 - **Books** (`src/books.ts`) are `4knights-book` JSON: positions by the first four FEN fields, each with its moves, game counts and weights. The Masters book is `src/data/masters-book.json`, built from the Masters Chess Database with `scripts/make-book.mjs` (point `sq serve --db` at the database, then `node scripts/make-book.mjs "Masters" apps/client/src/data/masters-book.json 20 4 40`). It is registered in `src/data/builtinBooks.ts` and read the first time a screen asks for books, so it costs nothing at start-up. Books a user makes or loads are kept in local storage; the built-in one is not.
 - **The trainer** (`modules/Trainer.tsx`, `modules/BookTrainer.tsx`) either drills the lines of the repertoire or plays against a book: `pickBookMove` chooses the other side's reply in proportion to games played, and any book move is right.

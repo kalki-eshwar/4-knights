@@ -16,4 +16,4 @@ mod search;
 pub use bot::{BOT_LEVELS, bot_move};
 pub use eval::evaluate;
 pub use mate::{longest_defence, mate_in, mate_length, mates_within};
-pub use search::{Limits, Score, SearchInfo, search};
+pub use search::{Limits, Score, SearchInfo, search, search_reporting};

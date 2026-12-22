@@ -16,7 +16,7 @@ import type { ChangedGame, RenamedGames, Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
 import { notesIn, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
-import { STOCKFISH, engineUsable, externalArgs, stepMs, useEngines } from '../engines';
+import { STOCKFISH, engineChoices, engineUsable, externalArgs, limitArgs, useEngines } from '../engines';
 import { evalText, moveLabel, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { EngineStats } from '../components/EngineSettings';
@@ -41,7 +41,11 @@ import {
   promote,
   remove,
   type GTree,
+  followGame,
 } from '../shell/gametree';
+import { clockIn } from '../shell/broadcasts';
+import { readRoundGame } from '../shell/roundGame';
+import { ClockTime, RunningClock } from '../components/RunningClock';
 import { buildTreePgn } from '../shell/pgn';
 import { emptyHistory, record, redo, undo, type BoardState } from '../shell/history';
 import { nameOf } from '../shell/databases';
@@ -121,11 +125,11 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine.on', false));
   /** The latest answer of each engine shown, by engine path ('' is the built-in engine). */
-  const [analyses, setAnalyses] = useState<Record<string, { fen: string; result: AnalysisJson; final: boolean }>>({});
+  const [analyses, setAnalyses] = useState<Record<string, { fen: string; result: AnalysisJson; lines: number; final: boolean }>>({});
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
-  const { engines, lines: engineLines } = store;
+  const { engines, lines: engineLines, limit } = store;
   const request = useRef(0);
   /** The last evaluation shown, kept on the bar while the next position is being searched. */
   const lastEval = useRef<{ share: number; text: string } | null>(null);
@@ -263,6 +267,40 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
     showLine(line);
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A broadcast game that is being played: new moves are added as they come,
+  // and whoever is looking at the last one is taken along.
+  const playing = round?.games && round.index >= 0 ? round.games[round.index] : undefined;
+  const followed = useRef({ game: playing, version });
+  useEffect(() => {
+    const was = followed.current;
+    if (!playing || was.game?.key !== playing.key || was.version !== version) {
+      followed.current = { game: playing, version };
+      return;
+    }
+    if (was.game.pgn === playing.pgn && was.game.fen === playing.fen) return;
+    let live = true;
+    Promise.all([readRoundGame(was.game), readRoundGame(playing)])
+      .then(([old, now]) => {
+        if (!live) return;
+        followed.current = { game: playing, version };
+        const b = last.current;
+        const next = followGame(b.tree, b.cur, now.tree, old.tree);
+        const added = Object.fromEntries(Object.entries(now.notes).filter(([k]) => !(k in b.notes) && !(k in old.notes)));
+        const notesNow = Object.keys(added).length ? { ...b.notes, ...added } : b.notes;
+        // The players' moves are not the user's changes: nothing to undo or to keep.
+        const o = opening.current;
+        if (o.tree === b.tree && o.notes === b.notes) opening.current = { ...o, tree: next.tree, notes: notesNow };
+        last.current = { tree: next.tree, cur: next.cur, notes: notesNow };
+        setGame(next);
+        setNotes(notesNow);
+        setHeader((h) => (h && now.line.header ? { ...h, result: now.line.header.result, plies: now.line.header.plies } : h));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [playing?.key, playing?.pgn, playing?.fen, version]);
+
   // The folder of the game's database was renamed.
   useEffect(() => setFrom((f) => (f.dbPath === line.dbPath ? f : { ...f, dbPath: line.dbPath })), [line.dbPath]);
   // The game was changed in its database, from here or from a list.
@@ -367,6 +405,31 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   );
   const select = (id: number) => setGame((g) => ({ ...g, cur: id }));
 
+  /** What a player's clock showed at the move on the board, for a game that came with clock times. */
+  const clockAt = (side: Color): number | null => {
+    const first = turnOf(startFen);
+    const way = pathTo(tree, cur);
+    for (let i = way.length - 1; i >= 0; i--) {
+      if ((i % 2 === 0) !== (side === first)) continue;
+      const ms = clockIn(tree.nodes[way[i]].extra?.commands);
+      if (ms !== null) return ms;
+    }
+    return null;
+  };
+  // At the last move of a game being played, the clocks run.
+  const atLive = !!playing?.live && playing.fen?.split(' ')[0] === (cur === 0 ? startFen : tree.nodes[cur].move!.fen).split(' ')[0];
+  const hasClocks = useMemo(() => tree.nodes.some((n) => n.extra?.commands?.includes('%clk')), [tree]);
+  const player = (side: Color) => {
+    if (!hasClocks) return null;
+    const ms = clockAt(side);
+    return (
+      <span className="board-player">
+        <span className="board-player-name">{side === 'w' ? header?.white : header?.black}</span>
+        {atLive ? <RunningClock game={playing!} side={side} /> : ms !== null && <ClockTime ms={ms} side={side} />}
+      </span>
+    );
+  };
+
   const onMainLine = isMain(tree, cur);
   const atGameEnd = onMainLine && ply === mainMoves.length;
 
@@ -414,8 +477,8 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   if (shown.length === 0) shown.push(shell.info?.stockfish ? STOCKFISH : '');
   const shownKey = shown.join('\n');
   const chosenEngine = shown[0];
-  const engineName = (p: string) =>
-    p === '' ? (shell.info?.engine ?? 'Built-in engine') : p === STOCKFISH ? (shell.info?.stockfish ?? 'Stockfish') : (engines.find((e) => e.path === p)?.name ?? p);
+  const choices = engineChoices(shell.info, engines);
+  const engineName = (p: string) => choices.find((e) => e.path === p)?.name ?? (p === STOCKFISH ? 'Stockfish' : p);
 
   // Engine: a quick look first, then a deeper search, both dropped if
   // the board has moved on.
@@ -426,9 +489,20 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const [locked, setLocked] = useState<{ fen: string; startFen: string; path: string[] } | null>(null);
   const analysedFen = locked?.fen ?? fen;
   useEffect(() => {
-    // A search runs for up to half a minute at a time, so it is told to stop.
+    // A search may have no end of its own, so it is told to stop.
     if (!engineOn || paused || !active) void call('stop_analysis', {}).catch(() => undefined);
   }, [engineOn, paused, active]);
+  // Nothing goes on thinking for a board that is closed.
+  const shownNow = useRef(shown);
+  shownNow.current = shown;
+  const activeNow = useRef(active);
+  activeNow.current = active;
+  useEffect(
+    () => () => {
+      if (activeNow.current) void call('stop_analysis', {}).catch(() => undefined);
+    },
+    [],
+  );
   // A different game on the board lets go of the lock.
   useEffect(() => setLocked(null), [version]);
   useEffect(() => {
@@ -437,52 +511,58 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
     let cancelled = false;
     // The position on the board, or the one the engine was locked on.
     const at = locked ?? { fen, startFen, path: moves.slice(0, ply).map((m) => m.uci) };
+    const running = shownKey.split('\n');
+    // The engines with threads to give share the cores; the small one has a single thread.
+    const share = running.filter(Boolean).length;
+    // What an engine says now, unless a deeper answer for the position is on screen: that one stays until it is passed.
+    const show = (engine: string, result: AnalysisJson, final: boolean) =>
+      setAnalyses((all) => {
+        const had = all[engine];
+        const deeper = had?.fen === at.fen && had.lines === engineLines && had.result.depth > result.depth;
+        return { ...all, [engine]: { fen: at.fen, result: deeper ? { ...had.result, ms: result.ms } : result, lines: engineLines, final } };
+      });
     async function run(engine: string) {
-      for (let i = 0; ; i++) {
-        const ms = stepMs(i, 0, engine !== '');
-        if (ms === null) return;
-        // An analysis goes on until the position changes: it is never final.
-        const final = false;
+      for (;;) {
         try {
-          // While a long search runs, what it has found so far is shown as it
-          // comes in, so the depth climbs instead of waiting for the end.
-          const poll = engine
-            ? setInterval(() => {
-                call<AnalysisJson | null>('analysis_progress', { fen: at.fen, engine }).then(
-                  (partial) => {
-                    if (partial && !cancelled && !done) setAnalyses((all) => {
-                      const had = all[engine];
-                      // A new search starts shallow: keep the deeper answer on screen until it passes it.
-                      if (had?.fen === at.fen && (had.final || had.result.depth > partial.depth)) return all;
-                      return { ...all, [engine]: { fen: at.fen, result: partial, final: false } };
-                    });
-                  },
-                  () => undefined,
-                );
-              }, 400)
-            : undefined;
           let done = false;
+          // A forced mate that has been seen at some depth needs no more time.
+          let settled = false;
+          const poll = setInterval(() => {
+            call<AnalysisJson | null>('analysis_progress', { fen: at.fen, engine }).then(
+              (partial) => {
+                if (!partial || cancelled || done) return;
+                show(engine, partial, false);
+                if (!settled && partial.mate != null && partial.depth >= 40) {
+                  settled = true;
+                  void call('stop_analysis', { engine }).catch(() => undefined);
+                }
+              },
+              () => undefined,
+            );
+          }, 400);
           let result: AnalysisJson;
           try {
             // The moves that led here let the engine see repetitions.
             result = await call<AnalysisJson>('analyse', {
               fen: at.fen,
-              ms,
               start_fen: at.startFen,
               moves: at.path,
+              share,
+              ...limitArgs(limit),
               ...externalArgs(engine, engineLines),
             });
           } finally {
             done = true;
-            if (poll) clearInterval(poll);
+            clearInterval(poll);
           }
           if (cancelled) return;
-          setAnalyses((all) => ({ ...all, [engine]: { fen: at.fen, result, final } }));
-          if (result.mate === 0 || result.best_uci === null) return;
-          // A forced mate that has been seen at some depth needs no more time.
-          if (result.mate != null && result.depth >= 40) return;
-          // The built-in engine stops at depth 64: nothing more to wait for.
-          if (result.depth >= 64) return;
+          // Without a limit it ends only when there is nothing more to find (the small engine goes to depth 64)…
+          const final = limit !== '' || settled || result.mate === 0 || result.best_uci === null || (engine === '' && (result.mate != null || result.depth >= 64));
+          show(engine, result, final);
+          if (final) return;
+          // …or when another screen borrowed the engine: then it goes on.
+          await new Promise((r) => setTimeout(r, 1000));
+          if (cancelled) return;
         } catch (e) {
           if (!cancelled && engine) {
             // Say why the engine did not answer, and drop it rather than
@@ -495,13 +575,15 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
       }
     }
     const timer = setTimeout(() => {
-      for (const engine of shownKey.split('\n')) void run(engine);
+      for (const engine of running) void run(engine);
     }, 180);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      // The next search of an engine ends this one; an engine switched off has none.
+      for (const engine of running) if (!shownNow.current.includes(engine)) void call('stop_analysis', { engine }).catch(() => undefined);
     };
-  }, [analysedFen, engineOn, active, paused, shownKey, engineLines, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [analysedFen, engineOn, active, paused, shownKey, engineLines, limit, optionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const answerOf = (p: string) => (analyses[p]?.fen === analysedFen ? analyses[p] : null);
   const current = answerOf(chosenEngine);
@@ -851,7 +933,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
         <>
                 <div className="panel-head">
                   <strong>
-                    <Icon name="cpu" /> {engineOn ? (current?.result.engine ?? engineName(chosenEngine)) : 'Engine'}
+                    <Icon name="cpu" /> {!engineOn ? 'Engine' : shown.length > 1 ? `${shown.length} engines` : engineName(chosenEngine)}
                   </strong>
                   <div className="engine-head-actions">
                     <Switch on={engineOn} onChange={setEngineOn} label={engineOn ? 'Turn the engine off' : 'Turn the engine on'} />
@@ -910,8 +992,8 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
                           <>
                             <div className="engine-line">
                               <span className={`engine-score ${p === chosenEngine ? '' : 'minor'}`}>{p === chosenEngine ? evalShown?.text : evalText(cur.result.text, cur.result.mate, analysedFen)}</span>
-                              <EngineStats line={(cur.result.lines?.[0] ?? cur.result) as never} />
-                              {!cur.final && <span className="muted small">{paused ? 'paused' : 'thinking…'}</span>}
+                              <EngineStats line={{ ...(cur.result.lines?.[0] ?? cur.result), time: cur.result.ms } as never} />
+                              <span className="muted small">{paused ? 'paused' : cur.final ? 'finished' : 'thinking…'}</span>
                             </div>
                             {(cur.result.lines && cur.result.lines.length > 0 ? cur.result.lines : [{ ...cur.result, mate: cur.result.mate }]).map((l, n) => (
                               <p key={n} className="pv">
@@ -1107,6 +1189,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
         )}
         <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
           <MaterialRow fen={fen} side={orientation === 'w' ? 'b' : 'w'} />
+          {player(orientation === 'w' ? 'b' : 'w')}
         </div>
         <div className="board-row">
           {engineOn && (
@@ -1127,6 +1210,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
         </div>
         <div className={`material-slot ${engineOn ? 'with-bar' : ''}`}>
           <MaterialRow fen={fen} side={orientation === 'w' ? 'w' : 'b'} />
+          {player(orientation)}
         </div>
         <div className="board-controls">
           <button className="icon-button" onClick={() => setPly(0)} disabled={ply === 0} title="Start (↑)">

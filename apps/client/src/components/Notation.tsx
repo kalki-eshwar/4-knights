@@ -38,6 +38,14 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
     const r = el.getBoundingClientRect();
     if (r.top < b.top) list.scrollTop -= b.top - r.top + 8;
     else if (r.bottom > b.bottom) list.scrollTop += r.bottom - b.bottom + 8;
+    // In a low pane the end of the list itself is out of sight: bring that part up too.
+    const body = list.closest('.pane-body');
+    if (body) {
+      const at = el.getBoundingClientRect();
+      const view = body.getBoundingClientRect();
+      if (at.top < view.top) body.scrollTop -= view.top - at.top + 8;
+      else if (at.bottom > view.bottom) body.scrollTop += at.bottom - view.bottom + 8;
+    }
   }, [current, tree]);
 
   /** Moves from `parent` on: its first child (or `only`), then the way on, each move followed by its variations. */

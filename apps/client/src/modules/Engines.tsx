@@ -7,9 +7,7 @@ import type { Shell } from '../App';
 import { RIcon } from '../components/Art';
 import { EngineSettings } from '../components/EngineSettings';
 import { Switch } from '../components/Switch';
-import { STOCKFISH, engineUsable, useEngines } from '../engines';
-
-const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path;
+import { STOCKFISH, engineChoices, engineUsable, useEngines } from '../engines';
 
 /** The engines, each with its switch and settings: on their own screen and in Settings. */
 export function EngineList({ shell }: { shell: Shell }) {
@@ -27,16 +25,7 @@ export function EngineList({ shell }: { shell: Shell }) {
     }
   }
 
-  // `added` ones can be removed; every engine but the program's own has settings.
-  const cards: { path: string; name: string; note: string; builtIn: boolean; added: boolean; settings: boolean }[] = [
-    ...(shell.info?.stockfish
-      ? [{ path: STOCKFISH, name: shell.info.stockfish, note: 'Open-source chess engine', builtIn: true, added: false, settings: true }]
-      : []),
-    { path: '', name: shell.info?.engine ?? 'Built-in engine', note: 'Small and quick. Plays the practice bots', builtIn: true, added: false, settings: false },
-    ...(canAdd
-      ? store.engines.map((e) => ({ path: e.path, name: e.name, note: folderOf(e.path), builtIn: false, added: true, settings: true }))
-      : []),
-  ];
+  const cards = engineChoices(shell.info, store.engines);
 
   return (
     <>
@@ -48,7 +37,7 @@ export function EngineList({ shell }: { shell: Shell }) {
             <article key={c.path || 'built-in'} className={`engine-card ${on ? 'on' : ''}`}>
               <div className="engine-card-main">
                 <span className="engine-card-icon">
-                  <RIcon name={c.builtIn ? 'computer' : 'bolt'} size={22} />
+                  <RIcon name={c.kind === 'added' ? 'bolt' : 'computer'} size={22} />
                 </span>
                 <div className="engine-card-text">
                   <strong>{c.name}</strong>
@@ -57,7 +46,7 @@ export function EngineList({ shell }: { shell: Shell }) {
                   </span>
                 </div>
                 <div className="engine-card-actions">
-                  {c.settings && (
+                  {c.kind !== 'small' && (
                     <button
                       className={`icon-button ${open === c.path ? 'active' : ''}`}
                       onClick={() => setOpen(open === c.path ? null : c.path)}
@@ -68,7 +57,7 @@ export function EngineList({ shell }: { shell: Shell }) {
                       <RIcon name="cog" size={18} />
                     </button>
                   )}
-                  {c.added && (
+                  {c.kind === 'added' && (
                     <button className="button ghost small" onClick={() => store.remove(c.path)} aria-label={`Remove ${c.name}`}>
                       Remove
                     </button>
@@ -81,9 +70,9 @@ export function EngineList({ shell }: { shell: Shell }) {
                   />
                 </div>
               </div>
-              {open === c.path && c.settings && (
+              {open === c.path && c.kind !== 'small' && (
                 <div className="engine-card-settings">
-                  <EngineSettings path={c.path} />
+                  <EngineSettings path={c.path} cores={shell.info?.cores} />
                 </div>
               )}
             </article>
@@ -95,7 +84,7 @@ export function EngineList({ shell }: { shell: Shell }) {
       {canAdd && (
         <p className="muted small">
           Stockfish is part of 4Knights (both are free software). Other engines you add, such as Lc0, run as separate programs that 4Knights
-          talks to over the UCI protocol. Think time and lines are on the gear in the analysis board&rsquo;s engine pane.
+          talks to over the UCI protocol. How long they think and how many lines they show are on the gear in the analysis board&rsquo;s engine pane.
         </p>
       )}
       {canAdd && (

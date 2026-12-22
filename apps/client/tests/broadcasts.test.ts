@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { dateRange, firstView, groupCurrent, roundStatus, splitGames, who, type BroadcastPreview } from '../src/shell/broadcasts';
+import { clockRuns, dateRange, firstView, groupCurrent, roundStatus, splitGames, timeLeft, who, withPositions, type BroadcastPreview } from '../src/shell/broadcasts';
 
 const game = (n: number, result: string, moves: string) => `[Event "Round 9: A${n} - B${n}"]
 [Site "https://lichess.org/broadcast/x/round-9/abc/G${n}"]
@@ -107,4 +107,35 @@ test('dates collapse to one when the start and end are the same day', () => {
   const day = Date.UTC(2026, 11, 12, 12);
   assert.equal(dateRange(undefined), '');
   assert.equal(dateRange([day]), dateRange([day, day + 1000]));
+});
+
+describe('clocks and positions', () => {
+  const pgn = [game(1, '*', '1. e4 { [%eval 0.18] [%clk 1:30:55] } 1... e5 { [%clk 1:30:27] } 2. Nf3 { [%clk 1:29:00] } *'), game(2, '1-0', '1. d4 d5 1-0')].join('\n');
+  const fen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2';
+  const playing = [{ id: 'G1', fen, lastMove: 'g1f3', thinkTime: 60, players: [{ clock: 534000 }, { clock: 542700 }] }];
+
+  test('the last clock time of each player is read from the moves', () => {
+    const [a, b] = splitGames(pgn);
+    assert.deepEqual(a.clock, { w: 5340000, b: 5427000 });
+    assert.deepEqual(b.clock, { w: null, b: null });
+    assert.equal(clockRuns(a), null, 'it stands still while the last move time is not known');
+    assert.equal(timeLeft(a, 'b'), 5427000);
+  });
+
+  test('the clock of the player to move in a live game counts down', () => {
+    const [a, b] = withPositions(splitGames(pgn), playing, 1_000_000);
+    assert.equal(a.fen, fen);
+    assert.equal(clockRuns(a), 'b');
+    assert.equal(timeLeft(a, 'b', 1_000_000), 5427000 - 60000);
+    assert.equal(timeLeft(a, 'b', 1_005_000), 5427000 - 65000);
+    assert.equal(timeLeft(a, 'w', 1_005_000), 5340000);
+    assert.equal(timeLeft(a, 'b', 99_000_000), 0);
+    // A game Lichess does not mention stays as it was.
+    assert.equal(b.fen, null);
+  });
+
+  test('odd answers change nothing', () => {
+    assert.deepEqual(withPositions(splitGames(pgn), undefined), splitGames(pgn));
+    assert.deepEqual(withPositions(splitGames(pgn), [null, {}, { id: 'zz' }]), splitGames(pgn));
+  });
 });

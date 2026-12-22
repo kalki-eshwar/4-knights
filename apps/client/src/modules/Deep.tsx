@@ -52,8 +52,7 @@ export function Deep({ shell }: { shell: Shell }) {
   function stop() {
     token.current++;
     setRunning(null);
-    // A newer analysis makes the running one stop; a very short one does it.
-    call('analyse', { fen: shell.boardFen, ms: 50 }).catch(() => undefined);
+    call('stop_analysis', { engine: external }).catch(() => undefined);
   }
 
   const here = running?.fen === shell.boardFen;

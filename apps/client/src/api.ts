@@ -47,7 +47,7 @@ function errorText(e: unknown): string {
  * export, opening or catching up with a database whose index needs repair, a
  * search or a puzzle hunt through every game, and (on phones) waiting for the
  * database to open at start-up; and waiting for the person to sign in to
- * Lichess in the browser, which stops by itself. They have no time limit. Database commands that
+ * Lichess in the browser, which stops by itself; and an analysis. They have no time limit. Database commands that
  * find another one running answer "busy" within seconds.
  */
 const UNLIMITED = new Set([
@@ -80,9 +80,11 @@ const UNLIMITED = new Set([
   'startup_error',
   'oauth_wait',
   'add_puzzles',
+  // Goes on until it is told to stop, when the person wants no limit.
+  'analyse',
 ]);
 
-/** How long any other command may take. The slowest, an analysis, stops itself after 30 s. */
+/** How long any other command may take. */
 const TIME_LIMIT_MS = 90_000;
 
 /** The time limit of a command in milliseconds, or null if it has none. */

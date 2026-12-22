@@ -6,7 +6,7 @@ import type { Shell } from '../App';
 import { call } from '../api';
 import { Board } from '../components/Board';
 import { START_FEN } from '../chess';
-import { STOCKFISH, useEngines } from '../engines';
+import { engineChoices, useEngines } from '../engines';
 import { writeMoves } from '../repertoire';
 import { buildPgn } from '../shell/pgn';
 import { saveText } from '../api';
@@ -17,11 +17,7 @@ const MAX_PLIES = 400;
 export function Match({ shell }: { shell: Shell }) {
   const store = useEngines();
   const canAdd = shell.info?.external_engines === true;
-  const options = [
-    ...(shell.info?.stockfish ? [{ name: shell.info.stockfish, path: STOCKFISH }] : []),
-    { name: shell.info?.engine ?? 'Built-in engine', path: '' },
-    ...(canAdd ? store.engines : []),
-  ];
+  const options = engineChoices(shell.info, store.engines);
   const [white, setWhite] = useState('');
   const [black, setBlack] = useState('');
   const [ms, setMs] = useState(1000);

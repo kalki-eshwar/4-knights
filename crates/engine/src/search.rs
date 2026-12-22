@@ -11,7 +11,7 @@
 //! is not a draw, as the game would go on.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sq_rules::{Move, Position};
@@ -51,6 +51,9 @@ pub struct Limits {
     /// Set from another thread to stop the search early; it then returns
     /// the best result found so far.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Kept at about the number of positions looked at so far, for a
+    /// screen that shows the search at work between two depths.
+    pub counter: Option<Arc<AtomicU64>>,
 }
 
 impl Default for Limits {
@@ -60,6 +63,7 @@ impl Default for Limits {
             time: Some(Duration::from_millis(500)),
             nodes: None,
             stop: None,
+            counter: None,
         }
     }
 }
@@ -79,6 +83,7 @@ pub(crate) struct Searcher {
     deadline: Option<Instant>,
     node_limit: Option<u64>,
     stop: Option<Arc<AtomicBool>>,
+    counter: Option<Arc<AtomicU64>>,
     pub stopped: bool,
     /// Hashes of positions on the path from the game start to the node.
     pub path: Vec<u64>,
@@ -116,6 +121,7 @@ impl Searcher {
             deadline: limits.time.map(|t| started + t),
             node_limit: limits.nodes,
             stop: limits.stop.clone(),
+            counter: limits.counter.clone(),
             stopped: false,
             path: history.to_vec(),
             root: history.len().saturating_sub(1),
@@ -127,6 +133,9 @@ impl Searcher {
 
     fn check_limits(&mut self) {
         if self.nodes & 2047 == 0 {
+            if let Some(c) = &self.counter {
+                c.store(self.nodes, Ordering::Relaxed);
+            }
             if let Some(d) = self.deadline
                 && Instant::now() >= d
             {
@@ -338,6 +347,16 @@ impl Searcher {
 /// Searches `pos`. `history` holds the hashes of earlier positions in the
 /// game (oldest first, ending with `pos`) for repetition detection.
 pub fn search(pos: &Position, history: &[u64], limits: &Limits) -> SearchInfo {
+    search_reporting(pos, history, limits, &mut |_| {})
+}
+
+/// [`search`], which also hands over what it has found after each depth.
+pub fn search_reporting(
+    pos: &Position,
+    history: &[u64],
+    limits: &Limits,
+    report: &mut dyn FnMut(&SearchInfo),
+) -> SearchInfo {
     let started = Instant::now();
     let mut path = history.to_vec();
     if path.last() != Some(&pos.hash()) {
@@ -373,6 +392,9 @@ pub fn search(pos: &Position, history: &[u64], limits: &Limits) -> SearchInfo {
         info.score = Score::from_internal(score);
         info.pv = s.pv[0].clone();
         info.best = info.pv.first().copied().or(info.best);
+        info.nodes = s.nodes;
+        info.elapsed = started.elapsed();
+        report(&info);
         // A found mate cannot get shorter with more depth.
         if matches!(info.score, Score::Mate(n) if n > 0 && (n * 2 - 1) as u32 <= depth) {
             break;
@@ -393,6 +415,7 @@ mod tests {
             time: None,
             nodes: None,
             stop: None,
+            counter: None,
         }
     }
 
@@ -409,6 +432,17 @@ mod tests {
         let info = search(&pos, &[], &fixed(8));
         assert_eq!(info.score, Score::Mate(3), "{info:?}");
         assert_eq!(info.pv.len(), 5, "{info:?}");
+    }
+
+    #[test]
+    fn each_finished_depth_is_reported() {
+        let mut depths = Vec::new();
+        let info = search_reporting(&Position::startpos(), &[], &fixed(4), &mut |i| {
+            assert!(i.best.is_some() && i.nodes > 0);
+            depths.push(i.depth);
+        });
+        assert_eq!(depths, [1, 2, 3, 4]);
+        assert_eq!(info.depth, 4);
     }
 
     #[test]
@@ -583,6 +617,7 @@ mod tests {
             time: None,
             nodes: None,
             stop: Some(Arc::clone(&stop)),
+            counter: None,
         };
         let stopper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -633,6 +668,7 @@ mod tests {
             time: Some(Duration::from_millis(100)),
             nodes: None,
             stop: None,
+            counter: None,
         };
         let info = search(&Position::startpos(), &[], &limits);
         assert!(

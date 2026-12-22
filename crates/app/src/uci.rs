@@ -106,6 +106,26 @@ pub fn parse_option(rest: &str) -> Option<EngineOption> {
     Some(opt)
 }
 
+/// The logical cores of this computer.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// The threads an engine gets when the user has not chosen: half the cores.
+pub fn default_threads() -> usize {
+    (cores() / 2).max(1)
+}
+
+/// The threads for one of `share` engines analysing side by side on `cores`
+/// cores: what was chosen for it, but no more than an even share, or the
+/// greediest engine would leave the others standing still.
+pub fn shared_threads(chosen: usize, share: usize, cores: usize) -> usize {
+    if share < 2 {
+        return chosen.max(1);
+    }
+    chosen.min(cores / share).max(1)
+}
+
 /// What a finished (or stopped) search found.
 #[derive(Debug)]
 pub struct Found {
@@ -241,12 +261,10 @@ impl UciEngine {
             }
         }
         // The usual strength settings, where the engine has them.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         if self.has_option("Threads") {
-            self.send(&format!(
-                "setoption name Threads value {}",
-                (threads / 2).max(1)
-            ))?;
+            let threads = default_threads().to_string();
+            self.send(&format!("setoption name Threads value {threads}"))?;
+            self.applied.insert("Threads".into(), threads);
         }
         if self.has_option("Hash") {
             // Phones have less memory to spare.
@@ -350,14 +368,15 @@ impl UciEngine {
         Err(format!("{} would not stop searching.", self.name))
     }
 
-    /// Looks at the position for `movetime`, or until `stop` is set, with
-    /// `multipv` candidate lines. `position` is a UCI `position` command
+    /// Looks at the position for `movetime` (None: with no limit) or as far
+    /// as `depth`, or until `stop` is set, with `multipv` candidate lines. `position` is a UCI `position` command
     /// body, such as `fen <FEN> moves e2e4 e7e5`.
     pub fn analyse(
         &mut self,
         position: &str,
         multipv: u32,
-        movetime: Duration,
+        movetime: Option<Duration>,
+        depth: Option<u32>,
         stop: &AtomicBool,
         on_update: &mut dyn FnMut(&[Info], Duration),
     ) -> Result<Found, String> {
@@ -369,7 +388,17 @@ impl UciEngine {
         // Anything left over from before belongs to no search now.
         while self.lines.try_recv().is_ok() {}
         self.send(&format!("position {position}"))?;
-        self.send(&format!("go movetime {}", movetime.as_millis().max(1)))?;
+        let mut go = String::from("go");
+        if let Some(d) = depth {
+            go += &format!(" depth {}", d.max(1));
+        }
+        if let Some(t) = movetime {
+            go += &format!(" movetime {}", t.as_millis().max(1));
+        }
+        if depth.is_none() && movetime.is_none() {
+            go += " infinite";
+        }
+        self.send(&go)?;
         self.searching = true;
         let started = Instant::now();
         let mut latest: Vec<Info> = Vec::new();
@@ -380,17 +409,19 @@ impl UciEngine {
         let mut told = Instant::now();
         let mut changed = false;
         // The engine should end by itself at `movetime`; this is for one
-        // that does not.
-        let mut deadline = started + movetime + STOP_WAIT;
+        // that does not. A search with no limit has none until it is stopped.
+        let mut deadline = movetime.map(|t| started + t + STOP_WAIT);
         loop {
             if !stopped && stop.load(Ordering::Relaxed) {
                 stopped = true;
                 self.send("stop")?;
-                deadline = deadline.min(Instant::now() + STOP_WAIT);
+                let soon = Instant::now() + STOP_WAIT;
+                deadline = Some(deadline.map_or(soon, |d| d.min(soon)));
             }
-            let wait = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(15));
+            let tick = Duration::from_millis(15);
+            let wait = deadline.map_or(tick, |d| {
+                d.saturating_duration_since(Instant::now()).min(tick)
+            });
             match self.lines.recv_timeout(wait) {
                 Ok(line) => {
                     if let Some(info) = parse_info(&line) {
@@ -415,7 +446,7 @@ impl UciEngine {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
                         return Err(format!("{} did not finish its search.", self.name));
                     }
                 }
@@ -535,6 +566,14 @@ mod tests {
         assert_eq!((i.depth, i.multipv, i.nodes), (18, 2, 1_234_567));
         assert_eq!(i.score, Score::Cp(-31));
         assert_eq!(i.pv, ["e7e5", "g1f3", "b8c6"]);
+    }
+
+    #[test]
+    fn engines_side_by_side_share_the_cores() {
+        assert_eq!(shared_threads(16, 1, 12), 16, "alone, as chosen");
+        assert_eq!(shared_threads(16, 2, 12), 6);
+        assert_eq!(shared_threads(2, 2, 12), 2, "never more than chosen");
+        assert_eq!(shared_threads(8, 4, 2), 1, "always one");
     }
 
     #[test]

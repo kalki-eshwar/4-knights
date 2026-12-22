@@ -120,10 +120,26 @@ pub struct ProgressArgs {
     pub engine: String,
 }
 
+/// Which analysis to stop: one engine's, or every one.
+#[derive(Deserialize)]
+pub struct StopArgs {
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
 #[derive(Deserialize)]
 pub struct AnalyseArgs {
     pub fen: String,
     pub ms: Option<u64>,
+    /// Goes on until it is told to stop, whatever `ms` says.
+    #[serde(default)]
+    pub infinite: bool,
+    /// Ends at this depth, if it gets there before its time is up.
+    #[serde(default)]
+    pub depth: Option<u32>,
+    /// How many engines are analysing side by side, to share the cores.
+    #[serde(default)]
+    pub share: Option<usize>,
     /// The game that led to `fen`, if any, so the engine knows which
     /// positions would repeat.
     #[serde(default)]
@@ -140,7 +156,7 @@ pub struct AnalyseArgs {
     /// Settings chosen on the engine settings screen, by option name.
     #[serde(default)]
     pub options: std::collections::HashMap<String, String>,
-    /// How many candidate lines an external engine reports (1 to 5).
+    /// How many candidate lines an external engine reports (1 to 8).
     #[serde(default)]
     pub lines: Option<u32>,
 }

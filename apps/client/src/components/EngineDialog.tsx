@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import type { Shell } from '../App';
-import { STOCKFISH, engineUsable, useEngines } from '../engines';
+import { LIMITS, engineChoices, useEngines } from '../engines';
 import { EngineSettings } from './EngineSettings';
 import { Modal } from './Modal';
 import { Switch } from './Switch';
@@ -11,12 +11,7 @@ import { Switch } from './Switch';
 export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => void }) {
   const store = useEngines();
   const canAdd = shell.info?.external_engines === true;
-  const list: { path: string; name: string }[] = [
-    ...(shell.info?.stockfish ? [{ path: STOCKFISH, name: shell.info.stockfish }] : []),
-    { path: '', name: shell.info?.engine ?? 'Built-in engine' },
-    ...(canAdd ? store.engines.map((e) => ({ path: e.path, name: e.name })) : []),
-  ];
-  const usable = list.filter((e) => engineUsable(shell.info, store.engines, e.path));
+  const usable = engineChoices(shell.info, store.engines);
   const running = new Set(store.shown);
   const [editing, setEditing] = useState<string>(() => store.shown.find((p) => usable.some((e) => e.path === p)) ?? usable[0]?.path ?? '');
   const lines = store.lines;
@@ -48,6 +43,23 @@ export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => 
         <h3>Analysis</h3>
         <label className="field-row">
           <span>
+            Think for
+            <small className="muted">How long to work on each position. With no limit it goes deeper until you move, pause or switch it off.</small>
+          </span>
+          <select aria-label="Think for" value={store.limit} onChange={(e) => store.setLimit(e.target.value)}>
+            {LIMITS.map((g) => (
+              <optgroup key={g.group} label={g.group}>
+                {g.items.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <label className="field-row">
+          <span>
             Lines
             <small className="muted">How many best moves to show, for an engine that can (not the built-in one).</small>
           </span>
@@ -63,7 +75,7 @@ export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => 
 
       <section className="dialog-section">
         <h3>Engines</h3>
-        <p className="muted small">Switch on more than one to see their answers side by side.</p>
+        <p className="muted small">Switch on more than one to see their answers side by side. They share the computer&rsquo;s cores evenly, so each gets less deep than it would alone.</p>
         <ul className="engine-pick">
           {usable.map((e) => (
             <li key={e.path || 'built-in'} className={editing === e.path ? 'current' : ''}>
@@ -71,6 +83,9 @@ export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => 
               <button className="engine-pick-name" onClick={() => setEditing(e.path)} aria-pressed={editing === e.path}>
                 {e.name}
               </button>
+              <span className="muted small engine-pick-note" title={e.note}>
+                {e.note}
+              </span>
             </li>
           ))}
         </ul>
@@ -95,7 +110,7 @@ export function EngineDialog({ shell, onClose }: { shell: Shell; onClose: () => 
             </button>
           )}
         </h3>
-        <EngineSettings path={editing} />
+        <EngineSettings path={editing} cores={shell.info?.cores} />
       </section>
     </Modal>
   );

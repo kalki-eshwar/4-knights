@@ -132,6 +132,37 @@ export function promote(t: GTree, id: number): GTree | null {
   return null;
 }
 
+/**
+ * `t` with the moves of a game that is still being played brought up to date
+ * from `fresh`, which has the moves played so far. The moves played are the
+ * main line; what the user tried stays, as variations. `before` has the moves
+ * as they were known until now: whoever stood on the last one goes along to
+ * the new last one, also when the broadcast has put a wrong move right.
+ */
+export function followGame(t: GTree, cur: number, fresh: GTree, before: GTree): { tree: GTree; cur: number } {
+  let tip: number | undefined = 0;
+  for (const n of mainline(before)) {
+    tip = tip === undefined ? undefined : t.nodes[tip].children.find((c) => t.nodes[c].move?.uci === before.nodes[n].move?.uci);
+  }
+  let tree = t;
+  let at = 0;
+  for (const n of mainline(fresh)) {
+    const played = fresh.nodes[n];
+    const parent = at;
+    const r = addMove(tree, parent, played.move!);
+    tree = r.tree;
+    at = r.id;
+    const kids = tree.nodes[parent].children;
+    if (kids[0] !== at || (played.extra && !tree.nodes[at].extra)) {
+      const nodes = tree.nodes.slice();
+      nodes[parent] = { ...nodes[parent], children: [at, ...kids.filter((c) => c !== at)] };
+      if (played.extra && !nodes[at].extra) nodes[at] = { ...nodes[at], extra: played.extra };
+      tree = { nodes };
+    }
+  }
+  return { tree, cur: cur === tip ? at : cur };
+}
+
 /** The moves along `ids`. */
 export const movesOf = (t: GTree, ids: number[]): MoveJson[] => ids.map((n) => t.nodes[n].move!);
 

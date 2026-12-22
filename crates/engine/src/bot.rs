@@ -61,6 +61,7 @@ pub fn bot_move(pos: &Position, history: &[u64], level: u8) -> Option<Move> {
             time: (time_ms > 0).then(|| Duration::from_millis(time_ms)),
             nodes: None,
             stop: None,
+            counter: None,
         };
         let info = search(pos, history, &limits);
         // Never miss a forced mate, whatever the noise.
@@ -86,6 +87,7 @@ pub fn bot_move(pos: &Position, history: &[u64], level: u8) -> Option<Move> {
         time: (time_ms > 0).then(|| Duration::from_millis(time_ms)),
         nodes: None,
         stop: None,
+        counter: None,
     };
     let mut s = Searcher::new(&path, &limits);
     let mut scores: Option<Vec<i32>> = None;

@@ -17,10 +17,22 @@ interface State {
   lines: number;
   /** Options chosen on the engine settings screen, by engine path ('' is the built-in engine). */
   options: Record<string, Record<string, string>>;
+  /** How long the engines think about a position on the analysis board (see LIMITS). */
+  limit: string;
 }
 
 /** The path that names the Stockfish compiled into the program (see crates/stockfish). */
 export const STOCKFISH = 'builtin:stockfish';
+
+/** How long the engines think about a position on the analysis board: '' is without end, 't30' 30 seconds, 'd30' to depth 30. */
+export const LIMITS: { group: string; items: { id: string; label: string }[] }[] = [
+  { group: 'Until you stop it', items: [{ id: '', label: 'No limit (infinite)' }] },
+  { group: 'For a time', items: [5, 10, 30, 60, 300].map((s) => ({ id: `t${s}`, label: s < 60 ? `${s} seconds` : s === 60 ? '1 minute' : `${s / 60} minutes` })) },
+  { group: 'To a depth', items: [20, 25, 30, 35, 40].map((d) => ({ id: `d${d}`, label: `Depth ${d}` })) },
+];
+
+/** A stored limit made sound: one of LIMITS, or none. */
+export const cleanLimit = (x: unknown): string => (typeof x === 'string' && LIMITS.some((g) => g.items.some((i) => i.id === x)) ? x : '');
 
 let state: State = {
   engines: storageGet<ExternalEngine[]>('sq.engines', []),
@@ -28,6 +40,7 @@ let state: State = {
   shown: [],
   lines: storageGet('sq.engine.lines', 1),
   options: storageGet('sq.engine.opts', {}),
+  limit: cleanLimit(storageGet<unknown>('sq.engine.limit', '')),
 };
 state.shown = storageGet<string[] | null>('sq.engine.shown', null) ?? [state.use];
 // Once: whoever was on the program's own engine (the old default) moves to
@@ -37,18 +50,69 @@ if (!storageGet('sq.engine.sf19', false)) {
   storageSet('sq.engine.sf19', true);
 }
 if (state.shown.length === 0) state.shown = [state.use];
+state.shown = strongestFirst(state.shown);
 const listeners = new Set<() => void>();
+/** The Stockfish inside the program, once the app has said which one it has. */
+let bundled: string | null = null;
+
+/**
+ * The engines shown, when the user has added their own copy of the very
+ * Stockfish the program has inside: the two are one engine, so theirs stands
+ * for both. (Another version has another name, and stays an engine of its own.)
+ */
+export function withoutTwin(shown: string[], engines: ExternalEngine[], inside: string | null): string[] {
+  const twin = twinOf(engines, inside);
+  return twin ? [...new Set(shown.map((p) => (p === STOCKFISH ? twin.path : p)))] : shown;
+}
+
+/** The user's own copy of the Stockfish inside the program, if they added one. */
+const twinOf = (engines: ExternalEngine[], inside: string | null | undefined): ExternalEngine | undefined =>
+  inside ? engines.find((e) => e.name.trim().toLowerCase() === inside.trim().toLowerCase()) : undefined;
+
+export interface EngineChoice {
+  path: string;
+  name: string;
+  /** What sets it apart, in a few words. */
+  note: string;
+  kind: 'stockfish' | 'small' | 'added';
+}
+
+/** Every engine that can be used here, each once and each with a name of its own. */
+export function engineChoices(info: Info | null, added: ExternalEngine[]): EngineChoice[] {
+  const inside = info?.stockfish ?? null;
+  const own = info?.external_engines === true ? added : [];
+  const twin = twinOf(own, inside);
+  const folder = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path;
+  return [
+    ...(inside && !twin ? [{ path: STOCKFISH, name: inside, note: 'Comes with 4Knights. Open-source chess engine', kind: 'stockfish' as const }] : []),
+    ...own.map((e) => ({
+      path: e.path,
+      // Two of one name are told apart by the folder they are in.
+      name: own.filter((o) => o.name === e.name).length > 1 ? `${e.name} (${folder(e.path).split(/[\\/]/).pop()})` : e.name,
+      note: e === twin ? `Your copy, used in place of the same one in 4Knights. ${folder(e.path)}` : folder(e.path),
+      kind: 'added' as const,
+    })),
+    { path: '', name: info?.engine ?? 'Built-in engine', note: 'Small and quick. Plays the practice bots', kind: 'small' as const },
+  ];
+}
 
 function set(next: Partial<State>) {
   state = { ...state, ...next };
-  if (state.shown.length === 0) state.shown = [''];
+  state.shown = strongestFirst(withoutTwin(state.shown, state.engines, bundled));
+  if (state.shown.length === 0) state.shown = [bundled ? STOCKFISH : ''];
   state.use = state.shown[0];
   storageSet('sq.engine.shown', state.shown);
   storageSet('sq.engines', state.engines);
   storageSet('sq.engine.use', state.use);
   storageSet('sq.engine.lines', state.lines);
   storageSet('sq.engine.opts', state.options);
+  storageSet('sq.engine.limit', state.limit);
   listeners.forEach((l) => l());
+}
+
+/** The first engine shown moves the evaluation bar and reviews games, so the small one comes last. */
+export function strongestFirst(shown: string[]): string[] {
+  return [...shown.filter((p) => p !== ''), ...shown.filter((p) => p === '')];
 }
 
 /** Whether the engine at `path` can run here: '' is the program's own engine. */
@@ -64,8 +128,10 @@ export function activeEngine(info: Info | null, s: { use: string; engines: Exter
   return engineUsable(info, s.engines, s.use) ? s.use : '';
 }
 
-/** Moves off Stockfish when this build has none. Called once the app has said what it can do. */
+/** Moves off Stockfish when this build has none, or when the user's own copy takes its place. Called once the app has said what it can do. */
 export function reconcileEngines(info: Info): void {
+  bundled = info.stockfish ?? null;
+  if (info.external_engines && state.shown.includes(STOCKFISH) && twinOf(state.engines, bundled)) set({});
   if (!info.stockfish && state.shown.includes(STOCKFISH)) {
     const rest = state.shown.filter((p) => p !== STOCKFISH);
     set({ shown: rest.length ? rest : [''] });
@@ -95,6 +161,7 @@ export function useEngines() {
     toggleShown: (path: string) =>
       set({ shown: state.shown.includes(path) ? state.shown.filter((p) => p !== path) : [...state.shown, path] }),
     setLines: (lines: number) => set({ lines }),
+    setLimit: (limit: string) => set({ limit: cleanLimit(limit) }),
     setOption: (path: string, name: string, value: string) =>
       set({ options: { ...state.options, [path]: { ...(state.options[path] ?? {}), [name]: value } } }),
     resetOptions: (path: string) => {
@@ -118,37 +185,10 @@ export const syzygyPath = (): string => storageGet<string>('sq.syzygy', '');
 export const externalArgs = (engine: string, lines?: number): Record<string, unknown> =>
   engine ? { engine, ...(lines ? { lines } : {}), syzygy: syzygyPath(), options: state.options[engine] ?? {} } : {};
 
-/** The lengths, in milliseconds, of the searches that make up one analysis:
- *  each twice the one before, the last as long as the think time. Showing the
- *  result of each is what makes the depth climb while the engine thinks, rather
- *  than jump once at the end. */
-export function thinkSteps(totalMs: number, first = 200): number[] {
-  const total = Math.max(50, Math.round(totalMs));
-  const steps: number[] = [];
-  for (let ms = first; ms < total; ms *= 2) steps.push(ms);
-  steps.push(total);
-  return steps;
+/** The arguments that give an analysis this limit. */
+export function limitArgs(limit: string): { infinite: true } | { ms: number } | { depth: number } {
+  const n = Number(limit.slice(1));
+  if (limit.startsWith('t')) return { ms: n * 1000 };
+  if (limit.startsWith('d')) return { depth: n };
+  return { infinite: true };
 }
-
-/** The longest single search asked of an engine (the app allows 30 s at most). */
-const LONGEST_STEP_MS = 30_000;
-
-/**
- * How long search number `i` of an analysis lasts, or null once the analysis
- * is over. An engine that reports as it goes (every UCI engine) is given one
- * search of the think time, or searches of the longest length one after the
- * other when there is no limit, the hash carrying it deeper each time. The
- * built-in engine reports only at the end, so it gets a run of searches that
- * double in length (see `thinkSteps`), to have something to show early.
- */
-export function stepMs(i: number, thinkSeconds: number, streaming: boolean, first = 200): number | null {
-  if (streaming) {
-    if (thinkSeconds <= 0) return LONGEST_STEP_MS;
-    return i === 0 ? Math.min(thinkSeconds * 1000, LONGEST_STEP_MS_SET) : null;
-  }
-  if (thinkSeconds > 0) return thinkSteps(thinkSeconds * 1000, first)[i] ?? null;
-  return Math.min(first * 2 ** Math.min(i, 20), LONGEST_STEP_MS);
-}
-
-/** The longest search an engine can be asked for in one go (the app allows a minute). */
-const LONGEST_STEP_MS_SET = 60_000;

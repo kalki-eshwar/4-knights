@@ -53,7 +53,7 @@ import type { ModuleId } from './shell/modules';
 import { ribbonFor, type Now } from './shell/ribbon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
 import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
-import { fetchRound, fetchTour, splitGames } from './shell/broadcasts';
+import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
 import { mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
 import { buildTreePgn } from './shell/pgn';
@@ -62,6 +62,7 @@ import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
+import { readRoundGame } from './shell/roundGame';
 import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
@@ -105,6 +106,9 @@ export interface Toast {
   /** A button in the message, such as Undo. */
   action?: { label: string; run: () => void };
 }
+
+/** How often a broadcast round that is being played is read again. */
+const ROUND_REFRESH_MS = 15_000;
 
 /** A broadcast round and its games, as the Broadcasts screen hands them over. */
 export type RoundSource = Pick<RoundList, 'tourId' | 'tourName' | 'roundId' | 'roundName' | 'rounds' | 'games'>;
@@ -648,9 +652,10 @@ export default function App() {
   );
 
   // The games of a broadcast round: open one, step through them, jump to one or to another round.
-  const lineOfRoundGame = useCallback(async (g: { pgn: string }): Promise<Line> => {
-    const got = await readPasted(g.pgn);
-    return { ...got.line, imported: { tree: got.tree, notes: got.notes } };
+  // One that is being played opens at the move just made, a finished one at its start.
+  const lineOfRoundGame = useCallback(async (g: RoundGame): Promise<Line> => {
+    const got = await readRoundGame(g);
+    return { ...got.line, imported: { tree: got.tree, notes: got.notes }, cur: g.live ? (mainline(got.tree).pop() ?? 0) : 0 };
   }, []);
 
   const openRound = useCallback(
@@ -678,13 +683,13 @@ export default function App() {
         let { games, roundId, roundName } = r;
         let index = to.index ?? -1;
         if (to.roundId && to.roundId !== r.roundId) {
-          games = splitGames(await fetchRound(to.roundId));
+          games = (await fetchGames(to.roundId)).games;
           roundId = to.roundId;
           roundName = r.rounds?.find((x) => x.id === to.roundId)?.name ?? roundName;
           index = 0;
         } else {
           // A round being played has new games and moves: read it again when it has been a while.
-          if (!games || Date.now() - r.readAt > 20_000) games = splitGames(await fetchRound(r.roundId));
+          if (!games || Date.now() - r.readAt > 20_000) games = (await fetchGames(r.roundId)).games;
           if (to.delta !== undefined) {
             const here = roundIndexOf(games, r.key, r.index);
             index = here < 0 ? -1 : here + to.delta;
@@ -715,11 +720,10 @@ export default function App() {
     if (!roundTab?.round) return;
     const { id, round } = roundTab;
     let live = true;
-    Promise.all([fetchRound(round.roundId), round.rounds ? null : fetchTour(round.tourId)])
-      .then(([text, tour]) => {
+    Promise.all([fetchGames(round.roundId), round.rounds ? null : fetchTour(round.tourId)])
+      .then(([{ games }, tour]) => {
         const t = tabsRef.current.find((x) => x.id === id);
         if (!live || !t?.round || t.round.games) return;
-        const games = splitGames(text);
         const index = roundIndexOf(games, t.round.key, t.round.index);
         const rounds = tour ? tour.rounds.map((x) => ({ id: x.id, name: x.name })) : t.round.rounds;
         commit(tabsRef.current.map((x) => (x.id === id ? { ...x, round: { ...t.round!, games, index, rounds, readAt: Date.now() } } : x)));
@@ -729,6 +733,35 @@ export default function App() {
       live = false;
     };
   }, [roundTab?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While a game of a round is being played, the board in front of the user keeps up with it.
+  const livePlay = activeTab.kind === 'game' && activeTab.round?.games?.[activeTab.round.index]?.live ? activeTab : null;
+  const liveRound = livePlay?.round?.roundId;
+  useEffect(() => {
+    if (!livePlay || !liveRound) return;
+    const id = livePlay.id;
+    let on = true;
+    const read = async () => {
+      try {
+        const { games } = await fetchGames(liveRound);
+        const r = tabsRef.current.find((t) => t.id === id)?.round;
+        // Another game or round may have been chosen meanwhile.
+        if (!on || !r || r.roundId !== liveRound) return;
+        const index = games.findIndex((g) => g.key === r.key);
+        if (index < 0) return;
+        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: Date.now() } } : t)));
+      } catch {
+        // No answer this time: the next one is soon.
+      }
+    };
+    // Back at a board that was left for a while: at once.
+    if (Date.now() - livePlay.round!.readAt > ROUND_REFRESH_MS) void read();
+    const timer = window.setInterval(() => void read(), ROUND_REFRESH_MS);
+    return () => {
+      on = false;
+      window.clearInterval(timer);
+    };
+  }, [livePlay?.id, liveRound]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tab opened from a list (or brought back after a restart) reads the whole
   // list once the database it came from is open, so that it can step.

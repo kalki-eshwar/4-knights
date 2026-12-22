@@ -36,12 +36,13 @@ const PLAY_ONLY = new Set(['Ponder', 'Skill Level', 'UCI_LimitStrength', 'UCI_El
 
 const HASH_STEPS = [16, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 
-export function EngineSettings({ path, compact = false }: { path: string; compact?: boolean }) {
+export function EngineSettings({ path, compact = false, cores: known }: { path: string; compact?: boolean; cores?: number }) {
   const store = useEngines();
   const [info, setInfo] = useState<{ name: string; options: EngineOption[] } | null>(cache.get(path) ?? null);
   const [error, setError] = useState<string | null>(null);
   const mine = store.options[path] ?? {};
-  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+  // The app knows; a web view may name fewer cores than there are.
+  const cores = known ?? (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4);
 
   useEffect(() => {
     if (!path) return;
@@ -193,7 +194,7 @@ export function EngineStats({ line }: { line: { depth: number; seldepth?: number
   ];
   if (line.nps) items.push(['Speed', `${formatCount(line.nps)}/s`]);
   if (line.time) items.push(['Time', `${(line.time / 1000).toFixed(1)} s`]);
-  if (line.hashfull !== undefined && line.nps) items.push(['Hash', `${(line.hashfull / 10).toFixed(0)}%`]);
+  if (line.hashfull) items.push(['Hash', `${(line.hashfull / 10).toFixed(0)}%`]);
   if (line.tbhits) items.push(['TB hits', formatCount(line.tbhits)]);
   return (
     <dl className="engine-stats">

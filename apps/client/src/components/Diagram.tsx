@@ -8,7 +8,9 @@ const GLYPH: Record<string, string> = {
   bk: '\u265A', bq: '\u265B', br: '\u265C', bb: '\u265D', bn: '\u265E', bp: '\u265F',
 };
 
-export function Diagram({ fen, size = 200, orientation = 'w', caption }: { fen: string; size?: number; orientation?: Color; caption?: string }) {
+export function Diagram({ fen, size = 200, orientation = 'w', caption, lastMove }: { fen: string; size?: number; orientation?: Color; caption?: string; lastMove?: string | null }) {
+  // The squares of the last move ("e2e4"), shown in another colour.
+  const marked = lastMove ? [lastMove.slice(0, 2), lastMove.slice(2, 4)] : [];
   const pieces = parseBoard(fen);
   const cell = size / 8;
   return (
@@ -22,7 +24,7 @@ export function Diagram({ fen, size = 200, orientation = 'w', caption }: { fen: 
           const dark = (file + rank) % 2 === 1;
           return (
             <g key={i}>
-              <rect x={x * cell} y={y * cell} width={cell} height={cell} fill={dark ? '#b7b2ad' : '#f1eeea'} />
+              <rect x={x * cell} y={y * cell} width={cell} height={cell} fill={marked.includes(`${'abcdefgh'[file]}${8 - rank}`) ? (dark ? '#c9a24f' : '#ecd08a') : dark ? '#b7b2ad' : '#f1eeea'} />
               {p && (
                 <text
                   x={x * cell + cell / 2}

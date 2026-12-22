@@ -1,6 +1,9 @@
 // Broadcasts: live and past tournaments from lichess.org, with their games.
 // Public, no sign-in. Plain functions only; the screen is modules/Broadcasts.tsx.
 
+import { turnOf } from '../chess';
+import type { Color } from '../types';
+
 export interface BroadcastTour {
   id: string;
   name: string;
@@ -124,6 +127,46 @@ export interface RoundGame {
   moves: number;
   /** Still being played. */
   live: boolean;
+  /** What each player's clock showed after their last move, in ms; null where the broadcast has no clock times. */
+  clock: Record<Color, number | null>;
+  /** The position now and the move that led to it (UCI), where Lichess says them. */
+  fen: string | null;
+  lastMove: string | null;
+  /** When the last move of a live game was made (ms since 1970), by this computer's clock. */
+  movedAt: number | null;
+}
+
+/** "1:23:45", "0:03:12.5" or "12:07" in ms. */
+export function parseClock(text: string): number | null {
+  const m = /^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(text.trim());
+  return m ? Math.round((Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000) : null;
+}
+
+/** The time a move's `[%clk …]` gives, in ms. */
+export function clockIn(comment: string | undefined): number | null {
+  const m = comment ? /\[%clk\s+([\d:.]+)\s*\]/.exec(comment) : null;
+  return m ? parseClock(m[1]) : null;
+}
+
+/** The last clock time of each player in the moves of a PGN. */
+function lastClocks(moves: string): Record<Color, number | null> {
+  const clock: Record<Color, number | null> = { w: null, b: null };
+  // A move with its comment: "12. Nf3 { … }" is White's, "12... Nc6 { … }" Black's.
+  for (const m of moves.matchAll(/\d+\.(\.\.)?\s*[^\s{}]+\s*\{([^}]*)\}/g)) {
+    const ms = clockIn(m[2]);
+    if (ms !== null) clock[m[1] ? 'b' : 'w'] = ms;
+  }
+  return clock;
+}
+
+/** Whose clock is running, or null when neither is known to. */
+export const clockRuns = (g: RoundGame): Color | null => (g.live && g.fen && g.movedAt !== null && g.lastMove ? turnOf(g.fen) : null);
+
+/** What a player's clock shows at `now`: that of the player to move in a live game counts down. */
+export function timeLeft(g: RoundGame, side: Color, now = Date.now()): number | null {
+  const ms = g.clock[side];
+  if (ms === null || clockRuns(g) !== side) return ms;
+  return Math.max(0, ms - Math.max(0, now - g.movedAt!));
 }
 
 function tag(text: string, name: string): string {
@@ -156,9 +199,54 @@ export function splitGames(pgn: string): RoundGame[] {
       result,
       moves: numbers.length ? Math.max(...numbers) : 0,
       live: result === '*',
+      clock: lastClocks(body),
+      fen: null,
+      lastMove: null,
+      movedAt: null,
     });
   }
   return games;
+}
+
+interface NowPlaying {
+  id?: string;
+  fen?: string;
+  lastMove?: string;
+  /** Seconds the player to move has been thinking. */
+  thinkTime?: number;
+  /** Hundredths of a second, White first. */
+  players?: { clock?: number }[];
+}
+
+/** `games` with what Lichess says is on their boards now; a game it does not mention stays as its moves tell. */
+export function withPositions(games: RoundGame[], playing: unknown, now = Date.now()): RoundGame[] {
+  const by = new Map((Array.isArray(playing) ? (playing as NowPlaying[]) : []).filter((p) => p?.id).map((p) => [p.id!, p]));
+  return games.map((g) => {
+    const p = by.get(g.key.split('/').pop() ?? '');
+    if (!p) return g;
+    const clock = (i: number, had: number | null) => (typeof p.players?.[i]?.clock === 'number' ? p.players[i].clock! * 10 : had);
+    return {
+      ...g,
+      clock: { w: clock(0, g.clock.w), b: clock(1, g.clock.b) },
+      fen: typeof p.fen === 'string' ? p.fen : null,
+      lastMove: typeof p.lastMove === 'string' ? p.lastMove : null,
+      movedAt: g.live && typeof p.thinkTime === 'number' ? now - p.thinkTime * 1000 : null,
+    };
+  });
+}
+
+/** A round's games: their moves, and the positions and clocks on the boards now. */
+export async function fetchGames(id: string): Promise<{ pgn: string; games: RoundGame[] }> {
+  const [pgn, now] = await Promise.all([
+    fetchRound(id),
+    // Only an extra: without it the clocks stand still and the previews read the moves.
+    Promise.race([
+      get(`/api/broadcast/-/-/${id}`, 'application/json').then((r) => r.json() as Promise<{ games?: unknown }>),
+      // Never what the games wait for.
+      new Promise<null>((done) => setTimeout(() => done(null), 5000)),
+    ]).catch(() => null),
+  ]);
+  return { pgn, games: withPositions(splitGames(pgn), now?.games) };
 }
 
 export type RoundStatus = 'live' | 'upcoming' | 'finished';
