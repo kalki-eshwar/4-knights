@@ -1,14 +1,13 @@
 // Where things open: in place of what is there, or in a new tab; the way
-// back; and the tools on the bar.
+// back; and the tools on the ribbon.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fromMoves } from '../src/shell/gametree';
-import { SECTIONS, sectionOf } from '../src/shell/sections';
+import { PAGES, SECTIONS, sectionOf, type ScreenId, type SectionId } from '../src/shell/sections';
 import { asksForTab, backFrom, boardToReuse, homeTab, movedTabs, openPlace, restoreTabs, saveTabs, wentBack, type Tab } from '../src/shell/tabs';
 import type { ModuleId } from '../src/shell/modules';
-import { itemsOf, sectionFor, toolsFor, type Now } from '../src/shell/screenTools';
-import { usualBarOf, cleanPins, togglePin, toolsOf, usualTools } from '../src/shell/toolbar';
+import { ribbonFor, sectionFor, type Now } from '../src/shell/ribbon';
 import type { MoveJson } from '../src/types';
 
 const board = (id: string, more: Partial<Tab> = {}): Tab => ({ id, kind: 'game', version: 1, line: { startFen: 's', moves: [] }, ...more });
@@ -86,76 +85,49 @@ describe('opening a game', () => {
   });
 });
 
-describe('the tools of a screen', () => {
-  const all: Now = { games: { play: true, lichess: true, online: true }, moves: true, db: true };
-  const none: Now = { games: {}, moves: false, db: false };
-  const labels = (m: ModuleId, now = all) => {
-    const t = toolsFor(m, sectionOf(m), now, usualBarOf);
-    return [...t.bar, ...t.more].map((i) => i.label);
-  };
+describe('the ribbon', () => {
+  const now = (more: Partial<Now> = {}): Now => ({ games: {}, moves: true, db: true, ...more });
+  const names = (m: ModuleId, section: SectionId | null = sectionOf(m), n = now()) => ribbonFor(m, section, n).flatMap((g) => g.items.map((i) => i.label));
+  const pages = Object.keys(PAGES) as ScreenId[];
 
-  test('a game has the tools of that game only', () => {
-    assert.deepEqual(labels('play'), ['New game', 'Flip board', 'Review', 'Copy', 'Save']);
-    assert.deepEqual(labels('play', { ...all, moves: false }), ['New game', 'Flip board', 'Copy']);
-    assert.deepEqual(labels('play', none), []);
-    assert.deepEqual([labels('lichess'), labels('lichess', none), labels('online'), labels('online', none)], [['Flip board'], ['Lichess games'], ['Flip board'], []]);
+  test('has only what goes with the page', () => {
+    const playing = names('play', 'play', now({ games: { play: true } }));
+    assert.deepEqual(playing, ['New game', 'Flip board', 'Board style', 'Review', 'Copy', 'Save']);
+    // Before a game these would take the game of another board.
+    assert.deepEqual(names('play'), ['Board style']);
+    assert.deepEqual(names('lichess', 'play', now({ games: { lichess: true } })), ['Flip board', 'Board style']);
+    assert.ok(names('trainer').includes('Repertoire') && !names('trainer').includes('Puzzles'));
+    assert.deepEqual([names('home', null), names('settings', null)], [[], []]);
   });
 
-  test('a start page offers the rest of its section, not itself', () => {
-    const start = (m: ModuleId, now = all) => toolsFor(m, sectionOf(m), now, usualBarOf).start;
-    assert.deepEqual((['newgame', 'analysis', 'prepare', 'manager'] as const).map((m) => start(m)?.id), ['play', 'analyse', 'prepare', 'database']);
-    assert.equal(start('play'), null);
-    for (const s of SECTIONS) {
-      const listed = itemsOf(start(s.start)!);
-      assert.equal(listed.length, itemsOf(s).length - 1, s.id);
-      assert.equal(listed.some((i) => 'module' in i.target && i.target.module === s.start), false, s.id);
-    }
+  test('every page but Settings has one, and it has the page itself if it lists pages like it', () => {
+    for (const p of pages.filter((x) => x !== 'settings')) assert.ok(names(p).length > 0, p);
+    for (const p of ['trainer', 'eco', 'tactics', 'review', 'crowd', 'stats', 'weekly', 'manager', 'players'] as const) assert.ok(names(p).includes(PAGES[p].label), p);
   });
 
-  test('what cannot be used now is not shown', () => {
-    assert.deepEqual(labels('manager', none), ['Weekly games', 'Games from the internet']);
-    assert.deepEqual(labels('review', none), ['Board', 'Review']);
-    assert.deepEqual(labels('analysis', none), ['Annotate', 'Paste', 'Copy', 'Play from here']);
-    assert.deepEqual(labels('stats', none), []);
+  test('every page is on the start page of a section, or on its ribbon', () => {
+    // Those the start pages have as cards of their own.
+    const found = new Set<string>(['newgame', 'play', 'lichess', 'online', 'prepare', 'analysis', 'settings']);
+    for (const s of SECTIONS) for (const g of ribbonFor(s.start, s.id, now())) for (const i of g.items) if ('module' in i.target) found.add(i.target.module);
+    assert.deepEqual(pages.filter((p) => !found.has(p)), []);
   });
 
-  test('every named tool exists', () => {
-    // A tool renamed in sections.ts would go missing here without a word.
-    const sizes = { match: 1, review: 4, cloud: 5, trainer: 3, eco: 3, opponent: 4, database: 8, weekly: 4, tactics: 0, broadcasts: 0, engines: 0 } as const;
-    for (const [m, n] of Object.entries(sizes)) assert.equal(labels(m as ModuleId).length, n, m);
+  test('what cannot be used is greyed, and stays in its place', () => {
+    const off = (m: ModuleId, n: Now) => ribbonFor(m, sectionOf(m), n).flatMap((g) => g.items.filter((i) => i.disabled).map((i) => i.label));
+    assert.deepEqual(off('analysis', now({ moves: false })), ['Save', 'Review', 'Print and PDF']);
+    assert.deepEqual(names('analysis', 'analyse', now({ moves: false })), names('analysis'));
+    assert.ok(off('manager', now({ db: false })).includes('Games'));
+    assert.ok(!off('manager', now({ db: false })).includes('Weekly games'));
+    // The page that is open is not.
+    assert.ok(!off('stats', now({ db: false })).includes('Statistics'));
+    assert.deepEqual(off('analysis', now()), []);
   });
 
-  test('a screen opened from Prepare has the tools for preparing', () => {
-    const from = (s: 'prepare' | 'database') => toolsFor('players', s, all, usualBarOf).bar.map((i) => i.label);
-    assert.deepEqual(from('prepare'), ['Opponent', 'Players', 'Games from the internet', 'Repertoire']);
-    assert.ok(from('database').includes('Clean up'));
-  });
-
-  test('a tool stays in the section that lists it', () => {
-    const find = (id: string, label: string) => itemsOf(SECTIONS.find((s) => s.id === id)!).find((i) => i.label === label)!;
-    assert.equal(sectionFor(find('analyse', 'Engines'), 'analyse'), 'analyse');
-    assert.equal(sectionFor(find('play', 'Engines'), 'play'), 'play');
-    assert.equal(sectionFor(find('analyse', 'Review'), 'play'), 'analyse');
-    assert.equal(sectionFor(find('analyse', 'Save'), 'play'), 'play');
-  });
-});
-
-describe('the tools on the bar', () => {
-  test('every section starts with a few, each tool named once', () => {
-    for (const s of SECTIONS) {
-      const names = s.groups.flatMap((g) => g.items.map((i) => i.label));
-      assert.equal(new Set(names).size, names.length, s.id);
-      const usual = usualTools(s.id).length;
-      assert.ok(usual >= 3 && usual <= 6, s.id);
-    }
-  });
-
-  test('pins are added at the end, taken off, and unknown ones dropped', () => {
-    const more = togglePin({}, 'database', 'Statistics');
-    assert.deepEqual(toolsOf(more, 'database').map((i) => i.label), [...usualTools('database'), 'Statistics']);
-    assert.deepEqual(toolsOf(togglePin(more, 'database', 'Statistics'), 'database').map((i) => i.label), usualTools('database'));
-    assert.deepEqual(cleanPins({ database: ['Games', 'Games', 'No such', 4], play: 'x', other: [] }), { database: ['Games'] });
-    assert.deepEqual(cleanPins({ prepare: ['Books', 'Player dossier', 'constructor'] }), { prepare: ['Opening books', 'Players'] });
-    assert.deepEqual(cleanPins('x'), {});
+  test('a page of two sections stays in the one it was opened from', () => {
+    assert.deepEqual([sectionFor({ module: 'players' }, 'prepare'), sectionFor({ module: 'players' }, 'database')], ['prepare', 'database']);
+    assert.deepEqual([sectionFor({ module: 'engines' }, 'play'), sectionFor({ module: 'engines' }, 'analyse')], ['play', 'analyse']);
+    // A review of a game just played is analysis.
+    assert.equal(sectionFor({ module: 'review' }, 'play'), 'analyse');
+    assert.deepEqual([names('players', 'prepare').includes('Clean up'), names('players', 'database').includes('Clean up')], [false, true]);
   });
 });

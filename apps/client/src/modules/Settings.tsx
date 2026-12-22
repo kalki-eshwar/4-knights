@@ -219,7 +219,7 @@ function Appearance({ shell }: { shell: Shell }) {
           ))}
         </div>
       </Row>
-      <Row title="Feel" hint="Weighty: buttons press in, screens and lists settle into place, and the number of games found runs up. Just as fast. It changes at once, so try both.">
+      <Row title="Feel" hint="Only how the app looks and moves; both do the same things. Light: flat, and pages change at once. Weighty: buttons have an edge and press in, and pages, menus and the evaluation bar glide into place. It changes at once, so try both.">
         <div className="segmented small" role="radiogroup" aria-label="Feel">
           {(
             [

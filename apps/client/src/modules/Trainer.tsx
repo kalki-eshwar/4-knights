@@ -8,6 +8,7 @@ import { call } from '../api';
 import { Board } from '../components/Board';
 import { START_FEN } from '../chess';
 import { useRepertoire, writeMoves, type RepLine } from '../repertoire';
+import { attempt, newDrill, prompt, reply, reveal } from '../shell/practise';
 import { setPref, usePref } from '../shell/prefs';
 import { dueLines, nextDue, nextTime, whenText } from '../shell/schedule';
 import type { Color, PositionJson } from '../types';
@@ -41,12 +42,11 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
   const [currentId, setCurrentId] = useState<string | null>(null);
   // Bumped with every line, so the same one can come again.
   const [round, setRound] = useState(0);
-  const [step, setStep] = useState(0);
-  const [mistakes, setMistakes] = useState(0);
+  const [drill, setDrill] = useState(newDrill);
+  const { step, mistakes, shown } = drill;
   const [done, setDone] = useState(false);
   /** Go on with lines that are not due yet. */
   const [ahead, setAhead] = useState(false);
-  const [shown, setShown] = useState(false);
   const [position, setPosition] = useState<PositionJson | null>(null);
   const [flash, setFlash] = useState<{ square: string; kind: 'bad' } | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -66,10 +66,8 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
     }
     setCurrentId(pick?.id ?? null);
     setRound((r) => r + 1);
-    setStep(0);
-    setMistakes(0);
+    setDrill(newDrill());
     setDone(false);
-    setShown(false);
     setFlash(null);
   }
 
@@ -93,7 +91,7 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
       return;
     }
     if (!userToMove) {
-      timer.current = window.setTimeout(() => setStep((s) => s + 1), 450);
+      timer.current = window.setTimeout(() => setDrill(reply), 450);
       return () => window.clearTimeout(timer.current);
     }
   }, [active, currentId, round, step, done]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -110,12 +108,11 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
 
   function move(uci: string) {
     if (!current || !userToMove) return;
-    if (uci === current.moves[step].uci) {
+    const { uci: expected } = current.moves[step];
+    setDrill(attempt(drill, uci, expected));
+    if (uci === expected) {
       setFlash(null);
-      setShown(false);
-      setStep(step + 1);
     } else {
-      setMistakes((m) => m + 1);
       setFlash({ square: uci.slice(2, 4), kind: 'bad' });
       window.setTimeout(() => setFlash(null), 700);
     }
@@ -193,17 +190,13 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
             ) : (
               <>
                 <p className="trainer-status" role="status">
-                  <strong>{!userToMove ? '…' : flash || (mistakes > 0 && !shown) ? 'Not that one. Try again.' : 'Your move.'}</strong>
+                  <strong>{prompt(drill, userToMove)}</strong>
                 </p>
                 <div className="trainer-buttons">
                   <button
                     className="button"
                     disabled={!userToMove || shown}
-                    onClick={() => {
-                      // Seeing the move counts as not knowing it.
-                      setShown(true);
-                      setMistakes((m) => Math.max(1, m));
-                    }}
+                    onClick={() => setDrill(reveal)}
                   >
                     Show the move
                   </button>

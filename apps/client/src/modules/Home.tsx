@@ -46,7 +46,7 @@ export function Home({ shell }: { shell: Shell }) {
   const phone = usePhone();
   const { info } = shell;
   const tiles: Tile[] = [
-    ...SECTIONS.map((s) => ({ id: s.id as TileKey, label: s.label, tagline: s.tagline, open: () => shell.openSection(s.id) })),
+    ...SECTIONS.map((s) => ({ id: s.id as TileKey, label: s.label, tagline: s.tagline, open: () => shell.go(s.start, s.id) })),
     { id: 'lichess', label: 'Lichess', tagline: 'Play on lichess.org from here, and keep your games in a database.', open: () => shell.go('lichess', 'play') },
     { id: 'broadcasts', label: 'Broadcasts', tagline: 'Live and past tournaments from lichess.org, game by game.', open: () => shell.go('broadcasts', 'play') },
   ];

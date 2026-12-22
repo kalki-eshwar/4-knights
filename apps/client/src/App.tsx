@@ -50,7 +50,7 @@ import { Settings } from './modules/Settings';
 import { NewGame } from './modules/NewGame';
 import { screenInfo } from './shell/screens';
 import type { ModuleId } from './shell/modules';
-import type { Now } from './shell/screenTools';
+import { ribbonFor, type Now } from './shell/ribbon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
 import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
 import { fetchRound, fetchTour, splitGames } from './shell/broadcasts';
@@ -119,7 +119,7 @@ export interface Shell {
   boardLine: Line;
   /** The position shown on the analysis board. */
   boardFen: string;
-  /** What the tools of a screen depend on (see screenTools.ts). */
+  /** What the tools of a screen depend on (see ribbon.ts). */
   now: Now;
   /** Says whether a screen has a game on it, being played or over. */
   setGameOn: (module: ModuleId, on: boolean) => void;
@@ -1305,16 +1305,19 @@ export default function App() {
     dbError,
   };
 
+  const ribbon = ribbonFor(module, section, shell.now);
+
   return (
-    <div className="app">
+    <div className={`app ${!phone && ribbon.length === 0 ? 'no-ribbon' : ''}`}>
       <WorkBar />
       {phone ? (
-        <PhoneBar shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />
+        <PhoneBar shell={shell} module={module} section={section} tools={ribbon.length > 0} onTools={() => setToolsOpen(true)} />
       ) : (
         <TopBar
           shell={shell}
           module={module}
           section={section}
+          groups={ribbon}
           tabBar={
             <TabBar
               shell={shell}
@@ -1669,9 +1672,9 @@ export default function App() {
           }}
         />
       )}
-      {phone && <PhoneTabs shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />}
+      {phone && <PhoneTabs shell={shell} module={module} section={section} tools={ribbon.length > 0} onTools={() => setToolsOpen(true)} />}
       {phone && toolsOpen && section && (
-        <ToolsSheet shell={shell} section={section} module={module} onClose={() => setToolsOpen(false)} />
+        <ToolsSheet shell={shell} section={section} module={module} groups={ribbon} onClose={() => setToolsOpen(false)} />
       )}
 
       {boardSettingsOpen && (

@@ -7,7 +7,7 @@
 // fifty-move rule, dead material), and `end_game` turns a resignation, a
 // flag or an agreed draw into a result. This screen only asks.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFlip } from '../shell/useFlip';
 import type { Shell } from '../App';
 import { call } from '../api';
@@ -19,7 +19,7 @@ import { MoveList } from '../components/MoveList';
 import { afterMove, charge, type Clocks, newClocks, run, timeLeft } from '../game/clock';
 import { type EndEvent, type Ending, endGame, endingText, positionEnding, winnerOf } from '../game/ending';
 import { CLOCKS, MAX_LEVEL, type Mode, ODDS, oddsFen, readSetup, type Setup, takebackKeep } from '../game/playSetup';
-import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
+import type { Color, GameHeader, MoveJson, PlayResult, PositionJson } from '../types';
 
 interface Game {
   id: number;
@@ -426,11 +426,21 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const playedMoves = game?.moves;
   const playedStart = game?.startFen;
   const playedFen = game?.position.fen;
+  const playedResult = game?.ending?.result ?? '*';
+  const engineSide = game?.mode === 'bot' ? (game.player === 'w' ? 'b' : 'w') : null;
+  const engineCalled = `${shell.info?.engine ?? 'Engine'}, ${levelName(game?.level ?? setup.level)}`;
+  // Who played and how it ended, for the game when it is saved or analysed.
+  const header = useMemo<GameHeader>(() => {
+    const name = (c: Color) => (c === engineSide ? engineCalled : engineSide ? 'You' : c === 'w' ? 'White' : 'Black');
+    const now = new Date();
+    const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('.');
+    return { id: 0, white: name('w'), black: name('b'), white_elo: null, black_elo: null, event: 'Casual game', site: shell.info?.name ?? '4Knights', date, round: null, result: playedResult, eco: null, plies: playedMoves?.length ?? 0 };
+  }, [engineSide, engineCalled, playedResult, playedMoves, shell.info?.name]);
   useEffect(() => {
     if (!active || !playedMoves || !playedStart || !playedFen) return;
-    publishLine({ startFen: playedStart, moves: playedMoves, title: 'Game from the play board' });
+    publishLine({ startFen: playedStart, moves: playedMoves, header, title: 'Game from the play board' });
     publishFen(playedFen);
-  }, [active, playedMoves, playedStart, playedFen, publishLine, publishFen]);
+  }, [active, playedMoves, playedStart, playedFen, header, publishLine, publishFen]);
 
   const top: Color = orientation === 'w' ? 'b' : 'w';
   const bottom: Color = orientation;
@@ -441,6 +451,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
       orientation,
       startFen: game.startFen,
       moves: game.moves,
+      header,
       title:
         game.mode === 'bot'
           ? `Your game against ${levelName(game.level)} (${game.ending?.result ?? '*'})`

@@ -1,224 +1,79 @@
-// The four working areas of the app and the tools of each. A tool opens a
-// screen (`module`) or runs a shell action (`action`). A section's start page
-// offers all of them: on the bar the main ones, or those the user pinned (see
-// toolbar.ts), and the rest in its More menu. The main ones are those worth a
-// button there: not what the page itself has. Other screens show only what
-// applies there (see screenTools.ts). What is not built yet is not shown: see docs/FEATURES.md.
+// The four working areas of the app, and every page in them. Which of them a
+// page's ribbon has is in ribbon.ts. What is not built yet is not shown: see
+// docs/FEATURES.md.
 
 import type { RName, SectionKey } from '../components/Art';
 import type { ModuleId } from './modules';
 
 export type SectionId = Exclude<SectionKey, 'home'>;
-export type ShellAction =
-  | 'copyFen'
-  | 'copyPgn'
-  | 'paste'
-  | 'savePgn'
-  | 'saveToDatabase'
-  | 'saveAsNewGame'
-  | 'playHere'
-  | 'newComputerGame'
-  | 'flip'
-  | 'annotate'
-  | 'openLichessGames'
-  | 'openMyGames';
 export type ScreenId = Exclude<ModuleId, 'home'>;
-
-export type Target = { module: ScreenId } | { action: ShellAction };
-
-export interface RibbonItem {
-  label: string;
-  icon: RName;
-  hint: string;
-  /** For a drop-down this is its first entry; the button itself opens the list. */
-  target: Target;
-  /** One of the few on the bar until the user chooses. */
-  main?: boolean;
-  /** Entries of a drop-down. */
-  menu?: RibbonItem[];
-}
-
-export interface RibbonGroup {
-  label: string;
-  items: RibbonItem[];
-}
 
 export interface Section {
   id: SectionId;
   label: string;
   tagline: string;
-  /** Opened when the section tab is clicked. */
+  /** Opened when the section is clicked. */
   start: ScreenId;
-  groups: RibbonGroup[];
 }
 
-const m = (label: string, icon: RName, hint: string, module: ScreenId): RibbonItem => ({ label, icon, hint, target: { module } });
-const x = (label: string, icon: RName, hint: string, action: ShellAction): RibbonItem => ({ label, icon, hint, target: { action } });
-/** A tool that is on the bar from the start. */
-const top = (item: RibbonItem): RibbonItem => ({ ...item, main: true });
-/** A drop-down of items. */
-const dd = (label: string, icon: RName, hint: string, menu: RibbonItem[]): RibbonItem => ({
-  label,
-  icon,
-  hint,
-  target: menu[0].target,
-  menu,
-});
-
-const copyMenu = () =>
-  dd('Copy', 'copy', 'Copy the position or the game', [
-    x('Copy position', 'copy', 'Copy the position as FEN', 'copyFen'),
-    x('Copy game', 'list', 'Copy the game as PGN, with variations, comments and drawings', 'copyPgn'),
-  ]);
-
-const saveMenu = () =>
-  dd('Save', 'save', 'Save the game to a database, or as a PGN file', [
-    x('Save to database', 'database', 'Save the changes to a game from a database, or add a new game to one', 'saveToDatabase'),
-    x('Save as a new game…', 'plus', 'Add the game, with its variations and comments, to a database', 'saveAsNewGame'),
-    x('Save as PGN file…', 'save', 'Save the game as a PGN file', 'savePgn'),
-  ]);
-
-const paste = () => x('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste');
-const playHere = () => x('Play from here', 'swords', 'Play against the engine from this position', 'playHere');
-
-/** Tools of a game being played; no section lists them (see screenTools.ts). */
-export const GAME_TOOLS: RibbonItem[] = [
-  x('New game', 'swords', 'Choose the strength, colour and clock of another game', 'newComputerGame'),
-  x('Flip board', 'board', 'See the board from the other side (F)', 'flip'),
-];
-
 export const SECTIONS: Section[] = [
-  {
-    id: 'play',
-    label: 'Play',
-    tagline: 'Games against the engine, a friend or the world.',
-    start: 'newgame',
-    groups: [
-      {
-        label: 'Play',
-        items: [
-          m('New game', 'swords', 'Choose who to play', 'newgame'),
-          m('Computer', 'computer', 'Eight engine levels, with clocks, odds and strength that adapts', 'play'),
-          m('Lichess', 'knight', 'Play on lichess.org from here', 'lichess'),
-          m('4Knights server', 'globe', 'Rated and casual games on a server of your own or a club’s', 'online'),
-        ],
-      },
-      {
-        label: 'Your games',
-        items: [
-          top(x('My games', 'user', 'Open your own database of games', 'openMyGames')),
-          top(x('Lichess games', 'knight', 'Open the database of your games played on Lichess', 'openLichessGames')),
-        ],
-      },
-      {
-        label: 'Watch',
-        items: [
-          top(m('Broadcasts', 'trophy', 'Live and past tournaments from lichess.org', 'broadcasts')),
-          top(m('Engine match', 'bolt', 'Two engines play each other', 'match')),
-          m('Engines', 'cog', 'Add and choose UCI engines', 'engines'),
-        ],
-      },
-    ],
-  },
-  {
-    id: 'analyse',
-    label: 'Analyse',
-    tagline: 'Engines, evaluation and the opening tree on one board.',
-    start: 'analysis',
-    groups: [
-      {
-        label: 'Game',
-        items: [
-          m('Board', 'board', 'Variations, engines, book and database', 'analysis'),
-          top(x('Annotate', 'pen', 'Annotation mode: add symbols, comments and drawings to the game', 'annotate')),
-          top(m('Review', 'chart', 'Evaluation graph, mistakes, accuracy and critical moments', 'review')),
-          m('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF', 'print'),
-        ],
-      },
-      { label: 'Position', items: [top(paste()), top(copyMenu()), top(saveMenu()), top(playHere())] },
-      {
-        label: 'Look deeper',
-        items: [
-          m('Deep analysis', 'target', 'Long background analysis of a position', 'deep'),
-          m('Cloud analysis', 'cloud', 'Shared engine results for a position', 'cloud'),
-          m('Tablebases', 'table', 'Perfect play with seven pieces or fewer', 'tablebases'),
-          m('Crowd check', 'users', 'What strong players have played in the position', 'crowd'),
-          m('Engines', 'cog', 'Add and choose UCI engines and set threads and hash', 'engines'),
-        ],
-      },
-    ],
-  },
-  {
-    id: 'prepare',
-    label: 'Prepare',
-    tagline: 'Openings, opponents and training for your next game.',
-    start: 'prepare',
-    groups: [
-      {
-        label: 'Train',
-        items: [
-          m('Overview', 'home', 'What is due today, your puzzles and your opponents', 'prepare'),
-          m('Practise', 'star', 'Play your lines from memory; each comes back when it is due', 'trainer'),
-          m('Puzzles', 'target', 'Tactics by theme, at your level', 'tactics'),
-          m('Guess the move', 'bolt', 'Play through a game and find each move yourself', 'replay'),
-          m('Endgames', 'flag', 'Practise the technique that wins and saves games', 'endgames'),
-        ],
-      },
-      {
-        label: 'Openings',
-        items: [
-          top(m('Repertoire', 'tree', 'The lines you play, and openings to add', 'repertoire')),
-          m('Opening report', 'bars', 'Results, players and games for an opening', 'openings'),
-          m('Opening books', 'book', 'Opening books: the Masters book, your own, and files', 'books'),
-          m('Opening codes', 'list', 'Name the opening of a game by its ECO code', 'eco'),
-        ],
-      },
-      {
-        label: 'Opponent',
-        items: [
-          m('Opponent', 'user', 'What they play, where they lose, and how your lines meet theirs', 'opponent'),
-          top(m('Players', 'users', 'Look a player up: record, openings, rating', 'players')),
-          top(m('Games from the internet', 'cloud', 'Bring in someone’s games from Lichess or Chess.com', 'onlinegames')),
-        ],
-      },
-    ],
-  },
-  {
-    id: 'database',
-    label: 'Database',
-    tagline: 'Millions of games: open a database to search it, import and manage.',
-    start: 'manager',
-    groups: [
-      {
-        label: 'Look up',
-        items: [
-          m('Databases', 'layers', 'All your databases: click one to open it; rename, merge, export', 'manager'),
-          top(m('Games', 'list', 'Search the games of the open database, and import into it', 'database')),
-          top(m('Browse', 'users', 'Every player, tournament, place and tag, with their games', 'browse')),
-          top(m('Advanced search', 'search', 'Find games by pawn structure, material, sacrifices and more', 'motifs')),
-          m('Players', 'user', 'Look a player up: record, openings, rating', 'players'),
-          m('Tournaments', 'trophy', 'Events with standings and crosstables', 'tournaments'),
-          m('Statistics', 'bars', 'Results by period and rating', 'stats'),
-        ],
-      },
-      {
-        label: 'Get games',
-        items: [
-          top(m('Weekly games', 'globe', 'The newest tournament games, every Monday, from The Week in Chess', 'weekly')),
-          top(m('Games from the internet', 'cloud', 'Bring in the games you played on Lichess or Chess.com', 'onlinegames')),
-          m('Reference databases', 'database', 'Large free collections, and where to get them', 'reference'),
-        ],
-      },
-      {
-        label: 'Look after it',
-        items: [
-          m('Export', 'export', 'Save games or a whole database as PGN', 'export'),
-          m('Clean up', 'table', 'Find games stored twice, and players whose name is spelled in several ways', 'cleanup'),
-        ],
-      },
-    ],
-  },
+  { id: 'play', label: 'Play', tagline: 'Games against the engine, a friend or the world.', start: 'newgame' },
+  { id: 'analyse', label: 'Analyse', tagline: 'Engines, evaluation and the opening tree on one board.', start: 'analysis' },
+  { id: 'prepare', label: 'Prepare', tagline: 'Openings, opponents and training for your next game.', start: 'prepare' },
+  { id: 'database', label: 'Database', tagline: 'Millions of games: open a database to search it, import and manage.', start: 'manager' },
 ];
+
+export interface PageInfo {
+  label: string;
+  hint: string;
+  icon: RName;
+}
+
+const page = (label: string, icon: RName, hint: string): PageInfo => ({ label, icon, hint });
+
+export const PAGES: Record<ScreenId, PageInfo> = {
+  newgame: page('New game', 'swords', 'Choose who to play'),
+  play: page('Computer', 'computer', 'Eight engine levels, with clocks, odds and strength that adapts'),
+  lichess: page('Lichess', 'knight', 'Play on lichess.org from here'),
+  online: page('4Knights server', 'globe', 'Rated and casual games on a server of your own or a club’s'),
+  broadcasts: page('Broadcasts', 'trophy', 'Live and past tournaments from lichess.org'),
+  match: page('Engine match', 'bolt', 'Two engines play each other'),
+  engines: page('Engines', 'cog', 'Add and choose UCI engines, and set threads and hash'),
+
+  analysis: page('Analysis board', 'board', 'Moves, variations, engines and the database on one board'),
+  review: page('Review', 'chart', 'Evaluation graph, mistakes, accuracy and critical moments'),
+  print: page('Print and PDF', 'print', 'Diagrams and notation, printed or saved as PDF'),
+  deep: page('Deep analysis', 'target', 'Long background analysis of the position'),
+  cloud: page('Cloud analysis', 'cloud', 'Shared engine results for the position'),
+  tablebases: page('Tablebases', 'table', 'Perfect play with seven pieces or fewer'),
+  crowd: page('Crowd check', 'users', 'What strong players have played in the position'),
+
+  prepare: page('Prepare', 'home', 'What is due today, your puzzles and your opponents'),
+  trainer: page('Practise', 'star', 'Play your lines from memory; each comes back when it is due'),
+  repertoire: page('Repertoire', 'tree', 'The lines you play, and openings to add'),
+  tactics: page('Puzzles', 'target', 'Tactics by theme, at your level'),
+  replay: page('Guess the move', 'bolt', 'Play through a game and find each move yourself'),
+  endgames: page('Endgames', 'flag', 'The technique that wins and saves games'),
+  openings: page('Opening report', 'bars', 'Results, players and games for an opening'),
+  books: page('Opening books', 'book', 'The Masters book, your own, and files'),
+  eco: page('Opening codes', 'list', 'Name the opening of a game by its ECO code'),
+  opponent: page('Opponent', 'user', 'What they play, where they lose, and how your lines meet theirs'),
+  players: page('Players', 'user', 'Look a player up: record, openings, rating'),
+  onlinegames: page('Games from the internet', 'cloud', 'Bring in games played on Lichess or Chess.com'),
+
+  manager: page('Databases', 'layers', 'All your databases: open, rename, merge, export'),
+  database: page('Games', 'list', 'Search the games of the open database, and import into it'),
+  browse: page('Browse', 'users', 'Every player, tournament, place and tag, with their games'),
+  motifs: page('Advanced search', 'search', 'Find games by pawn structure, material, sacrifices and more'),
+  tournaments: page('Tournaments', 'trophy', 'Events with standings and crosstables'),
+  stats: page('Statistics', 'bars', 'Results by period and rating'),
+  weekly: page('Weekly games', 'globe', 'The newest tournament games, every Monday, from The Week in Chess'),
+  reference: page('Reference databases', 'database', 'Large free collections, and where to get them'),
+  cleanup: page('Clean up', 'table', 'Find games stored twice, and names spelled in several ways'),
+  export: page('Export', 'export', 'Save games or a whole database as PGN'),
+
+  settings: page('Settings', 'cog', 'Appearance, engines, updates and about'),
+};
 
 export function sectionOf(module: string): SectionId | null {
   switch (module) {

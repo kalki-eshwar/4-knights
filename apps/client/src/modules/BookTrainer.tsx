@@ -110,7 +110,7 @@ export function BookTrainer({ shell, active, modeSwitch }: { shell: Shell; activ
       setWrongHere(0);
       setFlash(null);
       const others = options.filter((m) => m.uci !== uci).slice(0, 3);
-      setNote(others.length ? `Also played here: ${others.map((m) => `${m.san} (${m.weight.toFixed(0)}%)`).join(', ')}.` : 'The only book move.');
+      setNote(others.length ? `Instead of ${mine.san}, also played: ${others.map((m) => `${m.san} (${m.weight.toFixed(0)}%)`).join(', ')}.` : `${mine.san} is the only book move there.`);
       await push(uci);
     } catch (e) {
       shell.notify((e as Error).message, 'error');

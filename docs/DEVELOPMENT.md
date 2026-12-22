@@ -217,11 +217,13 @@ one in the tab (`openPlace`), which keeps a trail for Back, and a game opens on
 the board used last (`boardToReuse`), except when that holds work kept nowhere
 else (`Tab.own`). So a tab's id does not say which screen it shows: read
 `Tab.module`. Screens left this way stay mounted (`alive` in `App.tsx`), so a
-game being played there goes on. The tools of each section are in
-`shell/sections.ts`, the pinned ones in `shell/toolbar.ts`; only a section's start
-page offers them all, and every other screen has just those that apply there and
-can be used now (`shell/screenTools.ts`; add a new screen to it, unless its page
-has all it needs).
+game being played there goes on.
+
+The ribbon (`components/Ribbon.tsx`; the Tools sheet on phones) has the tools of the
+page that is open, in named groups: `shell/ribbon.ts` says which. Put a new page in
+`PAGES` (`shell/sections.ts`) and give it a ribbon there; only what goes with that page
+belongs on it. A tool that cannot be used yet is greyed, not taken away. A test
+fails for a page that no section's start page or ribbon leads to.
 
 The Database screen is another place for each database (`Tab.dbPath`): the tab in front
 decides which database is the main one (the backend keeps one open), and `App.tsx` opens

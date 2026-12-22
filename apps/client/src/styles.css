@@ -9,9 +9,9 @@
   --safe-right: env(safe-area-inset-right, 0px);
 
   /* Width taken by a side bar (none: navigation is the top bar) and height
-     taken by the top bar and its row of tools. Phones set --top-h to their app bar. */
+     taken by the top bar and the ribbon. Phones set --top-h to their app bar. */
   --nav-w: 0px;
-  --top-h: 88px;
+  --top-h: 150px;
   /* The one colour of the interface: the brand terracotta, in artwork only. */
   --art: #9a4b2c;
 
@@ -1827,12 +1827,14 @@ tbody tr:hover td {
 
 /* The visible height, for board sizes. Safari before 15.4 has no dvh: with
    it inside a calc() the board would have no size at all there. */
-:root {
+:root,
+.app {
   --vh: calc(100vh - var(--top-h));
 }
 
 @supports (height: 100dvh) {
-  :root {
+  :root,
+  .app {
     --vh: calc(100dvh - var(--top-h));
   }
 }
@@ -2581,7 +2583,7 @@ tbody tr:hover td {
     padding: 10px 0;
   }
 
-  .nav-item > span {
+  .nav-item > span:not(.logo) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -2998,8 +3000,31 @@ tbody tr:hover td {
   border-bottom: 1px solid var(--border);
 }
 
-.topbar.compact {
-  height: auto;
+/* Home, Settings: the tabs alone. */
+.app.no-ribbon {
+  --top-h: 44px;
+}
+
+.back-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  align-self: stretch;
+  margin-right: -8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.back-button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.back-button:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 .topbar-row {
@@ -3144,171 +3169,148 @@ tbody tr:hover td {
   stroke: var(--art);
 }
 
-/* One row under the tabs: back, the sections, and the tools of the one open. */
-.toolbar {
+/* The tools of the page, in named groups. */
+.ribbon {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 12px 0 8px;
+  align-items: stretch;
+  padding: 0 20px;
   background: var(--surface-2);
+  /* Never scrolls: what does not fit moves into the "More" menu. */
+  overflow: visible;
+  position: relative;
 }
 
-.section-switch {
+.ribbon-group {
   display: flex;
-  align-self: stretch;
+  flex-direction: column;
   flex: none;
-  padding-right: 10px;
+  padding: 6px 6px 4px;
   border-right: 1px solid var(--border);
 }
 
-.section-switch button {
+.ribbon-group:last-child {
+  border-right: 0;
+}
+
+/* Large buttons fill the height; small ones stack three to a column. */
+.ribbon-items {
+  flex: 1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(3, 1fr);
+  gap: 0 1px;
+  align-items: stretch;
+}
+
+.ribbon-slot {
   position: relative;
-  padding: 0 11px;
-  border: 0;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13.5px;
+  display: flex;
+}
+
+.ribbon-slot.large {
+  grid-row: 1 / span 3;
+}
+
+.ribbon-group-label {
+  text-align: center;
+  font-size: 11px;
   font-weight: 500;
-  cursor: pointer;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  padding-top: 2px;
 }
 
-.section-switch button:hover {
-  color: var(--text);
-}
-
-.section-switch button.active {
-  color: var(--text);
-  font-weight: 650;
-}
-
-.section-switch button.active::after {
-  content: '';
-  position: absolute;
-  left: 11px;
-  right: 11px;
-  bottom: 0;
-  height: 3px;
-  background: var(--art);
-}
-
-/* Never scrolls: what does not fit is in the More menu. */
-.tools {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
+.ribbon-button {
   display: flex;
+  flex: 1;
   align-items: center;
-  gap: 2px;
-}
-
-.tool-slot {
-  position: relative;
-  flex: none;
-}
-
-.tool {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 10px;
+  justify-content: center;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.tool.back {
-  flex: none;
-  padding: 0 7px;
+.ribbon-button.large {
+  flex-direction: column;
+  gap: 4px;
+  min-width: 62px;
+  max-width: 88px;
+  padding: 4px 6px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.15;
 }
 
-.tool.back:disabled {
-  opacity: 0.3;
+.ribbon-button.small {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 8px;
+  min-height: 22px;
+}
+
+.ribbon-button .caret {
+  margin-left: auto;
+  padding-left: 4px;
+  color: var(--text-2);
+}
+
+.ribbon-button:disabled,
+.ribbon-menu-item:disabled {
+  opacity: 0.42;
   cursor: default;
 }
 
-.tool .caret {
-  color: var(--text-2);
-  font-size: 11px;
-}
-
-.tool:hover:not(:disabled),
-.tool.open {
+.ribbon-button:hover:not(:disabled),
+.ribbon-button.open {
   background: var(--bg);
   border-color: var(--border);
 }
 
-.tool.active {
+.ribbon-button.active {
   background: var(--bg);
-  border-color: var(--border);
+  border-color: var(--text);
   font-weight: 650;
 }
 
-.tool-menu {
+.ribbon-menu {
   position: absolute;
   z-index: 60;
-  top: calc(100% + 4px);
+  top: 100%;
   left: 0;
   min-width: 190px;
   padding: 4px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--text);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
   display: grid;
 }
 
-/* Everything in a section. It opens to the left where the bar has shrunk. */
-.tool-menu.all {
+.ribbon-menu.wide {
   left: auto;
   right: 0;
-  width: max-content;
-  max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 110px);
-  overflow: auto;
-  padding: 10px;
+  min-width: 230px;
 }
 
-.tool-slot:last-child .tool-menu.all {
-  position: fixed;
-  top: 92px;
-  right: 12px;
-}
-
-.tool-columns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-}
-
-.tool-group {
-  width: 210px;
-}
-
-.tool-menu-head {
-  padding: 4px 8px;
-  font-size: 12px;
-  font-weight: 650;
+.ribbon-menu-head {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--text-2);
 }
 
-.tool-row {
+.ribbon-menu-item {
   display: flex;
-  align-items: center;
-}
-
-.tool-menu-item {
-  display: flex;
-  flex: 1;
   align-items: center;
   gap: 10px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -3318,55 +3320,13 @@ tbody tr:hover td {
   cursor: pointer;
 }
 
-.tool-menu-item.heading {
-  cursor: default;
-}
-
-.tool-menu-item.entry {
-  width: 100%;
-  min-height: 28px;
-  padding-left: 36px;
-}
-
-.tool-menu-item.active {
-  font-weight: 650;
-}
-
-.tool-menu-item:not(.heading):hover {
+.ribbon-menu-item:hover:not(:disabled) {
   background: var(--surface-2);
 }
 
-.tool-pin {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 15px;
-  cursor: pointer;
-}
-
-.tool-pin.on {
-  color: var(--art);
-}
-
-.tool-pin:hover {
-  background: var(--surface-2);
-}
-
-.tool-menu-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  padding: 8px 8px 0;
-  border-top: 1px solid var(--border);
-}
-
-.tool:focus-visible,
-.tool-pin:focus-visible,
-.tool-menu-item:focus-visible,
-.section-switch button:focus-visible,
+.ribbon-button:focus-visible,
+.ribbon-menu-item:focus-visible,
+.back-button:focus-visible,
 .icon-tool:focus-visible,
 .db-chip:focus-visible {
   outline: 2px solid var(--text);
@@ -4223,7 +4183,6 @@ table.tally .bar-cell {
   width: 100%;
 }
 
-.trainer,
 .match {
   display: grid;
   grid-template-columns: minmax(280px, min(640px, calc(var(--vh) - 60px))) minmax(260px, 380px);
@@ -4231,7 +4190,6 @@ table.tally .bar-cell {
   align-items: start;
 }
 
-.trainer-board,
 .match-board {
   width: 100%;
 }
@@ -4278,7 +4236,6 @@ table.tally .bar-cell {
 }
 
 @media (max-width: 900px) {
-  .trainer,
   .match {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -6310,7 +6267,29 @@ a.button {
 .rep-meter i { display: block; height: 100%; background: var(--success); }
 .rep-card-actions { display: flex; gap: 8px; }
 
-.trainer-side { display: flex; flex-direction: column; gap: 12px; }
+/* Practising, endgames, guess the move: a board and a panel as tall as it, in
+   the middle of the page, like a game on Play. */
+.page.trainer {
+  --table: 340px;
+  --gap: 18px;
+  --board: min(calc(var(--vh) - 40px), calc(100vw - var(--table) - var(--gap) - 40px));
+  display: grid;
+  grid-template-columns: var(--board) var(--table);
+  gap: var(--gap);
+  justify-content: center;
+  align-items: start;
+  padding: 20px;
+}
+.trainer-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; height: var(--board); overflow: auto; padding: 14px; background: var(--surface); border: 1px solid var(--border); }
+.trainer-side h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0; }
+@media (max-width: 760px) {
+  .page.trainer { --board: min(calc(100vw - 32px), max(260px, calc(var(--vh) - 250px))); grid-template-columns: var(--board); gap: 12px; padding: 12px 0 20px; }
+  .trainer-side { height: auto; overflow: visible; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .page.trainer { --gap: 10px; --board: min(calc(var(--vh) - 16px - var(--safe-bottom)), calc(100vw - 56px - var(--safe-left) - var(--safe-right) - 16px - var(--gap) - 230px)); grid-template-columns: var(--board) minmax(230px, 340px); padding: 8px; }
+  .trainer-side { height: var(--board); overflow: auto; }
+}
 .trainer-status { margin: 0; font-size: 16px; }
 .trainer-result p { margin: 0 0 8px; }
 
@@ -6942,16 +6921,16 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 
 :root[data-feel='weighty'] { --settle: cubic-bezier(0.2, 0.9, 0.25, 1); --shadow: 0 1px 0 rgba(20, 30, 40, 0.1), 0 3px 12px rgba(20, 30, 40, 0.09); }
 
-:root[data-feel='weighty'] :is(.button, .icon-button, .tool, .way, .theme, .section-card, .chip, .segmented button, .launcher-tile, .db-chip, .top-settings) { transition: transform 0.22s var(--settle), box-shadow 0.22s var(--settle), background 0.18s ease, border-color 0.18s ease; }
+:root[data-feel='weighty'] :is(.button, .icon-button, .ribbon-button, .way, .theme, .section-card, .chip, .segmented button, .launcher-tile, .db-chip, .top-settings) { transition: transform 0.22s var(--settle), box-shadow 0.22s var(--settle), background 0.18s ease, border-color 0.18s ease; }
 :root[data-feel='weighty'] :is(.button:not(.ghost), .icon-button, .way, .theme, .section-card):not(:disabled) { box-shadow: 0 2px 0 var(--border); }
 :root[data-feel='weighty'] .button.primary:not(:disabled) { box-shadow: 0 2px 0 color-mix(in srgb, var(--accent) 55%, var(--border)), 0 4px 10px rgba(0, 0, 0, 0.14); }
 /* Down at once, up slowly. */
-:root[data-feel='weighty'] :is(.button, .icon-button, .tool, .way, .theme, .section-card, .chip, .segmented button, .launcher-tile, .db-chip, .top-settings):not(:disabled):active { transform: translateY(2px); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.16); transition-duration: 0.04s; }
+:root[data-feel='weighty'] :is(.button, .icon-button, .ribbon-button, .way, .theme, .section-card, .chip, .segmented button, .launcher-tile, .db-chip, .top-settings):not(:disabled):active { transform: translateY(2px); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.16); transition-duration: 0.04s; }
 :root[data-feel='weighty'] .section-card:active { transform: translateY(2px); }
 
 :root[data-feel='weighty'] .module:not([hidden]) > :is(.page, .workspace) { animation: settle-in 0.34s var(--settle); }
 :root[data-feel='weighty'] :is(.modal, .sheet) { animation: settle-in 0.36s var(--settle); }
-:root[data-feel='weighty'] :is(.tool-menu, .tab-peek) { animation: settle-down 0.24s var(--settle); transform-origin: top; }
+:root[data-feel='weighty'] :is(.ribbon-menu, .tab-peek) { animation: settle-down 0.24s var(--settle); transform-origin: top; }
 :root[data-feel='weighty'] .toast { animation: settle-in 0.42s var(--settle); }
 :root[data-feel='weighty'] .evalbar-white { transition: height 0.7s var(--settle); }
 :root[data-feel='weighty'] .puzzle-bar i, :root[data-feel='weighty'] .prep-meter i { transition: width 0.6s var(--settle); }

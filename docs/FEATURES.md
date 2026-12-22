@@ -105,7 +105,7 @@ Please correct this page when something here is wrong or gets built.
 ## Also
 
 - It is free software: no price, no subscription, no account, and anyone can read and change the code.
-- The bar shows only the tools for what you are doing; on a section's start page you choose them (the stars in *More*).
+- The ribbon has only the tools for the page you are on, in named groups.
 - You choose whether things open in new tabs, and how the app feels (*Settings → General*).
 - One app for Windows, macOS, Linux, Android and iOS.
 - A command-line tool, `sq`, to import, search and export databases from scripts.
