@@ -52,7 +52,7 @@ Please correct this page when something here is wrong or gets built.
 | Explain the threats, plans and motifs in words | **No** | |
 | Diagrams inside the notation, training questions, critical positions | **No** | |
 | Read moves aloud, enter moves by voice | **No** | |
-| 3D board | **No** | |
+| 3D board | Yes | *Board style → 3D*: in a park, a library, on a beach at sunset, a city roof at night or a mountain lake, with wooden, marble or metal pieces. Ray traced while nothing moves, if you like |
 
 ## Engines
 

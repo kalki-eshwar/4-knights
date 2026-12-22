@@ -7122,3 +7122,11 @@ p:has(> .button) { margin-bottom: 8px; }
 .parts .part .badge { margin-left: 6px; }
 .parts .part .block { display: block; }
 .parts .part-state { flex: none; text-align: right; }
+
+/* The board in 3D */
+.board.solid { display: block; background: #16181b; }
+.stage, .stage canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.stage-progress { position: absolute; left: 0; bottom: 0; height: 2px; background: rgba(255, 255, 255, 0.45); pointer-events: none; }
+.solid-settings { display: grid; gap: 10px; margin: 12px 0; }
+.solid-settings label:not(.toggle-row) { display: grid; grid-template-columns: 80px 1fr; align-items: center; gap: 10px; }
+.solid-settings p { margin: 0; }

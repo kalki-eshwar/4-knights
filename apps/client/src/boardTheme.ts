@@ -2,6 +2,10 @@
 // coordinates are shown. Every board in the app follows the choice, which
 // is kept on this device.
 
+import { useSyncExternalStore } from 'react';
+import { isMobile } from './api';
+import type { PlaceId } from './board3d/places';
+import type { MenId } from './board3d/view';
 import { storageGet, storageSet } from './chess';
 import { DEFAULT_PIECE_SET, PIECE_SETS, applyPieceImages, usablePieceSet } from './pieceSets';
 
@@ -46,9 +50,31 @@ export interface BoardPrefs {
   pieces: string;
   /** Blindfold: the pieces are hidden on every board (the position editor excepted). */
   blindfold: boolean;
+  /** Flat, or in 3D, standing in a place. */
+  view: '2d' | '3d';
+  place: PlaceId;
+  /** What the 3D pieces are made of. */
+  men: MenId;
+  /** The 3D picture is ray traced while nothing moves. */
+  rays: boolean;
 }
 
-const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET, blindfold: false };
+export const PLACE_IDS: PlaceId[] = ['park', 'library', 'beach', 'roof', 'lake'];
+export const MEN_IDS: MenId[] = ['wood', 'marble', 'metal'];
+
+const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET, blindfold: false, view: '2d', place: 'park', men: 'wood', rays: !isMobile };
+
+const listeners = new Set<() => void>();
+let applied: BoardPrefs | null = null;
+/** The choice now in use, for the boards that draw themselves (the 3D one). */
+export const useBoardPrefs = (): BoardPrefs =>
+  useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => void listeners.delete(l);
+    },
+    () => (applied ??= loadBoardPrefs()),
+  );
 
 /** The stored choice. Runs before the app's first render, outside any
  *  error boundary, so a damaged entry must never throw here. */
@@ -62,6 +88,10 @@ export function loadBoardPrefs(): BoardPrefs {
     pieces: PIECE_SETS.some((x) => x.id === p.pieces) ? (p.pieces as string) : DEFAULT_PREFS.pieces,
     // The old switch lived on the analysis board and kept its own entry.
     blindfold: typeof p.blindfold === 'boolean' ? p.blindfold : storageGet<boolean>('sq.blindfold', false) === true,
+    view: p.view === '3d' ? '3d' : '2d',
+    place: PLACE_IDS.find((x) => x === p.place) ?? DEFAULT_PREFS.place,
+    men: MEN_IDS.find((x) => x === p.men) ?? DEFAULT_PREFS.men,
+    rays: typeof p.rays === 'boolean' ? p.rays : DEFAULT_PREFS.rays,
   };
 }
 
@@ -92,4 +122,6 @@ export function applyBoardPrefs(prefs: BoardPrefs) {
   applyPieceImages(root);
   root.dataset.pieces = usablePieceSet(prefs.pieces);
   storageSet('sq.board', prefs);
+  applied = prefs;
+  listeners.forEach((l) => l());
 }

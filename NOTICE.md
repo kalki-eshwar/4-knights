@@ -52,5 +52,8 @@ for other people, the AGPL asks you to offer them your modified source.
   `scripts/databases/make-mcd.py --free`, which keeps only games under a free
   licence; no other game collection is part of 4Knights. The opening books in
   `apps/client/src/data/openings/` take their figures and model games from it.
+- **The 3D board** is drawn with three.js (https://threejs.org) and
+  three-mesh-bvh (https://github.com/gkjohnson/three-mesh-bvh), both under the
+  MIT licence. The pieces, the places and the ray tracer are 4Knights' own.
 - **Other chess engines.** 4Knights can run UCI engines you add (such as Lc0);
   each is a separate program that keeps its own licence.

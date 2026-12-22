@@ -7,6 +7,24 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent }
 import { FILES, GLYPH, parseBoard, squareName } from '../chess';
 import { toggleShape, type Shape, type ShapeColor } from '../annotations';
 import type { Color, Legal } from '../types';
+import { useBoardPrefs } from '../boardTheme';
+import { useStage } from '../board3d/stage';
+import type { View3D } from '../board3d/view';
+import type { Tint } from '../board3d/materials';
+
+/** The colours of the marks on the 3D board: red, green, blue and how strong. */
+const TINT: Record<string, Tint> = {
+  last: [226, 190, 60, 0.5],
+  selected: [70, 150, 95, 0.6],
+  check: [214, 42, 42, 0.7],
+  good: [60, 170, 90, 0.7],
+  bad: [214, 42, 42, 0.7],
+  G: [21, 140, 40, 0.6],
+  R: [210, 40, 40, 0.6],
+  B: [20, 80, 190, 0.6],
+  Y: [235, 175, 0, 0.6],
+};
+const ARROW: Record<string, string> = { engine: '#7a8290', hint: '#2e7d4f', good: '#2e7d4f', bad: '#c0392b', G: '#158c28', R: '#d22828', B: '#1450be', Y: '#ebaf00' };
 
 export interface Arrow {
   from: string;
@@ -164,18 +182,53 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     return new Set((from && movesFrom.get(from)?.map((m) => m.to)) || []);
   }, [drag, selected, movesFrom]);
 
+  // In 3D the view says which square is under the pointer.
+  const prefs = useBoardPrefs();
+  const Board3D = useStage(boardRef, prefs.view === '3d');
+  const solid = Board3D !== null;
+  const view = useRef<View3D | null>(null);
+  const turning = useRef<{ id: number; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!solid) return;
+    const rect = boardRef.current?.getBoundingClientRect();
+    if (drag?.moved && rect) view.current?.drag(drag.from, rect.left + drag.x, rect.top + drag.y);
+    else view.current?.drag(null);
+  }, [solid, drag]);
+  // Pinching (which arrives as a wheel with Ctrl) comes nearer or steps back.
+  useEffect(() => {
+    const el = boardRef.current;
+    if (!solid || !el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      view.current?.zoom(Math.exp(-e.deltaY * 0.008));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [solid]);
+
   const display = orientation === 'w' ? [...Array(64).keys()] : [...Array(64).keys()].reverse();
   const sq = size / 8;
 
   function squareAt(clientX: number, clientY: number): string | null {
     const el = boardRef.current;
     if (!el) return null;
+    if (solid) return view.current?.squareAt(clientX, clientY, false) ?? null;
     const rect = el.getBoundingClientRect();
     const col = Math.floor(((clientX - rect.left) / rect.width) * 8);
     const row = Math.floor(((clientY - rect.top) / rect.height) * 8);
     if (col < 0 || col > 7 || row < 0 || row > 7) return null;
     const index = orientation === 'w' ? row * 8 + col : 63 - (row * 8 + col);
     return squareName(index);
+  }
+
+  /** The square meant by a press: in 3D a piece stands up over the squares behind it. */
+  function pressedAt(clientX: number, clientY: number): string | null {
+    const flat = squareAt(clientX, clientY);
+    if (!solid || (flat && selected && targets.has(flat))) return flat;
+    const man = view.current?.squareAt(clientX, clientY, true) ?? null;
+    // One that cannot move does not stand in the way of one that can.
+    return man && flat && !movesFrom.has(man) && movesFrom.has(flat) ? flat : man;
   }
 
   /** King onto its own rook means castling on that side. */
@@ -258,8 +311,18 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
       }
       return;
     }
+    // Beside the 3D board, or anywhere on one that is only to look at, a drag walks around it.
+    if (solid && e.button === 0 && !promotion && (legal.length === 0 || !pressedAt(e.clientX, e.clientY))) {
+      turning.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      try {
+        boardRef.current!.setPointerCapture(e.pointerId);
+      } catch {
+        // Capture is a nicety for dragging outside the board.
+      }
+      return;
+    }
     if (e.button !== 0 || promotion || legal.length === 0) return;
-    const square = squareAt(e.clientX, e.clientY);
+    const square = pressedAt(e.clientX, e.clientY);
     if (!square) return;
     const wasSelected = selected === square;
     if (tapSquare(square)) return;
@@ -289,7 +352,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   function onClick(e: ReactMouseEvent<HTMLDivElement>) {
     const since = performance.now() - Math.max(lastPointerDown.current, lastPointerDownAnywhere);
     if (since < 800 || promotion || legal.length === 0) return;
-    const square = squareAt(e.clientX, e.clientY);
+    const square = pressedAt(e.clientX, e.clientY);
     if (!square) return;
     // A second tap on the selected piece puts it down.
     if (square === selected) setSelected(null);
@@ -297,6 +360,15 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   }
 
   function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const walk = turning.current;
+    if (walk && walk.id === e.pointerId) {
+      if (e.pointerType === 'mouse' && e.buttons === 0) turning.current = null;
+      else {
+        view.current?.orbit(e.clientX - walk.x, e.clientY - walk.y);
+        turning.current = { id: walk.id, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
     const d = drawingRef.current;
     if (d) {
       // No button held: the release went somewhere the board never heard of
@@ -318,6 +390,10 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   }
 
   function onPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    if (turning.current?.id === e.pointerId) {
+      turning.current = null;
+      return;
+    }
     const d = drawingRef.current;
     if (d) {
       setDrawing(null);
@@ -353,9 +429,21 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
 
   const promotionColor: Color = turn;
 
+  const tints: (Tint | null)[] = [];
+  const dots: number[] = [];
+  if (solid) {
+    for (let i = 0; i < 64; i++) {
+      const name = squareName(i);
+      const mark =
+        flash?.square === name ? flash.kind : checkSquare === name ? 'check' : selected === name ? 'selected' : lit.get(name) ?? (lastMove && (lastMove.from === name || lastMove.to === name) ? 'last' : null);
+      tints.push(mark ? TINT[mark] : null);
+      dots.push(targets.has(name) ? (pieces[i] ? 2 : 1) : 0);
+    }
+  }
+
   return (
     <div
-      className={`board ${blindfold ? 'blindfold' : ''}`}
+      className={`board ${blindfold ? 'blindfold' : ''} ${solid ? 'solid' : ''}`}
       ref={boardRef}
       style={{ ['--sq' as string]: `${sq}px` }}
       onPointerDown={onPointerDown}
@@ -373,9 +461,25 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
         if (dragRef.current?.pointerId === e.pointerId) setDrag(null);
       }}
       onClick={onClick}
+      onDoubleClick={(e) => {
+        if (solid && !pressedAt(e.clientX, e.clientY)) view.current?.resetCamera();
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {display.map((index, i) => {
+      {Board3D && (
+          <Board3D
+            pieces={pieces}
+            orientation={orientation}
+            tints={tints}
+            dots={dots}
+            arrows={arrows.map((a) => ({ from: a.from, to: a.to, color: ARROW[a.kind ?? 'engine'] }))}
+            hidden={blindfold || prefs.blindfold}
+            prefs={prefs}
+            size={size}
+            handle={view}
+          />
+      )}
+      {!solid && display.map((index, i) => {
         const name = squareName(index);
         const piece = pieces[index];
         const light = (Math.floor(index / 8) + (index % 8)) % 2 === 0;
@@ -407,7 +511,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
         );
       })}
 
-      {arrows.length > 0 && (
+      {!solid && arrows.length > 0 && (
         <svg className="arrows" viewBox="0 0 8 8" aria-hidden>
           <defs>
             {(['engine', 'hint', 'good', 'bad', 'G', 'R', 'B', 'Y'] as const).map((k) => (
@@ -440,7 +544,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
         </svg>
       )}
 
-      {drag?.moved && pieces[parseIndex(drag.from)] && (
+      {!solid && drag?.moved && pieces[parseIndex(drag.from)] && (
         <span
           className={`piece dragging ${pieces[parseIndex(drag.from)]!.color === 'w' ? 'white' : 'black'}`}
           data-piece={`${pieces[parseIndex(drag.from)]!.color}${pieces[parseIndex(drag.from)]!.role}`}
@@ -455,7 +559,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
         <div className="promotion" onPointerDown={(e) => e.stopPropagation()}>
           <div
             className="promotion-choices"
-            style={{
+            style={solid ? { left: 2 * sq, top: 3.5 * sq, flexDirection: 'row' } : {
               left: (centre(promotion.to)[0] - 0.5) * sq,
               top: centre(promotion.to)[1] < 4 ? 0 : 4 * sq,
               flexDirection: centre(promotion.to)[1] < 4 ? 'column' : 'column-reverse',

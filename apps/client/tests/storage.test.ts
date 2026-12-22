@@ -85,21 +85,24 @@ describe('storageGet', () => {
   });
 });
 
+/** The 3D choices, as they are until somebody makes them. */
+const FLAT = { view: '2d', place: 'park', men: 'wood', rays: true };
+
 describe('loadBoardPrefs', () => {
   test('defaults with nothing stored', () => {
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false, ...FLAT });
   });
   test('a stored null does not throw (it stopped the app starting)', () => {
     store.set('sq.board', 'null');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false, ...FLAT });
   });
   test('unknown theme and non-boolean coords fall back field by field', () => {
     store.set('sq.board', '{"theme":"neon","coords":"no"}');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false, ...FLAT });
     store.set('sq.board', '{"theme":"midnight","coords":false}');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'midnight', coords: false, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'midnight', coords: false, pieces: 'classic', blindfold: false, ...FLAT });
     store.set('sq.board', '"ocean"');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'slate', coords: true, pieces: 'classic', blindfold: false, ...FLAT });
   });
   test('a piece style is kept, an unknown one falls back, older choices have none', () => {
     store.set('sq.board', '{"theme":"wood","coords":true,"pieces":"geometric"}');
@@ -107,8 +110,17 @@ describe('loadBoardPrefs', () => {
     store.set('sq.board', '{"theme":"wood","coords":true,"pieces":"fancy"}');
     assert.equal(loadBoardPrefs().pieces, 'classic');
     store.set('sq.board', '{"theme":"wood","coords":true}');
-    assert.deepEqual(loadBoardPrefs(), { theme: 'wood', coords: true, pieces: 'classic', blindfold: false });
+    assert.deepEqual(loadBoardPrefs(), { theme: 'wood', coords: true, pieces: 'classic', blindfold: false, ...FLAT });
   });
+  test('the 3D choices are kept, and unknown ones fall back', () => {
+    store.set('sq.board', '{"view":"3d","place":"lake","men":"metal","rays":false}');
+    const p = loadBoardPrefs();
+    assert.deepEqual([p.view, p.place, p.men, p.rays], ['3d', 'lake', 'metal', false]);
+    store.set('sq.board', '{"view":"4d","place":"moon","men":7,"rays":"yes"}');
+    const q = loadBoardPrefs();
+    assert.deepEqual([q.view, q.place, q.men, q.rays], ['2d', 'park', 'wood', true]);
+  });
+
   test('blindfold is kept, and the old switch on the analysis board still counts once', () => {
     store.set('sq.board', '{"theme":"wood","coords":true,"pieces":"classic","blindfold":true}');
     assert.equal(loadBoardPrefs().blindfold, true);

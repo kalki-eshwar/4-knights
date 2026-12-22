@@ -2,11 +2,15 @@
 // switch. Opened from the sidebar, the game buttons and the analysis board.
 
 import { useEffect, useRef, useState } from 'react';
-import { BOARD_THEMES, type BoardPrefs } from '../boardTheme';
+import { BOARD_THEMES, MEN_IDS, PLACE_IDS, type BoardPrefs } from '../boardTheme';
+import { stageRetry, useNoRays, useStageProblem } from '../board3d/stage';
 import { readTextFiles } from '../api';
 import { clearCustomPieces, customPieces, loadCustomPieces, PIECE_SETS } from '../pieceSets';
 import { GLYPH } from '../chess';
 import { Icon } from './Icon';
+
+const PLACE: Record<BoardPrefs['place'], string> = { park: 'Park', library: 'Library', beach: 'Beach at sunset', roof: 'City roof at night', lake: 'Mountain lake' };
+const MEN: Record<BoardPrefs['men'], string> = { wood: 'Wood', marble: 'Marble', metal: 'Gold and steel' };
 
 export function BoardSettings({
   prefs,
@@ -17,6 +21,8 @@ export function BoardSettings({
   onChange: (p: BoardPrefs) => void;
   onClose: () => void;
 }) {
+  const problem = useStageProblem();
+  const noRays = useNoRays();
   const [customError, setCustomError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   /** Whether the press began on the backdrop itself. */
@@ -52,6 +58,59 @@ export function BoardSettings({
             <Icon name="x" />
           </button>
         </div>
+        <div className="segmented" role="radiogroup" aria-label="Flat or 3D">
+          {(['2d', '3d'] as const).map((v) => (
+            <button
+              key={v}
+              role="radio"
+              aria-checked={prefs.view === v}
+              className={prefs.view === v ? 'active' : ''}
+              onClick={() => {
+                if (v === '3d') stageRetry();
+                onChange({ ...prefs, view: v });
+              }}
+            >
+              {v === '2d' ? 'Flat' : '3D'}
+            </button>
+          ))}
+        </div>
+        {prefs.view === '3d' && (
+          <div className="solid-settings">
+            {problem && (
+              <p className="small" role="alert">
+                {problem} The flat board is shown instead.
+              </p>
+            )}
+            <label>
+              <span>Place</span>
+              <select value={prefs.place} onChange={(e) => onChange({ ...prefs, place: e.target.value as BoardPrefs['place'] })}>
+                {PLACE_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {PLACE[id]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>Pieces</span>
+              <select value={prefs.men} onChange={(e) => onChange({ ...prefs, men: e.target.value as BoardPrefs['men'] })}>
+                {MEN_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {MEN[id]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="toggle-row">
+              <input type="checkbox" checked={prefs.rays && !noRays} disabled={noRays} onChange={(e) => onChange({ ...prefs, rays: e.target.checked })} />
+              Ray tracing: real light, shadows and reflections while nothing moves
+            </label>
+            <p className="muted small">
+              {noRays ? 'This device’s graphics chip cannot do the ray tracing. ' : 'Ray tracing uses more power; switch it off on a battery. '}
+              Drag beside the board to walk around it, pinch to come nearer, and double-click beside it to go back.
+            </p>
+          </div>
+        )}
         <div className="board-swatches" role="radiogroup" aria-label="Board colours">
           {BOARD_THEMES.map((t) => (
             <button
@@ -79,6 +138,8 @@ export function BoardSettings({
             </button>
           ))}
         </div>
+        {prefs.view === '2d' && (
+        <>
         <div className="piece-sets" role="radiogroup" aria-label="Piece style">
           {PIECE_SETS.filter((set) => set.id !== 'custom' || customPieces()).map((set) => (
             <button
@@ -131,6 +192,8 @@ export function BoardSettings({
           <span className="muted small">Pick twelve SVG files named wK.svg to bP.svg, such as a set you downloaded from Lichess. They stay on this device.</span>
           {customError && <span className="muted small" role="alert">{customError}</span>}
         </div>
+        </>
+        )}
         <label className="toggle-row">
           <input
             type="checkbox"
