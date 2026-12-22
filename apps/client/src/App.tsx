@@ -37,6 +37,7 @@ import { Review } from './modules/Review';
 import { Stats } from './modules/Stats';
 import { Tournaments } from './modules/Tournaments';
 import { Trainer } from './modules/Trainer';
+import { Broadcasts } from './modules/Broadcasts';
 import { Settings } from './modules/Settings';
 import { Soon } from './modules/Soon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
@@ -81,6 +82,7 @@ export type ModuleId =
   | 'openings'
   | 'match'
   | 'lichess'
+  | 'broadcasts'
   | 'deep'
   | 'cloud'
   | 'tablebases'
@@ -151,6 +153,8 @@ export interface Shell {
   openDatabaseTab: (path: string) => void;
   /** Changes the name and kind (so the icon) of a known database. A null name goes back to the default one. */
   editDatabase: (path: string, change: { label?: string | null; kind?: DbKind }) => void;
+  /** Opens the database of games played on Lichess, or the user's own games; it is made the first time. */
+  openOwnDatabase: (kind: 'lichess' | 'mine') => Promise<void>;
   /** Adds a database to the list of known ones, with a name and kind for it if it has none yet. */
   addKnownDatabase: (info: DbInfo, defaults?: { label?: string; kind?: DbKind }) => void;
   notify: (text: string, kind?: Toast['kind']) => void;
@@ -166,7 +170,7 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
 
 /** A database game as a line to open, at the half-move where `fen` occurs if it does. */
 function lineOfGame(g: GameJson, fen?: string): Line {
@@ -643,6 +647,24 @@ export default function App() {
     });
   }, []);
 
+  const openOwnDatabase = useCallback(
+    async (kind: 'lichess' | 'mine') => {
+      const existing = known.find((d) => d.kind === kind);
+      if (existing) return openDatabaseTab(existing.path);
+      const [label, folder] = kind === 'lichess' ? ['Lichess', 'lichess'] : ['My games', 'my-games'];
+      try {
+        const path = await call<string>('own_database_path', { name: folder });
+        const d = await call<DbInfo>('open_database', { path, create: true });
+        setDb(d);
+        addKnownDatabase(d, { label, kind });
+        openDatabaseTab(d.path);
+      } catch (e) {
+        notify(`Could not open ${label}: ${(e as Error).message}`, 'error');
+      }
+    },
+    [known, addKnownDatabase, openDatabaseTab, notify],
+  );
+
   const showInAnalysis = useCallback(
     (tab: PaneTab, sec?: SectionId) => {
       setPaneRequest((p) => ({ tab, n: (p?.n ?? 0) + 1 }));
@@ -853,6 +875,7 @@ export default function App() {
     switchDatabase,
     forgetDatabase,
     openDatabaseTab,
+    openOwnDatabase,
     editDatabase,
     addKnownDatabase,
     info,
@@ -1029,6 +1052,13 @@ export default function App() {
         <section hidden={module !== 'lichess'} className="module">
           <ErrorBoundary name="lichess">
             <Lichess shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('broadcasts') && (
+        <section hidden={module !== 'broadcasts'} className="module">
+          <ErrorBoundary name="broadcasts">
+            <Broadcasts shell={shell} active={module === 'broadcasts'} />
           </ErrorBoundary>
         </section>
         )}

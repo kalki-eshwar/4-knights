@@ -42,6 +42,10 @@ export function TopBar({ shell, module, section, soon, tabBar }: Props) {
             <span className="muted">No database</span>
           )}
         </button>
+
+        <button className={`icon-tool top-settings ${module === 'settings' ? 'active' : ''}`} onClick={() => shell.go('settings')} title="Settings" aria-label="Settings" aria-current={module === 'settings' ? 'page' : undefined}>
+          <RIcon name="cog" size={20} />
+        </button>
       </div>
 
       {open && <Ribbon key={open.id} shell={shell} groups={open.groups} section={open.id} label={`${open.label} tools`} module={module} soon={soon} />}

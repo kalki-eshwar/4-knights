@@ -24,7 +24,9 @@ export type ShellAction =
   | 'engineHere'
   | 'playHere'
   | 'annotate'
-  | 'buildBook';
+  | 'buildBook'
+  | 'openLichessGames'
+  | 'openMyGames';
 export type ScreenId = Exclude<ModuleId, 'home' | 'soon'>;
 
 export type Target = { module: ScreenId } | { action: ShellAction } | { soon: string };
@@ -99,11 +101,17 @@ export const SECTIONS: Section[] = [
         items: [
           m('Computer', 'computer', 'Eight engine levels, with clocks', 'play'),
           m('Online', 'globe', 'Rated and casual games against people', 'online'),
-          sm(m('Lichess', 'link', 'Play on lichess.org from here', 'lichess')),
-          sm(s('Correspondence', 'clock', 'Days-per-move games', 'correspondence')),
+          m('Lichess', 'knight', 'Play on lichess.org from here', 'lichess'),
+          s('Correspondence', 'clock', 'Days-per-move games', 'correspondence'),
         ],
       },
-      { label: 'Position', items: [paste(), copyMenu(), saveMenu(), search()] },
+      {
+        label: 'My games',
+        items: [
+          x('Lichess games', 'knight', 'Open the database of your games played on Lichess', 'openLichessGames'),
+          x('My games', 'user', 'Open your own database of games', 'openMyGames'),
+        ],
+      },
       {
         label: 'Training',
         items: [m('Sparring', 'swords', 'Adapting strength and handicap odds', 'play')],
@@ -112,6 +120,7 @@ export const SECTIONS: Section[] = [
         label: 'Events',
         items: [
           sm(m('Engine match', 'bolt', 'Two engines play each other', 'match')),
+          sm(m('Broadcasts', 'trophy', 'Live and past tournaments from lichess.org', 'broadcasts')),
           sm(s('Tournaments', 'trophy', 'Arenas and Swiss events', 'tournaments')),
         ],
       },
@@ -261,6 +270,7 @@ export function sectionOf(module: string): SectionId | null {
     case 'engines':
     case 'match':
     case 'lichess':
+    case 'broadcasts':
       return 'play';
     case 'analysis':
     case 'review':

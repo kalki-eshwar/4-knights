@@ -152,5 +152,5 @@ export function endText(g: LiveGame): string {
 /** "5+3" and its speed class, as lichess names them (from the clock's estimated length). */
 export function speedOf(minutes: number, increment: number): 'bullet' | 'blitz' | 'rapid' | 'classical' {
   const total = minutes * 60 + increment * 40;
-  return total < 179 ? 'bullet' : total < 479 ? 'blitz' : total < 1499 ? 'rapid' : 'classical';
+  return total < 180 ? 'bullet' : total < 480 ? 'blitz' : total < 1500 ? 'rapid' : 'classical';
 }

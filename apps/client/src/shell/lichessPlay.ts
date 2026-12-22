@@ -6,7 +6,7 @@
 
 import { storageGet, storageSet } from '../chess';
 import type { Color } from '../types';
-import type { LichessEvent } from './lichessGame';
+import { speedOf, type LichessEvent } from './lichessGame';
 
 const BASE = 'https://lichess.org';
 
@@ -120,9 +120,20 @@ export interface Pairing {
 
 const colorWord = (c: Pairing['color']) => (c === 'w' ? 'white' : c === 'b' ? 'black' : 'random');
 
+/** Lichess lets other programs pair rapid and classical games only (the
+ *  Board API's restriction); bullet and blitz are for lichess.org itself,
+ *  except that a blitz game can be played by challenging a person. */
+export const pairable = (minutes: number, increment: number): boolean => {
+  const s = speedOf(minutes, increment);
+  return s === 'rapid' || s === 'classical';
+};
+
+export const PAIRING_RULE = 'Lichess only lets other programs pair rapid and classical games (8 minutes or more, counting each increment second as 40 seconds). For bullet or blitz, play on lichess.org; a blitz game can also be played by challenging a person.';
+
 /** Asks lichess for an opponent. The request stays open until one is found
  *  (the game then arrives on the event stream) or `signal` is aborted. */
 export async function seek(token: string, p: Pairing, signal: AbortSignal): Promise<void> {
+  if (!pairable(p.minutes, p.increment)) throw new Error(PAIRING_RULE);
   const body = new URLSearchParams({
     rated: String(p.rated),
     time: String(p.minutes),
@@ -138,6 +149,7 @@ export async function seek(token: string, p: Pairing, signal: AbortSignal): Prom
 export async function challenge(token: string, user: string, p: Pairing): Promise<string> {
   const name = user.trim();
   if (!/^[A-Za-z0-9_-]{2,30}$/.test(name)) throw new Error('That is not a Lichess user name.');
+  if (speedOf(p.minutes, p.increment) === 'bullet') throw new Error('Lichess does not let other programs start bullet games. Choose blitz or slower, or play bullet on lichess.org.');
   const body = new URLSearchParams({
     rated: String(p.rated),
     'clock.limit': String(Math.round(p.minutes * 60)),

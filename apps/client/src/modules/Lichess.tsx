@@ -16,6 +16,8 @@ import { MoveList } from '../components/MoveList';
 import { formatClock } from '../online';
 import {
   abort as abortGame,
+  pairable,
+  PAIRING_RULE,
   AuthError,
   account as getAccount,
   acceptChallenge,
@@ -76,7 +78,7 @@ export function Lichess({ shell }: { shell: Shell }) {
       <div className="page-head">
         <div className="lc-title">
           <span className="db-kind-icon big">
-            <RIcon name="bolt" size={30} />
+            <RIcon name="knight" size={34} />
           </span>
           <div>
             <h1>Lichess</h1>
@@ -241,12 +243,11 @@ type Speed = 'bullet' | 'blitz' | 'rapid' | 'classical';
 
 /** The time controls offered, by speed. */
 const GROUPS: { speed: Speed; label: string; controls: [number, number][] }[] = [
-  { speed: 'bullet', label: 'Bullet', controls: [[1, 0], [2, 1]] },
-  { speed: 'blitz', label: 'Blitz', controls: [[3, 0], [3, 2], [5, 0], [5, 3]] },
   { speed: 'rapid', label: 'Rapid', controls: [[10, 0], [10, 5], [15, 10]] },
   { speed: 'classical', label: 'Classical', controls: [[30, 0], [30, 20]] },
 ];
-const CONTROLS: [number, number][] = GROUPS.flatMap((g) => g.controls);
+/** What a challenge to a person can use: blitz too, which Lichess does not pair for other programs. */
+const CONTROLS: [number, number][] = [[3, 0], [3, 2], [5, 0], [5, 3], ...GROUPS.flatMap((g) => g.controls)];
 const label = ([m, i]: [number, number]) => `${m}+${i}`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -302,7 +303,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   // Why the last thing asked of Lichess did not work, shown where it was asked.
   const [problem, setProblem] = useState('');
   const [streamProblem, setStreamProblem] = useState('');
-  const [custom, setCustom] = useState({ minutes: 7, increment: 0 });
+  const [custom, setCustom] = useState({ minutes: 10, increment: 0 });
   const sync = usePref('lichessSync');
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState('');
@@ -316,7 +317,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   const [rated, setRated] = useState(false);
   const [color, setColor] = useState<Color | 'random'>('random');
   const [friend, setFriend] = useState('');
-  const [friendControl, setFriendControl] = useState(4);
+  const [friendControl, setFriendControl] = useState(2);
   const [now, setNow] = useState(() => performance.now());
   const gameRef = useRef<LiveGame | null>(null);
   const activeId = useRef('');
@@ -782,10 +783,13 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
                   <span className="muted small">Increment (seconds)</span>
                   <input type="number" min={0} max={180} value={custom.increment} onChange={(e) => setCustom({ ...custom, increment: Number(e.target.value) })} />
                 </label>
-                <button className="button primary" type="submit">
+                <button className="button primary" type="submit" disabled={!pairable(cleanMinutes, cleanIncrement)} title={pairable(cleanMinutes, cleanIncrement) ? undefined : PAIRING_RULE}>
                   Play {cleanMinutes}+{cleanIncrement}
                 </button>
               </form>
+              <p className="muted small lc-rule">
+                Lichess lets other programs pair rapid and classical games only. Bullet and blitz are played on lichess.org; for a blitz game here, challenge a person.
+              </p>
             </div>
           )}
 

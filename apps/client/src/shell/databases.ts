@@ -9,7 +9,7 @@ import { storageGet, storageSet } from '../chess';
 import type { RName } from '../components/Art';
 import type { DbInfo } from '../types';
 
-export type DbKind = 'general' | 'favourites' | 'repertoire' | 'tactics' | 'lichess' | 'masters' | 'reference' | 'study' | 'engine' | 'endgames';
+export type DbKind = 'general' | 'mine' | 'favourites' | 'repertoire' | 'tactics' | 'lichess' | 'masters' | 'reference' | 'study' | 'engine' | 'endgames';
 
 export interface KindInfo {
   id: DbKind;
@@ -21,10 +21,11 @@ export interface KindInfo {
 /** The kinds of database, in the order they are offered. */
 export const KINDS: readonly KindInfo[] = [
   { id: 'general', label: 'Games', icon: 'database', about: 'Any collection of games.' },
+  { id: 'mine', label: 'My games', icon: 'user', about: 'The games you have played.' },
   { id: 'favourites', label: 'Favourites', icon: 'star', about: 'Games you want to keep close.' },
   { id: 'repertoire', label: 'Repertoire', icon: 'book', about: 'Your opening lines and model games.' },
   { id: 'tactics', label: 'Tactics', icon: 'target', about: 'Positions with a tactic to find, with the solution as the moves.' },
-  { id: 'lichess', label: 'Lichess', icon: 'bolt', about: 'Your games played on lichess.org.' },
+  { id: 'lichess', label: 'Lichess', icon: 'knight', about: 'Your games played on lichess.org.' },
   { id: 'masters', label: 'Masters', icon: 'trophy', about: 'Games of strong players.' },
   { id: 'reference', label: 'Reference', icon: 'globe', about: 'Large collections to look things up in.' },
   { id: 'study', label: 'Study', icon: 'pen', about: 'Games you are working through or annotating.' },

@@ -1,4 +1,4 @@
-// Home: six tiles: the four working areas, Settings and Lichess. On a desktop
+// Home: six tiles: the four working areas, Lichess and Broadcasts. On a desktop
 // each is a card; on a phone they are large tiles, like an app launcher.
 
 import type { Shell } from '../App';
@@ -47,8 +47,8 @@ export function Home({ shell }: { shell: Shell }) {
   const { info } = shell;
   const tiles: Tile[] = [
     ...SECTIONS.map((s) => ({ id: s.id as TileKey, label: s.label, tagline: s.tagline, open: () => shell.go(s.start, s.id) })),
-    { id: 'settings', label: 'Settings', tagline: 'Appearance, engines, updates and keyboard shortcuts.', open: () => shell.go('settings') },
-    { id: 'lichess', label: 'Lichess', tagline: "Bring a player's public games from lichess.org into your database.", open: () => shell.go('lichess', 'play') },
+    { id: 'lichess', label: 'Lichess', tagline: 'Play on lichess.org from here, and keep your games in a database.', open: () => shell.go('lichess', 'play') },
+    { id: 'broadcasts', label: 'Broadcasts', tagline: 'Live and past tournaments from lichess.org, game by game.', open: () => shell.go('broadcasts', 'play') },
   ];
 
   if (phone) {

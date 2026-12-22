@@ -15,6 +15,8 @@ export function runTarget(shell: Shell, target: Target, section: SectionId): voi
   else if (target.action === 'savePgn') void shell.saveGame();
   else if (target.action === 'saveToDatabase') void shell.saveToDatabase();
   else if (target.action === 'buildBook') shell.openBuildBook();
+  else if (target.action === 'openLichessGames') void shell.openOwnDatabase('lichess');
+  else if (target.action === 'openMyGames') void shell.openOwnDatabase('mine');
   else if (target.action === 'searchHere') shell.showInAnalysis('database', section);
   else if (target.action === 'engineHere') shell.showInAnalysis('engine', section);
   else if (target.action === 'annotate') setPref('annotate', !getPrefs().annotate);

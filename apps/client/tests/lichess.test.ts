@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { applyEvent, clockLeft, endText, isOver, resultOf, speedOf, turnOf } from '../src/shell/lichessGame';
-import { splitLines } from '../src/shell/lichessPlay';
+import { pairable, splitLines } from '../src/shell/lichessPlay';
 
 const full = {
   type: 'gameFull',
@@ -81,4 +81,16 @@ test('speed classes follow lichess', () => {
   assert.equal(speedOf(10, 0), 'rapid');
   assert.equal(speedOf(15, 10), 'rapid');
   assert.equal(speedOf(30, 0), 'classical');
+  // The edges, as lichess counts them: time + 40 x increment, in seconds.
+  assert.equal(speedOf(3, 0), 'blitz');
+  assert.equal(speedOf(8, 0), 'rapid');
+  assert.equal(speedOf(7, 3), 'rapid');
+  assert.equal(speedOf(25, 0), 'classical');
+  assert.equal(speedOf(20, 5), 'rapid');
+  assert.equal(speedOf(20, 10), 'classical');
+});
+
+test('only rapid and classical can be paired, as lichess allows for other programs', () => {
+  for (const [m, i] of [[1, 0], [2, 1], [3, 0], [3, 2], [5, 0], [5, 3]] as const) assert.equal(pairable(m, i), false, `${m}+${i}`);
+  for (const [m, i] of [[10, 0], [10, 5], [15, 10], [30, 0], [30, 20]] as const) assert.equal(pairable(m, i), true, `${m}+${i}`);
 });

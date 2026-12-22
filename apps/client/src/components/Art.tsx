@@ -10,8 +10,8 @@ import { useId } from 'react';
 import { KNIGHT_HEAD } from '../logo';
 
 export type SectionKey = 'home' | 'play' | 'analyse' | 'prepare' | 'database';
-/** The tiles on the Home screen: the sections, and Settings and Lichess. */
-export type TileKey = SectionKey | 'settings' | 'lichess';
+/** The tiles on the Home screen: the sections, Lichess and Broadcasts (Settings has its glyph too). */
+export type TileKey = SectionKey | 'settings' | 'lichess' | 'broadcasts';
 
 const LIGHT = '#f4efeb';
 const WARM = '#e08d63';
@@ -102,6 +102,17 @@ function SectionGlyph({ id }: { id: TileKey }) {
           <circle cx={50} cy={50} r={16} fill="none" stroke={LIGHT} strokeWidth={5.5} />
           <path d="M50 18v10M50 72v10M18 50h10M72 50h10M27.5 27.5l7 7M65.500 65.500l7 7M72.500 27.500l-7 7M34.500 65.500l-7 7" stroke={WARM} strokeWidth={6} strokeLinecap="round" />
           <circle cx={50} cy={50} r={5} fill={WARM} />
+        </>
+      );
+    case 'broadcasts':
+      // A signal going out from a board square: games sent live.
+      return (
+        <>
+          <rect x={22} y={56} width={22} height={22} fill={LIGHT} fillOpacity={0.9} />
+          <rect x={44} y={56} width={22} height={22} fill={LIGHT} fillOpacity={0.2} />
+          <circle cx={33} cy={67} r={6} fill={WARM} />
+          <path d="M33 45a22 22 0 0 1 22 22M33 31a36 36 0 0 1 36 36" fill="none" stroke={WARM} strokeWidth={6} strokeLinecap="round" />
+          <path d="M33 22a45 45 0 0 1 45 45" fill="none" stroke={LIGHT} strokeOpacity={0.55} strokeWidth={5} strokeLinecap="round" />
         </>
       );
     case 'lichess':
