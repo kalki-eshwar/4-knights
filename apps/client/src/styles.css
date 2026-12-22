@@ -1526,6 +1526,19 @@ tbody tr:hover td {
   gap: 8px;
 }
 
+.server-form > span {
+  flex: 1;
+  align-self: center;
+}
+
+.other-server {
+  margin-top: 10px;
+}
+
+.other-server summary {
+  cursor: pointer;
+}
+
 .server-form input,
 .challenge-form input,
 .chat-form input {

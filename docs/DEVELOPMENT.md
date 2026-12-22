@@ -459,8 +459,9 @@ refused rather than played twice.
 
 **Connecting the app.** The app connects to `ws://localhost:8165/ws`
 unless built with `VITE_ONLINE_SERVER` set (CI passes the repository
-variable `ONLINE_SERVER`), and the Online screen lets the player type
-another address. Sign-ins are kept per server address, so switching
+variable `ONLINE_SERVER`). With a built-in server the Online screen connects by
+itself and nobody types an address; *Use another server* is there for clubs and
+schools that run their own. Sign-ins are kept per server address, so switching
 servers never sends one server's session to another. From the Android
 emulator the computer is `ws://10.0.2.2:8165/ws`; from the iOS simulator
 it is `localhost`. Release builds for phones need `wss://`: Android

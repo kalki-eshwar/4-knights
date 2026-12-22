@@ -29,7 +29,7 @@ import {
   type ClockState,
   type ColorChoice,
   type ConnectionStatus,
-  DEFAULT_SERVER,
+  PRESET_SERVER,
   type GameState,
   type LiveGameInfo,
   loadToken,
@@ -48,6 +48,7 @@ import {
   categoryOf,
   type UserInfo,
 } from '../online';
+import { serverToUse } from '../shell/server';
 import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
 
 interface LiveView {
@@ -117,7 +118,7 @@ const colorSide = (c: Color): Side => (c === 'w' ? 'white' : 'black');
 const other = (s: Side): Side => (s === 'white' ? 'black' : 'white');
 
 export function Online({ shell, active }: { shell: Shell; active: boolean }) {
-  const [server, setServer] = useState(() => storageGet<string>('sq.online.server', DEFAULT_SERVER));
+  const [server, setServer] = useState(() => serverToUse(storageGet<string | null>('sq.online.server', null), PRESET_SERVER));
   const [serverDraft, setServerDraft] = useState(server);
   const [status, setStatus] = useState<{ state: ConnectionStatus; retryIn?: number }>({ state: 'offline' });
   const [user, setUser] = useState<UserInfo | null>(null);
@@ -396,14 +397,15 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       },
     });
     connRef.current = conn;
-    if (storageGet<boolean>('sq.online.auto', false)) conn.open(server);
+    // The built-in server connects by itself, until the user disconnects.
+    if (storageGet<boolean>('sq.online.auto', PRESET_SERVER !== null)) conn.open(server);
     return () => conn.close();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function connect() {
+  function connect(address = serverDraft) {
     let url: string;
     try {
-      url = normaliseServer(serverDraft);
+      url = normaliseServer(address);
     } catch (e) {
       shell.notify((e as Error).message || 'That is not a server address.', 'error');
       return;
@@ -418,7 +420,8 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     serverRef.current = url;
     setServer(url);
     setServerDraft(url);
-    storageSet('sq.online.server', url);
+    // The built-in server is not stored, so that a new address in a later version is used.
+    storageSet('sq.online.server', url === PRESET_SERVER ? null : url);
     storageSet('sq.online.auto', true);
     connRef.current?.open(url);
   }
@@ -846,6 +849,44 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
           ? `Cannot reach the server. Trying again in ${Math.round(status.retryIn / 1000)} s.`
           : 'Not connected';
 
+  const idle = status.state === 'offline' && !status.retryIn;
+  const connectButton = idle ? (
+    <button className="button primary" type="button" onClick={() => connect(server)}>
+      Connect
+    </button>
+  ) : (
+    <button className="button" type="button" onClick={disconnect}>
+      Disconnect
+    </button>
+  );
+  const changed = serverDraft.trim() !== server;
+  const addressForm = (
+    <form
+      className="server-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        connect();
+      }}
+    >
+      <input
+        value={serverDraft === PRESET_SERVER ? '' : serverDraft}
+        placeholder="wss://chess.example.org/ws"
+        onChange={(e) => setServerDraft(e.target.value)}
+        aria-label="Server address"
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+      />
+      {changed || idle || server === PRESET_SERVER ? (
+        <button className="button" type="submit" disabled={!serverDraft.trim() || serverDraft === PRESET_SERVER}>
+          Connect
+        </button>
+      ) : (
+        connectButton
+      )}
+    </form>
+  );
+
   return (
     <div className="page online" ref={rootRef}>
       <div className="page-head">
@@ -864,32 +905,29 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
               </strong>
               <span className={`tag ${connected ? 'good' : ''}`}>{connected ? 'Online' : 'Offline'}</span>
             </div>
-            <form
-              className="server-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                connect();
-              }}
-            >
-              <input
-                value={serverDraft}
-                onChange={(e) => setServerDraft(e.target.value)}
-                aria-label="Server address"
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-              />
-              {status.state === 'offline' && !status.retryIn ? (
-                <button className="button primary" type="submit">
-                  Connect
-                </button>
-              ) : (
-                <button className="button" type="button" onClick={disconnect}>
-                  Disconnect
-                </button>
-              )}
-            </form>
-            <p className="muted small">{statusText}</p>
+            {PRESET_SERVER && server === PRESET_SERVER ? (
+              <>
+                <div className="server-form">
+                  <span className="muted">{statusText}</span>
+                  {connectButton}
+                </div>
+                <details className="other-server">
+                  <summary className="muted small">Use another server</summary>
+                  <p className="muted small">For a club or a school that runs its own 4Knights server.</p>
+                  {addressForm}
+                </details>
+              </>
+            ) : (
+              <>
+                {addressForm}
+                <p className="muted small">{statusText}</p>
+                {PRESET_SERVER && (
+                  <button className="button small" type="button" onClick={() => connect(PRESET_SERVER ?? undefined)}>
+                    Back to the 4Knights server
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           {connected && !user && (

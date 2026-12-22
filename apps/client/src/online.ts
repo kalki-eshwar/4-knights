@@ -4,6 +4,8 @@
 // How a game ended is read with `endingFromServer` and put into words with
 // `endingText` (game/ending.ts).
 
+import { OWN_COMPUTER } from './shell/server';
+
 export type Side = 'white' | 'black';
 export type ColorChoice = 'white' | 'black' | 'random';
 export type Category = 'bullet' | 'blitz' | 'rapid' | 'classical';
@@ -142,9 +144,11 @@ export type ClientMsg = { t: string } & Record<string, unknown>;
 
 export type ConnectionStatus = 'offline' | 'connecting' | 'online';
 
+/** The server built into the app, if there is one: nobody has to set it up. */
+export const PRESET_SERVER: string | null = (import.meta.env.VITE_ONLINE_SERVER as string | undefined) || null;
+
 /** The server the app connects to unless the user picks another. */
-export const DEFAULT_SERVER: string =
-  (import.meta.env.VITE_ONLINE_SERVER as string | undefined) || 'ws://localhost:8165/ws';
+export const DEFAULT_SERVER: string = PRESET_SERVER ?? OWN_COMPUTER;
 
 /** Whether a host (as written in a URL) is this machine or the local
  *  network, where a server usually speaks plain ws://. Anything else is
