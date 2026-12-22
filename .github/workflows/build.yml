@@ -191,6 +191,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Maven Central at times refuses GitHub's machines ("429 Too Many
+          # Requests"): what was downloaded once is kept for the next builds.
+          cache: gradle
+          cache-dependency-path: |
+            apps/client/src-tauri/gen/android/**/*.gradle*
+            apps/client/src-tauri/gen/android/**/gradle-wrapper.properties
       - uses: android-actions/setup-android@v4
       - name: Android NDK
         run: |
@@ -226,7 +232,14 @@ jobs:
           EOF
       - name: Build release APK and App Bundle
         working-directory: apps/client
-        run: npx tauri android build --apk --aab --ci
+        # Refused downloads (see above) are tried again after a pause; what is
+        # built already is not built again.
+        run: |
+          for pause in 60 180 0; do
+            npx tauri android build --apk --aab --ci && exit 0
+            [ "$pause" = 0 ] || { echo "::warning::The Android build failed; trying again in $pause seconds."; sleep "$pause"; }
+          done
+          exit 1
       # An installable build for testers, whether or not a key is set up.
       - name: Build debug APK
         working-directory: apps/client
