@@ -169,7 +169,9 @@ matching the Xcode SDK is installed, so `scripts/ios-simulator.sh
 `scripts/ios-device.sh [version]` does the same for real iPhones and iPads and
 makes `target/4-knights-ios.ipa`, unsigned: AltStore signs it with the Apple ID
 of whoever installs it (*AltServer > Sideload .ipa*). With a free Apple ID such
-an app runs for seven days before AltStore has to refresh it. Set
+an app runs for seven days before AltStore has to refresh it.
+`scripts/my-iphone.sh` signs that file with your own Apple account in Xcode
+instead, and installs it on the iPhone that is connected. Set
 `VITE_ONLINE_SERVER` to a `wss://` address for online play.
 
 **Android** (JDK 17, Android SDK and NDK, `rustup target add
