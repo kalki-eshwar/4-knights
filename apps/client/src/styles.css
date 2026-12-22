@@ -6526,8 +6526,15 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 
 /* Broadcasts */
 .bc-layout { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 24px; align-items: start; }
-.bc-list { display: grid; gap: 6px; align-content: start; max-height: calc(100vh - 230px); overflow: auto; padding-right: 4px; }
-.bc-filter { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+.bc-list { display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 230px); min-height: 0; }
+.bc-items { display: grid; gap: 6px; align-content: start; overflow: auto; min-height: 0; padding-right: 4px; }
+.bc-search input { width: 100%; box-sizing: border-box; }
+.bc-views { display: flex; border: 1px solid var(--border); }
+.bc-view { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 8px; border: 0; border-right: 1px solid var(--border); background: var(--bg); cursor: pointer; font-size: 13px; font-weight: 600; }
+.bc-view:last-child { border-right: 0; }
+.bc-view:hover { background: var(--surface-2, var(--bg)); }
+.bc-view.active { background: var(--text); color: var(--bg); }
+.bc-count { font-weight: 500; font-size: 11px; padding: 0 6px; border: 1px solid currentColor; opacity: .85; }
 .bc-group { margin: 14px 0 2px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-2); }
 .bc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 9px 12px; text-align: left; border: 1px solid var(--border); background: var(--bg); cursor: pointer; }
 .bc-row:hover { border-color: var(--text-2); }
@@ -6562,3 +6569,10 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   .bc-layout { grid-template-columns: 1fr; }
   .bc-list { max-height: 320px; }
 }
+
+/* Stepping through the games of a broadcast round */
+.round-bar { flex-wrap: wrap; }
+.round-games { flex: 1; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.round-where { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.round-where .list-label { text-align: left; }
+.round-pick { max-width: 55%; text-overflow: ellipsis; }

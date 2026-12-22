@@ -41,7 +41,8 @@ import { Broadcasts } from './modules/Broadcasts';
 import { Settings } from './modules/Settings';
 import { Soon } from './modules/Soon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
-import { lastGameTab, afterClose, databaseTabId, HOME_ID, homeTab, indexInList, moveTab, newGameId, restoreTabs, saveTabs, screenId, stepIndex, withTab, withoutTab, type GameList, type GameListSeed, type Snapshot, type Tab } from './shell/tabs';
+import { lastGameTab, afterClose, databaseTabId, HOME_ID, homeTab, indexInList, moveTab, newGameId, restoreTabs, roundIndexOf, saveTabs, screenId, stepIndex, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
+import { fetchRound, fetchTour, splitGames } from './shell/broadcasts';
 import { mainline, movesOf } from './shell/gametree';
 import { buildTreePgn } from './shell/pgn';
 import { edit as editKnown, forget, kindOf, loadKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
@@ -103,6 +104,9 @@ export interface Toast {
   text: string;
 }
 
+/** A broadcast round and its games, as the Broadcasts screen hands them over. */
+export type RoundSource = Pick<RoundList, 'tourId' | 'tourName' | 'roundId' | 'roundName' | 'rounds' | 'games'>;
+
 export interface Shell {
   info: Info | null;
   db: DbInfo | null;
@@ -121,6 +125,8 @@ export interface Shell {
   openInAnalysis: (line: Line) => void;
   /** Opens a database game in a new tab that steps through the games of `seed.query` (the search it was found by). */
   openGameFrom: (id: number, seed: GameListSeed) => Promise<void>;
+  /** Opens game `index` of a broadcast round in a new tab that steps through the round's games. */
+  openRound: (src: RoundSource, index: number) => Promise<void>;
   /** Shows the changelog. */
   openChangelog: () => void;
   /** Opens the analysis board with one of its panes in front (the engine, the database...). */
@@ -344,17 +350,17 @@ export default function App() {
 
   /** Opens a game or line as a new tab to the right of the others and shows it. */
   const openGameTab = useCallback(
-    (l: Line, opts: { list?: GameList; section?: SectionId } = {}) => {
+    (l: Line, opts: { list?: GameList; round?: RoundList; section?: SectionId } = {}) => {
       const section = opts.section ?? 'analyse';
       // A phone has no tab strip to close tabs from: its one board is reused.
       const existing = phoneRef.current ? lastGameTab(tabsRef.current, boardTab.current) : null;
       if (existing) {
-        commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, section } : t)));
+        commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, round: opts.round, section } : t)));
         setActiveId(existing.id);
         boardTab.current = existing.id;
       } else {
         const id = newGameId();
-        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, section }));
+        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, round: opts.round, section }));
         setActiveId(id);
         boardTab.current = id;
       }
@@ -406,7 +412,7 @@ export default function App() {
     (l: Line) => {
       const g = lastGameTab(tabsRef.current, boardTab.current);
       if (g) {
-        commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined } : t)));
+        commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined, round: undefined } : t)));
         boardTab.current = g.id;
       } else {
         const id = newGameId();
@@ -504,6 +510,88 @@ export default function App() {
     },
     [commit, notify, setBoard],
   );
+
+  // The games of a broadcast round: open one, step through them, jump to one or to another round.
+  const lineOfRoundGame = useCallback(async (g: { pgn: string }): Promise<Line> => {
+    const got = await readPasted(g.pgn);
+    return { ...got.line, imported: { tree: got.tree, notes: got.notes } };
+  }, []);
+
+  const openRound = useCallback(
+    async (src: RoundSource, index: number) => {
+      const g = src.games?.[index];
+      if (!g) return;
+      try {
+        const l = await lineOfRoundGame(g);
+        openGameTab(l, { section: 'analyse', round: { ...src, key: g.key, index, readAt: Date.now() } });
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [lineOfRoundGame, notify, openGameTab],
+  );
+
+  const roundSeq = useRef(0);
+  const moveInRound = useCallback(
+    async (id: string, to: { delta?: number; index?: number; roundId?: string }) => {
+      const r = tabsRef.current.find((t) => t.id === id)?.round;
+      if (!r) return;
+      const seq = ++roundSeq.current;
+      try {
+        let { games, roundId, roundName } = r;
+        let index = to.index ?? -1;
+        if (to.roundId && to.roundId !== r.roundId) {
+          games = splitGames(await fetchRound(to.roundId));
+          roundId = to.roundId;
+          roundName = r.rounds?.find((x) => x.id === to.roundId)?.name ?? roundName;
+          index = 0;
+        } else {
+          // A round being played has new games and moves: read it again when it has been a while.
+          if (!games || Date.now() - r.readAt > 20_000) games = splitGames(await fetchRound(r.roundId));
+          if (to.delta !== undefined) {
+            const here = roundIndexOf(games, r.key, r.index);
+            index = here < 0 ? -1 : here + to.delta;
+          }
+        }
+        if (seq !== roundSeq.current) return;
+        const g = games[index];
+        if (!g) {
+          notify(to.delta ? 'That was the last game of the round.' : 'That game is not in the round.', 'info');
+          return;
+        }
+        const l = await lineOfRoundGame(g);
+        const now = tabsRef.current.find((t) => t.id === id);
+        if (seq !== roundSeq.current || !now?.round) return;
+        const round: RoundList = { ...now.round, roundId, roundName, games, key: g.key, index, readAt: Date.now() };
+        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, round } : t)));
+        if (boardTab.current === id) setBoard(l);
+      } catch (e) {
+        if (seq === roundSeq.current) notify((e as Error).message, 'error');
+      }
+    },
+    [commit, lineOfRoundGame, notify, setBoard],
+  );
+
+  // A round tab brought back after a restart reads its round again when it is shown, so that it can step.
+  const roundTab = activeTab.kind === 'game' && activeTab.round && !activeTab.round.games ? activeTab : null;
+  useEffect(() => {
+    if (!roundTab?.round) return;
+    const { id, round } = roundTab;
+    let live = true;
+    Promise.all([fetchRound(round.roundId), round.rounds ? null : fetchTour(round.tourId)])
+      .then(([text, tour]) => {
+        const t = tabsRef.current.find((x) => x.id === id);
+        if (!live || !t?.round || t.round.games) return;
+        const games = splitGames(text);
+        const index = roundIndexOf(games, t.round.key, t.round.index);
+        const rounds = tour ? tour.rounds.map((x) => ({ id: x.id, name: x.name })) : t.round.rounds;
+        commit(tabsRef.current.map((x) => (x.id === id ? { ...x, round: { ...t.round!, games, index, rounds, readAt: Date.now() } } : x)));
+      })
+      .catch((e: Error) => live && notify(`Could not read the games of the round: ${e.message}`, 'error'));
+    return () => {
+      live = false;
+    };
+  }, [roundTab?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tab opened from a list (or brought back after a restart) reads the whole
   // list once the database it came from is open, so that it can step.
@@ -876,6 +964,7 @@ export default function App() {
     forgetDatabase,
     openDatabaseTab,
     openOwnDatabase,
+    openRound,
     editDatabase,
     addKnownDatabase,
     info,
@@ -987,6 +1076,8 @@ export default function App() {
                   active={activeTab.id === t.id}
                   list={t.list}
                   onStepList={(d) => void stepList(t.id, d)}
+                  round={t.round}
+                  onMoveInRound={(to) => void moveInRound(t.id, to)}
                   onSnapshot={(snap) => snapshotOf(t.id, snap)}
                 />
               </ErrorBoundary>

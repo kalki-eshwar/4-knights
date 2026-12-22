@@ -12,9 +12,11 @@ import type { ImportReport } from '../types';
 import {
   dateRange,
   fetchRound,
+  fetchSearch,
   fetchTop,
   fetchTour,
-  matches,
+  firstView,
+  groupCurrent,
   roundStatus,
   splitGames,
   when,
@@ -22,6 +24,7 @@ import {
   type BroadcastDetail,
   type BroadcastPreview,
   type BroadcastTop,
+  type BroadcastView,
   type RoundGame,
 } from '../shell/broadcasts';
 
@@ -52,7 +55,13 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   const [loadingTop, setLoadingTop] = useState(false);
   const [more, setMore] = useState<BroadcastPreview[]>([]);
   const [nextPage, setNextPage] = useState<number | null>(null);
-  const [filter, setFilter] = useState('');
+  const [view, setView] = useState<BroadcastView | null>(null);
+  // Search asks Lichess, so it finds broadcasts of any age.
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState<BroadcastPreview[] | null>(null);
+  const [foundNext, setFoundNext] = useState<number | null>(null);
+  const [searching, setSearching] = useState(false);
+  const searchToken = useRef(0);
 
   const [tourId, setTourId] = useState<string | null>(null);
   const [detail, setDetail] = useState<BroadcastDetail | null>(null);
@@ -165,13 +174,55 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     return () => window.clearInterval(timer);
   }, [active, roundId, status, loadRound]);
 
-  const shown = useCallback((list: BroadcastPreview[]) => list.filter((p) => matches(p, filter)), [filter]);
   // Lichess's "active" list also holds tournaments whose next round has not started: sort them by what their round is doing.
-  const current = useMemo(() => shown([...(top?.active ?? []), ...(top?.upcoming ?? [])]), [top, shown]);
-  const live = useMemo(() => current.filter((p) => roundStatus(p.round) === 'live'), [current]);
-  const upcoming = useMemo(() => current.filter((p) => roundStatus(p.round) === 'upcoming').sort((a, b) => (a.round.startsAt ?? 0) - (b.round.startsAt ?? 0)), [current]);
-  const between = useMemo(() => current.filter((p) => roundStatus(p.round) === 'finished'), [current]);
-  const past = useMemo(() => shown([...(top?.past ?? []), ...more]), [top, more, shown]);
+  const current = useMemo(() => groupCurrent(top?.active ?? [], top?.upcoming ?? []), [top]);
+  const finished = useMemo(() => [...(top?.past ?? []), ...more], [top, more]);
+  const counts = { live: current.live.length, soon: current.soon.length };
+  // The first view is the one with something in it; after that the person's choice stands.
+  const shownView: BroadcastView = view ?? firstView(counts);
+  const items = shownView === 'live' ? current.live : shownView === 'soon' ? current.soon : finished;
+  const searchingFor = query.trim().length >= 2;
+
+  // Typing asks Lichess after a short pause; an answer for words since changed is dropped.
+  useEffect(() => {
+    const text = query.trim();
+    const token = ++searchToken.current;
+    if (text.length < 2) {
+      setFound(null);
+      setFoundNext(null);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      fetchSearch(text)
+        .then((r) => {
+          if (token !== searchToken.current) return;
+          setFound(r.results);
+          setFoundNext(r.nextPage);
+          setTopError(null);
+        })
+        .catch((e: Error) => token === searchToken.current && setTopError(e.message))
+        .finally(() => token === searchToken.current && setSearching(false));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const moreFound = async () => {
+    if (!foundNext) return;
+    const token = searchToken.current;
+    setSearching(true);
+    try {
+      const r = await fetchSearch(query, foundNext);
+      if (token !== searchToken.current) return;
+      setFound((f) => [...(f ?? []), ...r.results]);
+      setFoundNext(r.nextPage);
+    } catch (e) {
+      if (token === searchToken.current) setTopError((e as Error).message);
+    } finally {
+      if (token === searchToken.current) setSearching(false);
+    }
+  };
 
   const addRound = async () => {
     if (!pgn || !detail || !round) return;
@@ -190,9 +241,15 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     }
   };
 
-  const open = (g: RoundGame) => void shell.openText(g.pgn, 'play');
+  // A game opens in its own tab that steps through the whole round, whichever game of the list it was.
+  const open = (g: RoundGame) => {
+    if (!detail || !round || !games) return;
+    void shell.openRound(
+      { tourId: detail.tour.id, tourName: detail.tour.name, roundId: round.id, roundName: round.name, rounds: detail.rounds.map((r) => ({ id: r.id, name: r.name })), games },
+      games.indexOf(g),
+    );
+  };
   const info = detail?.tour.info;
-  const empty = top && !live.length && !upcoming.length && !between.length && !past.length;
 
   return (
     <div className="page bc-page">
@@ -208,38 +265,69 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
 
       <div className="bc-layout">
         <aside className="bc-list" aria-label="Broadcasts">
-          <input className="bc-filter" type="search" placeholder="Filter by name, place or player" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter broadcasts" />
+          <div className="bc-search">
+            <input type="search" placeholder="Search all broadcasts: name, place or player" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search broadcasts" />
+          </div>
+          {!searchingFor && (
+            <div className="bc-views" role="tablist" aria-label="Which broadcasts">
+              {(
+                [
+                  ['live', 'Live', counts.live],
+                  ['soon', 'Soon', counts.soon],
+                  ['finished', 'Finished', null],
+                ] as const
+              ).map(([id, label, n]) => (
+                <button key={id} role="tab" aria-selected={shownView === id} className={`bc-view ${shownView === id ? 'active' : ''}`} onClick={() => setView(id)}>
+                  {label}
+                  {n !== null && <span className="bc-count">{n}</span>}
+                </button>
+              ))}
+            </div>
+          )}
           {topError && (
             <p className="bc-problem" role="alert">
               {topError}{' '}
-              <button className="link" onClick={() => void loadTop()}>
-                Try again
-              </button>
+              {!searchingFor && (
+                <button className="link" onClick={() => void loadTop()}>
+                  Try again
+                </button>
+              )}
             </p>
           )}
-          {!top && loadingTop && <p className="muted">Loading…</p>}
-          {empty && <p className="muted">Nothing matches.</p>}
-          {live.length > 0 && <h2 className="bc-group">Live now</h2>}
-          {live.map((p) => (
-            <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
-          ))}
-          {upcoming.length > 0 && <h2 className="bc-group">Coming up</h2>}
-          {upcoming.map((p) => (
-            <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
-          ))}
-          {between.length > 0 && <h2 className="bc-group">Between rounds</h2>}
-          {between.map((p) => (
-            <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
-          ))}
-          {past.length > 0 && <h2 className="bc-group">Finished</h2>}
-          {past.map((p) => (
-            <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
-          ))}
-          {nextPage && (
-            <button className="button" onClick={() => void loadMore()} disabled={loadingTop}>
-              {loadingTop ? 'Loading…' : 'Show older'}
-            </button>
-          )}
+          <div className="bc-items">
+            {searchingFor ? (
+              <>
+                <h2 className="bc-group">{searching && !found ? 'Searching…' : `Results for “${query.trim()}”`}</h2>
+                {found?.length === 0 && !searching && <p className="muted">No broadcast matches.</p>}
+                {found?.map((p) => (
+                  <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
+                ))}
+                {foundNext && (
+                  <button className="button" onClick={() => void moreFound()} disabled={searching}>
+                    {searching ? 'Loading…' : 'Show more'}
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {!top && loadingTop && <p className="muted">Loading…</p>}
+                {top && items.length === 0 && (
+                  <p className="muted">
+                    {shownView === 'live' ? 'Nothing is being played right now.' : shownView === 'soon' ? 'Nothing is coming up yet.' : 'No finished broadcasts.'}
+                    {shownView !== 'finished' && ' Try Finished, or search above.'}
+                  </p>
+                )}
+                {items.map((p) => (
+                  <Row key={p.tour.id} p={p} selected={tourId === p.tour.id} onPick={() => void pick(p)} />
+                ))}
+                {shownView === 'finished' && nextPage && (
+                  <button className="button" onClick={() => void loadMore()} disabled={loadingTop}>
+                    {loadingTop ? 'Loading…' : 'Show older'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </aside>
 
         <section className="bc-detail" aria-live="polite">

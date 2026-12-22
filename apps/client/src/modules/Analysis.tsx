@@ -11,7 +11,7 @@ import { PaneHost, type PaneDef } from '../components/PaneHost';
 import { DEFAULT_SIDE, setLayout, shownPanes, usePaneLayout, withSideWidth } from '../shell/paneLayout';
 import { Splitter } from '../components/Splitter';
 import { setPref, usePref } from '../shell/prefs';
-import { stepIndex, type GameList, type Snapshot } from '../shell/tabs';
+import { stepIndex, stepRoundIndex, type GameList, type RoundList, type Snapshot } from '../shell/tabs';
 import type { Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
@@ -60,6 +60,9 @@ interface Props {
   /** The list of games this one was picked from, to step through. */
   list?: GameList;
   onStepList: (delta: number) => void;
+  /** The broadcast round this game was opened from: its games to step through or pick from, and the tournament's other rounds. */
+  round?: RoundList;
+  onMoveInRound: (to: { delta?: number; index?: number; roundId?: string }) => void;
   /** Tells the shell what the tab shows now (for its preview, and for the next start). */
   onSnapshot: (s: Snapshot) => void;
 }
@@ -94,7 +97,7 @@ interface Game {
   cur: number;
 }
 
-export function Analysis({ shell, line, version, active, list, onStepList, onSnapshot }: Props) {
+export function Analysis({ shell, line, version, active, list, onStepList, round, onMoveInRound, onSnapshot }: Props) {
   const [seed] = useState(() => seedGame(line, shell.db?.path));
   const [startFen, setStartFen] = useState(seed.startFen);
   const [game, setGame] = useState<Game>(seed.game);
@@ -437,9 +440,9 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
       case 'pane.database':
         return reveal(id.slice(5) as Tab), true;
       case 'game.prev':
-        return list ? (onStepList(-1), true) : false;
+        return list ? (onStepList(-1), true) : round ? (onMoveInRound({ delta: -1 }), true) : false;
       case 'game.next':
-        return list ? (onStepList(1), true) : false;
+        return list ? (onStepList(1), true) : round ? (onMoveInRound({ delta: 1 }), true) : false;
       default:
         if (!annotate && id.startsWith('sym.')) return false;
         if (id === 'sym.clear' && cur !== 0) return setNote(here, note ? { ...note, symbol: '' } : null), true;
@@ -971,6 +974,50 @@ export function Analysis({ shell, line, version, active, list, onStepList, onSna
             <button className="icon-button" onClick={() => onStepList(1)} disabled={stepIndex(list, 1) === null} aria-label="Next game" title="Next game (Ctrl+Alt+Right)">
               <Icon name="next" />
             </button>
+          </div>
+        )}
+        {round && (
+          <div className="list-bar round-bar">
+            <button className="icon-button" onClick={() => onMoveInRound({ delta: -1 })} disabled={stepRoundIndex(round, -1) === null} aria-label="Previous game" title="Previous game of the round (Ctrl+Alt+Left)">
+              <Icon name="prev" />
+            </button>
+            {round.games ? (
+              <select
+                className="round-games"
+                aria-label="Game of the round"
+                value={round.index}
+                onChange={(e) => onMoveInRound({ index: Number(e.target.value) })}
+                title="Any game of this round"
+              >
+                {round.index < 0 && <option value={-1}>{round.games.length} games</option>}
+                {round.games.map((g, i) => (
+                  <option key={g.key} value={i}>
+                    {`${g.board}. ${g.white} – ${g.black}  ${g.live ? '(live)' : g.result.replace('1/2-1/2', '½-½')}`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="list-count">Reading the round…</span>
+            )}
+            <button className="icon-button" onClick={() => onMoveInRound({ delta: 1 })} disabled={stepRoundIndex(round, 1) === null} aria-label="Next game" title="Next game of the round (Ctrl+Alt+Right)">
+              <Icon name="next" />
+            </button>
+            <span className="round-where">
+              <span className="muted small list-label" title={round.tourName}>
+                {round.tourName}
+              </span>
+              {round.rounds && round.rounds.length > 1 ? (
+                <select className="round-pick" aria-label="Round" value={round.roundId} onChange={(e) => onMoveInRound({ roundId: e.target.value })} title="Another round of this tournament">
+                  {round.rounds.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="muted small">{round.roundName}</span>
+              )}
+            </span>
           </div>
         )}
         <PaneHost layout={layout} defs={defs} shown={shownList} activeTab={activeTab} onActive={setTab} />

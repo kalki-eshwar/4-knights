@@ -6,6 +6,7 @@
 import type { Color, GameHeader, Line } from '../types';
 import type { GTree } from './gametree';
 import type { Notes } from '../annotations';
+import type { RoundGame } from './broadcasts';
 
 export const HOME_ID = 'home';
 /** How many tabs are kept for the next start. */
@@ -28,6 +29,24 @@ export interface GameList extends GameListSeed {
   /** Where the shown game is in `ids`; -1 while that is not known. */
   index: number;
   total: number | null;
+}
+
+/** The games of a broadcast round a game was opened from, to step through and to choose from. */
+export interface RoundList {
+  tourId: string;
+  tourName: string;
+  roundId: string;
+  roundName: string;
+  /** The rounds of the tournament, to move to another one; null until read. */
+  rounds: { id: string; name: string }[] | null;
+  /** The games of the round, kept in memory only (read again after a restart); null until read. */
+  games: RoundGame[] | null;
+  /** The key of the game shown (`RoundGame.key`): it follows the game when the round is read again. */
+  key: string;
+  /** Where the shown game is in `games`; -1 while that is not known. */
+  index: number;
+  /** When `games` was read (ms since 1970), to read a live round again. */
+  readAt: number;
 }
 
 /** What a game tab shows now: enough to draw its preview and to open it again. */
@@ -59,6 +78,8 @@ export interface Tab {
   version?: number;
   snap?: Snapshot;
   list?: GameList;
+  /** A game opened from a broadcast round. */
+  round?: RoundList;
 }
 
 export const homeTab = (): Tab => ({ id: HOME_ID, kind: 'home' });
@@ -113,6 +134,20 @@ export function stepIndex(list: Pick<GameList, 'ids' | 'index' | 'total'>, delta
   if (!list.ids || list.index < 0) return null;
   const next = list.index + delta;
   return next >= 0 && next < list.ids.length ? next : null;
+}
+
+/** The index to go to from `round`'s, `delta` games on, or null at either end or when unknown. */
+export function stepRoundIndex(round: Pick<RoundList, 'games' | 'index'>, delta: number): number | null {
+  if (!round.games || round.index < 0) return null;
+  const next = round.index + delta;
+  return next >= 0 && next < round.games.length ? next : null;
+}
+
+/** Where the game with `key` is in a round that was read again; `hint` (its old place) when it is not there. */
+export function roundIndexOf(games: Pick<RoundGame, 'key'>[], key: string, hint: number): number {
+  const at = games.findIndex((g) => g.key === key);
+  if (at >= 0) return at;
+  return hint >= 0 && hint < games.length ? hint : -1;
 }
 
 /** Where a game is in a list: its position, or -1 when the list does not have it. */
@@ -179,6 +214,7 @@ interface SavedTab {
   section?: string | null;
   game?: SavedGame;
   list?: { query: Record<string, unknown>; fen?: string; label?: string; dbPath: string; index: number; total: number | null };
+  round?: { tourId: string; tourName: string; roundId: string; roundName: string; key: string; index: number };
 }
 
 export interface SavedTabs {
@@ -203,6 +239,7 @@ export function saveTabs(tabs: Tab[], active: string): SavedTabs {
           ? { startFen: s.startFen, tree: s.tree, notes: s.notes, cur: s.cur, header: s.header, title: s.title, orientation: s.orientation }
           : { startFen: l!.startFen, tree: l!.imported?.tree ?? { nodes: [] }, notes: l!.imported?.notes ?? {}, cur: l!.cur ?? 0, header: l!.header, title: l!.title, orientation: l!.orientation ?? 'w' },
         list: t.list ? { query: t.list.query, fen: t.list.fen, label: t.list.label, dbPath: t.list.dbPath, index: t.list.index, total: t.list.total } : undefined,
+        round: t.round ? { tourId: t.round.tourId, tourName: t.round.tourName, roundId: t.round.roundId, roundName: t.round.roundName, key: t.round.key, index: t.round.index } : undefined,
       });
     }
   }
@@ -303,6 +340,20 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
           ids: null,
           index: isInt(l.index) ? l.index : -1,
           total: isInt(l.total) ? l.total : null,
+        };
+      }
+      const b = r.round;
+      if (isObj(b) && isStr(b.tourId) && isStr(b.roundId) && b.tourId && b.roundId) {
+        tab.round = {
+          tourId: b.tourId,
+          tourName: isStr(b.tourName) ? b.tourName : '',
+          roundId: b.roundId,
+          roundName: isStr(b.roundName) ? b.roundName : '',
+          rounds: null,
+          games: null,
+          key: isStr(b.key) ? b.key : '',
+          index: isInt(b.index) ? b.index : -1,
+          readAt: 0,
         };
       }
       tabs.push(tab);

@@ -16,8 +16,10 @@ import {
   moveTab,
   lastGameTab,
   restoreTabs,
+  roundIndexOf,
   saveTabs,
   stepIndex,
+  stepRoundIndex,
   tabTitle,
   validTree,
   withTab,
@@ -211,5 +213,44 @@ describe('the position a game tab shows', () => {
     assert.equal(lineFen({ startFen: 'start', moves: [], imported: { tree, notes: {} }, cur: 0 }), 'start');
     assert.equal(lineFen({ startFen: 'start', moves: [], imported: { tree, notes: {} }, cur: 77 }), 'start');
     assert.equal(lineLength({ startFen: 'start', moves: [], imported: { tree, notes: {} } }), 2);
+  });
+});
+
+describe('the games of a broadcast round', () => {
+  const g = (key: string) => ({ key }) as { key: string };
+  const games = [g('a'), g('b'), g('c')] as never;
+
+  test('steps one game on or back, and stops at the ends or when the games are not read yet', () => {
+    assert.equal(stepRoundIndex({ games, index: 1 }, 1), 2);
+    assert.equal(stepRoundIndex({ games, index: 1 }, -1), 0);
+    assert.equal(stepRoundIndex({ games, index: 2 }, 1), null);
+    assert.equal(stepRoundIndex({ games, index: 0 }, -1), null);
+    assert.equal(stepRoundIndex({ games: null, index: 0 }, 1), null);
+    assert.equal(stepRoundIndex({ games, index: -1 }, 1), null);
+  });
+
+  test('a game is found again by its key when the round is read again, else by its old place', () => {
+    assert.equal(roundIndexOf([g('x'), g('a'), g('b')], 'b', 1), 2);
+    assert.equal(roundIndexOf([g('x'), g('y')], 'gone', 1), 1);
+    assert.equal(roundIndexOf([g('x')], 'gone', 5), -1);
+    assert.equal(roundIndexOf([g('x')], 'gone', -1), -1);
+  });
+
+  test('a round tab is saved with where it is, not its games, and read back without them', () => {
+    const t = game('g9');
+    t.round = { tourId: 'XksmkCyx', tourName: 'Sunway', roundId: 'TCfEavbS', roundName: 'Round 10', rounds: [{ id: 'r', name: 'R' }], games: games, key: 'b', index: 1, readAt: 5 };
+    const saved = JSON.parse(JSON.stringify(saveTabs([homeTab(), t], 'g9')));
+    assert.deepEqual(saved.tabs[0].round, { tourId: 'XksmkCyx', tourName: 'Sunway', roundId: 'TCfEavbS', roundName: 'Round 10', key: 'b', index: 1 });
+    const back = restoreTabs(saved, SCREENS, SECTIONS)!.tabs[1];
+    assert.deepEqual(back.round, { tourId: 'XksmkCyx', tourName: 'Sunway', roundId: 'TCfEavbS', roundName: 'Round 10', rounds: null, games: null, key: 'b', index: 1, readAt: 0 });
+  });
+
+  test('a damaged round is dropped and the game still opens', () => {
+    const t = game('g9');
+    const saved = JSON.parse(JSON.stringify(saveTabs([homeTab(), t], 'g9')));
+    saved.tabs[0].round = { tourId: 5, roundId: '' };
+    const back = restoreTabs(saved, SCREENS, SECTIONS)!.tabs[1];
+    assert.equal(back.round, undefined);
+    assert.equal(back.kind, 'game');
   });
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { dateRange, matches, roundStatus, splitGames, who } from '../src/shell/broadcasts';
+import { dateRange, firstView, groupCurrent, roundStatus, splitGames, who, type BroadcastPreview } from '../src/shell/broadcasts';
 
 const game = (n: number, result: string, moves: string) => `[Event "Round 9: A${n} - B${n}"]
 [Site "https://lichess.org/broadcast/x/round-9/abc/G${n}"]
@@ -75,12 +75,32 @@ test('players read the way lichess lists them', () => {
   assert.equal(who('Anna', '', ''), 'Anna');
 });
 
-test('a search needs every word', () => {
-  const p = { tour: { id: 'x', name: 'Sunway Sitges 2026 | Group A', info: { location: 'Sitges, Spain' } }, round: { id: 'r', name: 'Round 10' } };
-  assert.equal(matches(p, ''), true);
-  assert.equal(matches(p, 'sitges group'), true);
-  assert.equal(matches(p, 'spain round'), true);
-  assert.equal(matches(p, 'sitges tcec'), false);
+const prev = (id: string, round: BroadcastPreview['round']): BroadcastPreview => ({ tour: { id, name: id }, round });
+
+describe('the current broadcasts', () => {
+  const now = 1_000_000;
+  const live = prev('live1', { id: 'r1', name: 'R1', ongoing: true, startsAt: now - 5 });
+  const soonLate = prev('soon2', { id: 'r2', name: 'R2', startsAt: now + 9000 });
+  const soonEarly = prev('soon1', { id: 'r3', name: 'R3', startsAt: now + 100 });
+  const between = prev('between', { id: 'r4', name: 'R4', finished: true, startsAt: now - 900 });
+  const unscheduled = prev('nodate', { id: 'r5', name: 'R5' });
+
+  test('sorted into live and soon, the soonest first, a tournament between rounds counting as soon', () => {
+    const g = groupCurrent([live, soonLate, between], [soonEarly, unscheduled], now);
+    assert.deepEqual(g.live.map((p) => p.tour.id), ['live1']);
+    assert.deepEqual(g.soon.map((p) => p.tour.id), ['soon1', 'soon2', 'between', 'nodate']);
+  });
+
+  test('a tournament in both lists is shown once', () => {
+    const g = groupCurrent([live], [live, soonEarly], now);
+    assert.equal(g.live.length + g.soon.length, 2);
+  });
+
+  test('the first view is the one that has something in it', () => {
+    assert.equal(firstView({ live: 2, soon: 5 }), 'live');
+    assert.equal(firstView({ live: 0, soon: 5 }), 'soon');
+    assert.equal(firstView({ live: 0, soon: 0 }), 'finished');
+  });
 });
 
 test('dates collapse to one when the start and end are the same day', () => {

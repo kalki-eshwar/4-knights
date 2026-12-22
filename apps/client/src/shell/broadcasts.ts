@@ -51,16 +51,48 @@ async function get(path: string, accept: string): Promise<Response> {
 
 const list = (v: unknown): BroadcastPreview[] => (Array.isArray(v) ? (v as BroadcastPreview[]).filter((p) => p?.tour?.id && p?.round?.id) : []);
 
+interface Paged {
+  currentPageResults?: unknown;
+  nextPage?: number | null;
+}
+const page = (p: Paged) => ({ results: list(p.currentPageResults), nextPage: typeof p.nextPage === 'number' ? p.nextPage : null });
+
 /** The list on lichess.org/broadcast. Only the first page has live and upcoming ones. */
-export async function fetchTop(page = 1): Promise<BroadcastTop> {
-  const j = (await (await get(`/api/broadcast/top?page=${page}`, 'application/json')).json()) as Record<string, unknown>;
-  const past = (j.past ?? {}) as { currentPageResults?: unknown; nextPage?: number | null };
-  return {
-    active: list(j.active),
-    upcoming: list(j.upcoming),
-    past: list(past.currentPageResults),
-    nextPage: typeof past.nextPage === 'number' ? past.nextPage : null,
-  };
+export async function fetchTop(pageNo = 1): Promise<BroadcastTop> {
+  const j = (await (await get(`/api/broadcast/top?page=${pageNo}`, 'application/json')).json()) as Record<string, unknown>;
+  const past = page((j.past ?? {}) as Paged);
+  return { active: list(j.active), upcoming: list(j.upcoming), past: past.results, nextPage: past.nextPage };
+}
+
+/** Broadcasts of any age whose name, place or players match `q` (Lichess's own search); 24 to a page. */
+export async function fetchSearch(q: string, pageNo = 1): Promise<{ results: BroadcastPreview[]; nextPage: number | null }> {
+  const text = q.trim();
+  if (text.length < 2) return { results: [], nextPage: null };
+  return page((await (await get(`/api/broadcast/search?q=${encodeURIComponent(text)}&page=${pageNo}`, 'application/json')).json()) as Paged);
+}
+
+export type BroadcastView = 'live' | 'soon' | 'finished';
+
+/** The current broadcasts sorted by what their round is doing. A tournament between rounds waits for its next one, so it is "soon". */
+export function groupCurrent(active: BroadcastPreview[], upcoming: BroadcastPreview[], now = Date.now()): { live: BroadcastPreview[]; soon: BroadcastPreview[] } {
+  const all = [...active, ...upcoming];
+  const seen = new Set<string>();
+  const live: BroadcastPreview[] = [];
+  const soon: BroadcastPreview[] = [];
+  for (const p of all) {
+    if (seen.has(p.tour.id)) continue;
+    seen.add(p.tour.id);
+    (roundStatus(p.round, now) === 'live' ? live : soon).push(p);
+  }
+  // The next to start first, then those between rounds, then those with no time set.
+  const rank = (p: BroadcastPreview) => (p.round.finished ? 1 : p.round.startsAt ? 0 : 2);
+  soon.sort((a, b) => rank(a) - rank(b) || (a.round.startsAt ?? 0) - (b.round.startsAt ?? 0));
+  return { live, soon };
+}
+
+/** What to show first: live games if there are any, else what starts next, else the finished ones. */
+export function firstView(counts: { live: number; soon: number }): BroadcastView {
+  return counts.live > 0 ? 'live' : counts.soon > 0 ? 'soon' : 'finished';
 }
 
 export async function fetchTour(id: string): Promise<BroadcastDetail> {
@@ -155,11 +187,3 @@ export function dateRange(dates: number[] | undefined): string {
 
 /** Players, ratings and the result as Lichess lists them: "GM Name 2631". */
 export const who = (name: string, title: string, elo: string): string => [title, name, elo].filter(Boolean).join(' ');
-
-/** Keeps the previews whose tournament or round name, place or players contain every word typed. */
-export function matches(p: BroadcastPreview, text: string): boolean {
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  const hay = [p.tour.name, p.group, p.round.name, p.tour.info?.location, p.tour.info?.players].filter(Boolean).join(' ').toLowerCase();
-  return words.every((w) => hay.includes(w));
-}
