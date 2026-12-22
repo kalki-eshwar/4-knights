@@ -152,6 +152,9 @@ fn a_reader_refreshing_while_another_program_imports() {
             let mut db = Database::open(&dir).unwrap();
             import(&mut db, &pgn(&all[..10], 0)).unwrap();
         }
+        // Open before the writer starts: on a slow computer it could be done
+        // by the time the reader is open, with nothing left to read during.
+        let mut reader = Database::open(&dir).unwrap();
         let done = Arc::new(AtomicBool::new(false));
         let writer = {
             let (dir, all, done) = (dir.clone(), all.clone(), done.clone());
@@ -175,10 +178,12 @@ fn a_reader_refreshing_while_another_program_imports() {
                 errors
             })
         };
-        let mut reader = Database::open(&dir).unwrap();
         let start = Position::startpos();
         let mut refreshes = 0;
-        while !done.load(Ordering::SeqCst) {
+        // Looked at before the refresh, so that one follows the last import.
+        let mut last = false;
+        while !last {
+            last = done.load(Ordering::SeqCst);
             reader.refresh().unwrap();
             refreshes += 1;
             assert_eq!(
@@ -188,7 +193,7 @@ fn a_reader_refreshing_while_another_program_imports() {
             );
         }
         assert_eq!(writer.join().unwrap(), Vec::<String>::new());
-        assert!(refreshes > 0);
+        assert_eq!(reader.game_count(), 1_500);
         drop(reader);
         check_against_rebuilt(&dir, &all, 1_500);
         std::fs::remove_dir_all(&dir).unwrap();
