@@ -1,0 +1,91 @@
+# Builds the online play server and puts it on the owner's server.
+#
+# Runs with every release (a tag such as v0.1.0) and by hand from the Actions
+# page. It does nothing until the server is set up; see "Deploying the online
+# server" in docs/DEPLOYING.md for the variables and the secret it needs.
+#
+# Installing a new version restarts the server: games being played then end.
+
+name: Deploy server
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    if: ${{ vars.DEPLOY_HOST != '' }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --locked -p sq-server
+      - name: Build
+        run: |
+          cargo build --locked --release -p sq-server
+          cp target/release/sq-server "sq-server-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sq-server-${{ matrix.arch }}
+          path: sq-server-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: server
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: sq-server-*
+          merge-multiple: true
+      - name: Send the new version
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$KNOWN_HOSTS" ] || [ -z "$SSH_KEY" ]; then
+            echo "::error::Set the variable DEPLOY_KNOWN_HOSTS and the secret DEPLOY_SSH_KEY (docs/DEPLOYING.md)."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          chmod 755 sq-server-*
+          tar -czf - sq-server-x86_64 sq-server-aarch64 |
+            ssh -T -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+              "knights-deploy@$HOST"
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key"
+      - name: Answers over HTTPS
+        env:
+          DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+        if: ${{ vars.DEPLOY_DOMAIN != '' }}
+        run: |
+          test "$(curl -fsS --retry 5 --retry-all-errors --retry-delay 5 "https://$DOMAIN/health")" = ok

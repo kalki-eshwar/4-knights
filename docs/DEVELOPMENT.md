@@ -159,6 +159,11 @@ aarch64-apple-ios-sim`). `npm run tauri ios dev` runs it on a simulator
 or device. `tauri ios build` refuses to run unless a Simulator runtime
 matching the Xcode SDK is installed, so `scripts/ios-simulator.sh
 [--install]` builds the Rust library and calls `xcodebuild` itself.
+`scripts/ios-device.sh [version]` does the same for real iPhones and iPads and
+makes `target/4-knights-ios.ipa`, unsigned: AltStore signs it with the Apple ID
+of whoever installs it (*AltServer > Sideload .ipa*). With a free Apple ID such
+an app runs for seven days before AltStore has to refresh it. Set
+`VITE_ONLINE_SERVER` to a `wss://` address for online play.
 
 **Android** (JDK 17, Android SDK and NDK, `rustup target add
 aarch64-linux-android armv7-linux-androideabi i686-linux-android
@@ -452,7 +457,8 @@ it is `localhost`. Release builds for phones need `wss://`: Android
 release builds refuse plain `ws://`, and iOS allows it only for
 localhost and IP addresses.
 
-**Deploying.** The server speaks plain `ws://`. On the internet put it
+**Deploying.** [DEPLOYING.md](DEPLOYING.md) sets it up on an Ubuntu server, with
+releases installed by GitHub. By hand: the server speaks plain `ws://`. On the internet put it
 behind a reverse proxy that terminates TLS (Caddy, nginx) and forwards
 WebSocket upgrades to `127.0.0.1:8165`, and point the app at the
 `wss://` address. Start the server with `--trust-proxy` so the limits per
