@@ -171,7 +171,8 @@ makes `target/4-knights-ios.ipa`, unsigned: AltStore signs it with the Apple ID
 of whoever installs it (*AltServer > Sideload .ipa*). With a free Apple ID such
 an app runs for seven days before AltStore has to refresh it.
 `scripts/my-iphone.sh` signs that file with your own Apple account in Xcode
-instead, and installs it on the iPhone that is connected. Set
+instead, installs it on the iPhone that is connected, and has the Mac renew it
+every 3 days (`my-iphone.sh stop` ends that). Set
 `VITE_ONLINE_SERVER` to a `wss://` address for online play.
 
 **Android** (JDK 17, Android SDK and NDK, `rustup target add
