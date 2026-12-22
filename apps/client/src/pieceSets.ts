@@ -1,6 +1,9 @@
 // Piece styles. Most restyle the glyphs the board always draws (see
 // `.piece` in styles.css, keyed by the `data-pieces` attribute on the page
-// root); "geometric" replaces them with drawn shapes, made here as SVG.
+// root); "geometric" and "lichess" replace them with pictures: shapes drawn
+// here, and the pieces of Lichess.
+
+import { CBURNETT } from './cburnett';
 
 export interface PieceSet {
   id: string;
@@ -9,6 +12,7 @@ export interface PieceSet {
 
 export const PIECE_SETS: PieceSet[] = [
   { id: 'classic', name: 'Classic' },
+  { id: 'lichess', name: 'Lichess' },
   { id: 'outline', name: 'Outline' },
   { id: 'flat', name: 'Flat' },
   { id: 'bold', name: 'Bold' },
@@ -117,12 +121,14 @@ export function pieceSvg(color: 'w' | 'b', role: string): string {
   );
 }
 
+const asImage = (svg: string) => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+
 /** The drawing as a CSS `url(...)` value. */
 export function pieceImage(color: 'w' | 'b', role: string): string {
-  return `url("data:image/svg+xml,${encodeURIComponent(pieceSvg(color, role))}")`;
+  return asImage(pieceSvg(color, role));
 }
 
-/** Sets the CSS variables the "geometric" style draws from. */
+/** Sets the CSS variables the styles made of pictures draw from. */
 export function applyPieceImages(root: HTMLElement) {
   const own = customPieces();
   for (const color of ['w', 'b'] as const) {
@@ -135,6 +141,7 @@ export function applyPieceImages(root: HTMLElement) {
   for (const color of ['w', 'b'] as const) {
     for (const role of Object.keys(SHAPES)) {
       root.style.setProperty(`--piece-img-${color}${role}`, pieceImage(color, role));
+      root.style.setProperty(`--lichess-img-${color}${role}`, asImage(CBURNETT[color + role]));
     }
   }
 }

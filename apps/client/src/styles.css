@@ -4700,6 +4700,45 @@ table.tally .bar-cell {
 :root[data-pieces='custom'] .piece:not(.piece-preview .piece)[data-piece='bp'],
 .piece-preview[data-pieces='custom'] .piece[data-piece='bp'] { background-image: var(--custom-img-bp); }
 
+/* The pieces Lichess shows by default. */
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece),
+.piece-preview[data-pieces='lichess'] .piece {
+  font-size: 0;
+  -webkit-text-stroke: 0;
+  filter: none;
+  display: block;
+  width: var(--sq);
+  height: var(--sq);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100%;
+}
+
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wk'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wk'] { background-image: var(--lichess-img-wk); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wq'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wq'] { background-image: var(--lichess-img-wq); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wr'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wr'] { background-image: var(--lichess-img-wr); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wb'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wb'] { background-image: var(--lichess-img-wb); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wn'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wn'] { background-image: var(--lichess-img-wn); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='wp'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='wp'] { background-image: var(--lichess-img-wp); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='bk'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='bk'] { background-image: var(--lichess-img-bk); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='bq'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='bq'] { background-image: var(--lichess-img-bq); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='br'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='br'] { background-image: var(--lichess-img-br); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='bb'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='bb'] { background-image: var(--lichess-img-bb); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='bn'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='bn'] { background-image: var(--lichess-img-bn); }
+:root[data-pieces='lichess'] .piece:not(.piece-preview .piece)[data-piece='bp'],
+.piece-preview[data-pieces='lichess'] .piece[data-piece='bp'] { background-image: var(--lichess-img-bp); }
+
 .custom-pieces { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 8px 0; }
 
 /* Position tools under the board, and the drawing mode */
@@ -6551,6 +6590,12 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .modal-body { padding: 4px 20px 16px; overflow-y: auto; min-height: 0; }
 .modal-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); }
 .modal-foot .spacer { flex: 1; }
+.save-games { width: min(460px, calc(100vw - 32px)); }
+.save-games .modal-body { display: grid; gap: 12px; }
+.save-games .modal-body p { margin: 0; overflow-wrap: anywhere; }
+.save-games-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.save-games-to { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.save-games-to select { flex: 1 1 200px; min-width: 0; }
 .modal.engine-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
 .modal.filters-dialog { width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; }
 .dialog-section { padding: 12px 0; border-bottom: 1px solid var(--border); }

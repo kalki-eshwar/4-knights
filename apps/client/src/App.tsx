@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reconcileEngines } from './engines';
-import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
+import { call, inDesktopApp, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
 import { BoardSettings } from './components/BoardSettings';
@@ -52,7 +52,7 @@ import { screenInfo } from './shell/screens';
 import type { ModuleId } from './shell/modules';
 import { ribbonFor, type Now } from './shell/ribbon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
-import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
+import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, unsaved, withSnapshot, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
 import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
 import { mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
@@ -60,6 +60,9 @@ import { buildTreePgn } from './shell/pgn';
 import { edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
 import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
+import { SaveGames, type SaveReason } from './components/SaveGames';
+import { loadSaved, save as keepChanges } from './annotations';
+import { notesKey } from './shell/storedGame';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import { readRoundGame } from './shell/roundGame';
@@ -431,9 +434,76 @@ export default function App() {
     setBoardFen(l.moves.length ? l.moves[l.moves.length - 1].fen : l.startFen);
   }, []);
 
+  /** The question about saving that is on screen: about which tabs, and what to do with the answer. */
+  const [asking, setAsking] = useState<{ ids: string[]; reason: SaveReason; done: (answer: 'saved' | 'left' | 'stay') => void } | null>(null);
+  const askingNow = useRef(false);
+
+  /** Lets go of what is unsaved in a tab, just before the tab closes or shows another game; Undo opens it again. */
+  const letGo = useCallback(
+    (id: string) => {
+      const at = tabsRef.current.findIndex((x) => x.id === id);
+      const left = tabsRef.current[at];
+      const what = left && unsaved(left);
+      if (!what) return;
+      const key = what === 'changes' ? notesKey(left.snap?.dbPath, left.snap?.header?.id) : null;
+      const kept = key ? loadSaved(key) : null;
+      if (key) keepChanges(key, null);
+      notify(what === 'changes' ? 'The changes were not saved.' : 'The game was not saved.', 'info', {
+        label: 'Undo',
+        run: () => {
+          if (key && kept) keepChanges(key, kept);
+          const line = left.snap ? { ...lineOfSnapshot(left.snap), cur: left.snap.cur, orientation: left.snap.orientation } : left.line;
+          const back: Tab = { ...left, id: newGameId(), line, version: 1 };
+          const next = tabsRef.current.slice();
+          next.splice(Math.max(1, Math.min(at, next.length)), 0, back);
+          commit(next);
+          setActiveId(back.id);
+        },
+      });
+    },
+    [commit, notify, setActiveId],
+  );
+
+  /**
+   * Asks whether to save what is unsaved in the tabs `ids`. Null when they are
+   * to stay; else they may go, and what is returned is called as they do.
+   */
+  const askToSave = useCallback(
+    (ids: string[], reason: SaveReason): Promise<(() => void) | null> => {
+      const some = tabsRef.current.filter((t) => ids.includes(t.id) && unsaved(t)).map((t) => t.id);
+      if (!some.length || !getPrefs().askToSave) return Promise.resolve(() => undefined);
+      if (askingNow.current) return Promise.resolve(null);
+      askingNow.current = true;
+      return new Promise((resolve) => {
+        setAsking({
+          ids: some,
+          reason,
+          done: (answer) => {
+            askingNow.current = false;
+            setAsking(null);
+            resolve(answer === 'stay' ? null : () => answer === 'left' && reason !== 'quit' && some.forEach(letGo));
+          },
+        });
+      });
+    },
+    [letGo],
+  );
+  /** Does `then` once another game may take the place of the one in `t`. */
+  const whenFree = useCallback(
+    (t: Tab | null | undefined, then: () => void) => {
+      if (!t || !unsaved(t)) return then();
+      void askToSave([t.id], 'replace').then((leave) => {
+        if (!leave) return;
+        leave();
+        then();
+      });
+    },
+    [askToSave],
+  );
+
   /** Shows a game or line on the board: in place of the game there when that loses nothing, else in a new tab. */
   const openGameTab = useCallback(
-    (l: Line, opts: { list?: GameList; round?: RoundList; section?: SectionId; newTab?: boolean } = {}) => {
+    (l: Line, opts: { list?: GameList; round?: RoundList; section?: SectionId; newTab?: boolean; then?: () => void } = {}) => {
       const section = opts.section ?? 'analyse';
       // A phone has no tab strip to close tabs from: its one board is reused.
       const existing = phoneRef.current
@@ -441,22 +511,25 @@ export default function App() {
         : (opts.newTab ?? inNewTab())
           ? null
           : boardToReuse(tabsRef.current, boardTab.current);
-      const here = activeRef.current;
-      if (existing) {
-        const from = here === existing.id ? existing.from : here;
-        commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, round: opts.round, section, own: l.own, from } : t)));
-        setActiveId(existing.id);
-        boardTab.current = existing.id;
-      } else {
-        const id = newGameId();
-        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, round: opts.round, section, own: l.own, from: here }));
-        setActiveId(id);
-        boardTab.current = id;
-      }
-      setBoard(l);
-      setToolsOpen(false);
+      whenFree(existing, () => {
+        const here = activeRef.current;
+        if (existing) {
+          const from = here === existing.id ? existing.from : here;
+          commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, round: opts.round, section, own: l.own, saved: undefined, from } : t)));
+          setActiveId(existing.id);
+          boardTab.current = existing.id;
+        } else {
+          const id = newGameId();
+          commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, round: opts.round, section, own: l.own, from: here }));
+          setActiveId(id);
+          boardTab.current = id;
+        }
+        setBoard(l);
+        setToolsOpen(false);
+        opts.then?.();
+      });
     },
-    [commit, inNewTab, setActiveId, setBoard],
+    [commit, inNewTab, setActiveId, setBoard, whenFree],
   );
 
   /** Opens a screen in the tab in front, or in one of its own (see `openPlace`). */
@@ -522,42 +595,44 @@ export default function App() {
   const loadLine = useCallback(
     (l: Line) => {
       const g = phoneRef.current ? lastGameTab(tabsRef.current, boardTab.current) : boardToReuse(tabsRef.current, boardTab.current);
-      if (g) {
-        commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined, round: undefined, own: l.own } : t)));
-        boardTab.current = g.id;
-      } else {
-        const id = newGameId();
-        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, section: 'analyse', own: l.own }));
-        boardTab.current = id;
-      }
-      setBoard(l);
+      whenFree(g, () => {
+        if (g) {
+          commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined, round: undefined, own: l.own, saved: undefined } : t)));
+          boardTab.current = g.id;
+        } else {
+          const id = newGameId();
+          commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, section: 'analyse', own: l.own }));
+          boardTab.current = id;
+        }
+        setBoard(l);
+      });
     },
-    [commit, setBoard],
+    [commit, setBoard, whenFree],
   );
 
   const openInAnalysis = useCallback((l: Line) => openGameTab(l), [openGameTab]);
 
   const showMove = useCallback(
-    (l: Line, ply?: number) => {
+    (l: Line, ply?: number, then?: () => void) => {
       const same = (moves: { uci: string }[]) => moves.length === l.moves.length && moves.every((m, i) => m.uci === l.moves[i].uci);
       const t = lastGameTab(tabsRef.current, boardTab.current);
       const shown = t && (t.snap ? lineOfSnapshot(t.snap) : t.line);
       if (shown && shown.startFen === l.startFen && same(shown.moves)) {
         setActiveId(t.id);
         if (ply !== undefined) setMoveRequest((r) => ({ ply, n: (r?.n ?? 0) + 1 }));
+        then?.();
         return;
       }
       const cur = !ply ? 0 : l.imported ? (mainline(l.imported.tree)[ply - 1] ?? 0) : ply;
-      openGameTab({ ...l, cur });
+      openGameTab({ ...l, cur }, { then });
     },
     [openGameTab, setActiveId],
   );
 
   const changeGame = useCallback(
     (l: Line, change: GameChange) => {
-      showMove(l);
       // Once its board is there to take it, also when it had to be opened.
-      window.setTimeout(() => setChangeRequest((r) => ({ change, n: (r?.n ?? 0) + 1 })), 60);
+      showMove(l, undefined, () => window.setTimeout(() => setChangeRequest((r) => ({ change, n: (r?.n ?? 0) + 1 })), 60));
     },
     [showMove],
   );
@@ -613,6 +688,22 @@ export default function App() {
     [commit, setActiveId, setBoard],
   );
 
+  /** Closes a tab, asking first about what is not saved on it. */
+  const askAndClose = useCallback(
+    (id: string) => {
+      const t = tabsRef.current.find((x) => x.id === id);
+      if (!t || !unsaved(t) || !getPrefs().askToSave) return closeTab(id);
+      // The board that is asked about is the one on screen.
+      setActiveId(id);
+      void askToSave([id], 'close').then((leave) => {
+        if (!leave) return;
+        leave();
+        closeTab(id);
+      });
+    },
+    [askToSave, closeTab, setActiveId],
+  );
+
   const moveTabTo = useCallback((id: string, to: number) => commit(moveTab(tabsRef.current, id, to)), [commit]);
 
   const snapshotOf = useCallback(
@@ -620,9 +711,8 @@ export default function App() {
       const t = tabsRef.current.find((x) => x.id === id);
       const o = t?.snap;
       if (!t) return;
-      if (o && o.tree === snap.tree && o.notes === snap.notes && o.cur === snap.cur && o.fen === snap.fen && o.header === snap.header && o.title === snap.title && o.orientation === snap.orientation && o.startFen === snap.startFen && o.dbPath === snap.dbPath && o.origin === snap.origin && o.own === snap.own) return;
-      // Once the user's own, it stays so until it is in a database or another game takes its place.
-      commit(tabsRef.current.map((x) => (x.id === id ? { ...x, snap, own: !snap.dbPath && (x.own || snap.own) } : x)));
+      if (o && o.tree === snap.tree && o.notes === snap.notes && o.cur === snap.cur && o.fen === snap.fen && o.header === snap.header && o.title === snap.title && o.orientation === snap.orientation && o.startFen === snap.startFen && o.dbPath === snap.dbPath && o.origin === snap.origin && o.own === snap.own && o.changed === snap.changed) return;
+      commit(tabsRef.current.map((x) => (x.id === id ? withSnapshot(x, snap) : x)));
     },
     [commit],
   );
@@ -635,6 +725,8 @@ export default function App() {
       if (!list?.ids) return;
       const to = stepIndex(list, delta);
       if (to === null) return;
+      const leave = await askToSave([id], 'replace');
+      if (!leave) return;
       const seq = ++stepSeq.current;
       try {
         // The ids are those of the database the list came from.
@@ -643,13 +735,14 @@ export default function App() {
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== stepSeq.current || !now?.list) return;
         const l = await lineFound(g, list);
+        leave();
         commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: { ...now.list!, index: to } } : t)));
         if (boardTab.current === id) setBoard(l);
       } catch (e) {
         if (seq === stepSeq.current) notify((e as Error).message, 'error');
       }
     },
-    [commit, notify, setBoard],
+    [askToSave, commit, notify, setBoard],
   );
 
   // The games of a broadcast round: open one, step through them, jump to one or to another round.
@@ -678,7 +771,8 @@ export default function App() {
   const moveInRound = useCallback(
     async (id: string, to: { delta?: number; index?: number; roundId?: string }) => {
       const r = tabsRef.current.find((t) => t.id === id)?.round;
-      if (!r) return;
+      const leave = r && (await askToSave([id], 'replace'));
+      if (!leave) return;
       const seq = ++roundSeq.current;
       try {
         let { games, roundId, roundName } = r;
@@ -705,8 +799,9 @@ export default function App() {
         const l = await lineOfRoundGame(g);
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== roundSeq.current || !now?.round) return;
+        leave();
         const round: RoundList = { ...now.round, roundId, roundName, games, key: g.key, index, readAt: Date.now() };
-        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, own: false, round } : t)));
+        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, own: false, saved: undefined, round } : t)));
         if (boardTab.current === id) setBoard(l);
       } catch (e) {
         if (seq === roundSeq.current) notify((e as Error).message, 'error');
@@ -832,6 +927,33 @@ export default function App() {
       window.removeEventListener('pagehide', saveNow);
     };
   }, [saveNow]);
+
+  // Closing the window, or quitting: asks first about every board with something unsaved on it.
+  useEffect(() => {
+    const all = () => tabsRef.current.map((t) => t.id);
+    if (!inDesktopApp) {
+      // A browser asks in its own words, and only when the tabs would not come back.
+      const onLeave = (e: BeforeUnloadEvent) => {
+        if (getPrefs().askToSave && !storageGet<boolean>('sq.tabs.restore', true) && tabsRef.current.some(unsaved)) e.preventDefault();
+      };
+      window.addEventListener('beforeunload', onLeave);
+      return () => window.removeEventListener('beforeunload', onLeave);
+    }
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const un = await getCurrentWindow().onCloseRequested(async (e) => {
+        if (!(await askToSave(all(), 'quit'))) return e.preventDefault();
+        saveNow();
+      });
+      if (gone) un();
+      else stop = un;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [askToSave, saveNow]);
 
   const openDatabaseTab = useCallback(
     (path: string) => {
@@ -1087,23 +1209,80 @@ export default function App() {
     [boardLine],
   );
   const copyGame = useCallback(() => flash('Game', gamePgn()), [flash, gamePgn]);
+  /** The game in the tab `id` is kept somewhere now. */
+  const markSaved = useCallback((id: string | null) => commit(tabsRef.current.map((t) => (t.id === id && t.own ? { ...t, saved: true } : t))), [commit]);
   const saveGame = useCallback(async () => {
     try {
-      if (await saveText('game.pgn', gamePgn())) notify('Saved game.pgn', 'success');
+      const id = boardTab.current;
+      if (await saveText('game.pgn', gamePgn())) {
+        markSaved(id);
+        notify('Saved game.pgn', 'success');
+      }
     } catch (e) {
       notify((e as Error).message, 'error');
     }
-  }, [gamePgn, notify]);
+  }, [gamePgn, markSaved, notify]);
+
+  /** How each board saves the changes to its database game. */
+  const savers = useRef(new Map<string, () => Promise<boolean>>());
+  /** Saves what is unsaved in the tabs `ids`: changes where they belong, the user's own games in the database at `path` (null: a PGN file). */
+  const saveTabGames = useCallback(
+    async (ids: string[], path: string | null): Promise<boolean> => {
+      const at = (id: string) => tabsRef.current.find((t) => t.id === id);
+      const pgnOf = (t: Tab) => (t.snap ? lineOfSnapshot(t.snap).pgn! : (t.line!.pgn ?? buildPgn({ header: t.line!.header, startFen: t.line!.startFen, moves: t.line!.moves })));
+      const own: Tab[] = [];
+      let all = true;
+      for (const id of ids) {
+        const t = at(id);
+        const what = t && unsaved(t);
+        if (what === 'changes') all = !!(await savers.current.get(id)?.()) && all;
+        else if (what === 'game') own.push(t!);
+      }
+      if (!own.length) return all;
+      try {
+        if (!path) {
+          if (!(await saveText(own.length === 1 ? 'game.pgn' : 'games.pgn', own.map(pgnOf).join('\n')))) return false;
+          own.forEach((t) => markSaved(t.id));
+          return all;
+        }
+        const target = known.find((d) => d.path === path);
+        let stored = 0;
+        for (const t of own) {
+          const r = await call<ImportReport>('import_pgn_text_into', { path, name: 'game.pgn', text: pgnOf(t) });
+          const name = target ? nameOf(target) : r.database.name;
+          setKnown((list) => remember(list, r.database));
+          if (dbPathRef.current === r.database.path) setDb(r.database);
+          // A game that is there already is not stored again, so notes and variations made here would be lost.
+          const more = !!t.snap && (t.snap.tree.nodes.length - 1 > t.snap.plies || Object.keys(t.snap.notes).length > 0);
+          if (r.games > 0) stored++;
+          else if (!r.duplicates || more) {
+            all = false;
+            notify(r.duplicates ? `The moves of this game are already in ${name}, so your notes and variations were not added. Save it as a PGN file to keep them.` : 'The game could not be saved there. Try a PGN file.', 'error');
+            continue;
+          } else notify(`That game is already in ${name}`, 'info');
+          markSaved(t.id);
+        }
+        if (stored) notify(`${stored === 1 ? 'Saved' : `Saved ${stored} games`} to ${target ? nameOf(target) : 'the database'}`, 'success');
+        return all;
+      } catch (e) {
+        notify((e as Error).message, 'error');
+        return false;
+      }
+    },
+    [known, markSaved, notify],
+  );
 
   /** Saves the game on the board into the database in the folder `path`. */
   const saveInto = useCallback(
     async (path: string) => {
       const target = known.find((d) => d.path === path);
       const tactic = !!target && kindOf(target) === 'tactics';
+      const id = boardTab.current;
       try {
         const text = tactic ? tacticPgn(boardLine, boardFen) : gamePgn();
         const r = await call<ImportReport>('import_pgn_text_into', { path, name: 'game.pgn', text });
         const name = target ? nameOf(target) : r.database.name;
+        if (r.games > 0 && !tactic) markSaved(id);
         if (r.games > 0) notify(tactic ? `Saved the position to ${name}` : `Saved to ${name}`, 'success');
         else if (r.duplicates > 0) notify(`That ${tactic ? 'position' : 'game'} is already in ${name}`, 'info');
         else notify('The game has no moves to save yet', 'error');
@@ -1113,7 +1292,7 @@ export default function App() {
         notify((e as Error).message, 'error');
       }
     },
-    [known, boardLine, boardFen, gamePgn, notify, rawDb?.path],
+    [known, boardLine, boardFen, gamePgn, markSaved, notify, rawDb?.path],
   );
 
   const [savePick, setSavePick] = useState(false);
@@ -1227,7 +1406,7 @@ export default function App() {
       case 'notation.annotate':
         return setPref('annotate', !getPrefs().annotate), true;
       case 'tab.close':
-        return activeRef.current === HOME_ID ? false : (closeTab(activeRef.current), true);
+        return activeRef.current === HOME_ID ? false : (askAndClose(activeRef.current), true);
       case 'board.style':
         return openBoardSettings(), true;
       default: {
@@ -1353,7 +1532,7 @@ export default function App() {
               tabs={tabs}
               activeId={activeTab.id}
               onActivate={setActiveId}
-              onClose={closeTab}
+              onClose={askAndClose}
               onMove={moveTabTo}
               previews
             />
@@ -1427,7 +1606,11 @@ export default function App() {
                   round={t.round}
                   onMoveInRound={(to) => void moveInRound(t.id, to)}
                   onSnapshot={(snap) => snapshotOf(t.id, snap)}
-                  onClose={() => closeTab(t.id)}
+                  onSaver={(save) => {
+                    savers.current.set(t.id, save);
+                    return () => void (savers.current.get(t.id) === save && savers.current.delete(t.id));
+                  }}
+                  onClose={() => askAndClose(t.id)}
                 />
               </ErrorBoundary>
             </section>
@@ -1688,6 +1871,21 @@ export default function App() {
             setSavePick(false);
             void saveInto(path);
           }}
+        />
+      )}
+      {asking && (
+        <SaveGames
+          shell={shell}
+          tabs={tabs.filter((t) => asking.ids.includes(t.id))}
+          reason={asking.reason}
+          comeBack={storageGet<boolean>('sq.tabs.restore', true)}
+          onSave={async (path) => {
+            const ok = await saveTabGames(asking.ids, path);
+            if (ok) asking.done('saved');
+            return ok;
+          }}
+          onLeave={() => asking.done('left')}
+          onCancel={() => asking.done('stay')}
         />
       )}
       {buildOpen && <BuildBook shell={shell} onClose={() => setBuildOpen(false)} />}

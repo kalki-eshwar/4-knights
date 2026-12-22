@@ -42,7 +42,7 @@ describe('prefs', () => {
     setPref('turnDot', true);
     assert.equal(store.get(PREF_KEYS.annotate), 'true');
     resetPrefs();
-    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines', lichessSync: true, newTabs: false, feel: 'light', livePuzzles: false });
+    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false });
   });
 });
 
@@ -51,6 +51,12 @@ test('the trainer mode is lines unless the book is stored', () => {
   assert.equal(cleanPref('trainerMode', 'anything'), 'lines');
   assert.equal(cleanPref('trainerMode', null), 'lines');
   assert.equal(DEFAULT_PREFS.trainerMode, 'lines');
+});
+
+test('4Knights asks to save unless that was turned off', () => {
+  assert.equal(DEFAULT_PREFS.askToSave, true);
+  assert.equal(cleanPref('askToSave', 'no'), true);
+  assert.equal(cleanPref('askToSave', false), false);
 });
 
 test('Lichess sync is on unless it was turned off', () => {

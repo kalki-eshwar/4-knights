@@ -202,6 +202,7 @@ function Appearance({ shell }: { shell: Shell }) {
   const [restore, setRestore] = useState(() => storageGet<boolean>('sq.tabs.restore', true));
   const turnDot = usePref('turnDot');
   const newTabs = usePref('newTabs');
+  const askToSave = usePref('askToSave');
   const feel = usePref('feel');
   const phone = usePhone();
   const panes = usePaneLayout();
@@ -280,6 +281,9 @@ function Appearance({ shell }: { shell: Shell }) {
           <Switch on={newTabs} onChange={(on) => setPref('newTabs', on)} label="Open things in new tabs" />
         </Row>
       )}
+      <Row title="Ask to save when I close a board" hint="When a board has moves, notes or changes that are not saved, 4Knights asks what to do with them before it closes.">
+        <Switch on={askToSave} onChange={(on) => setPref('askToSave', on)} label="Ask to save when I close a board" />
+      </Row>
       <Row title="Reopen my tabs when 4Knights starts" hint="The games and screens that were open come back as they were, with their variations and notes. After an update restart they always come back.">
         <Switch
           on={restore}

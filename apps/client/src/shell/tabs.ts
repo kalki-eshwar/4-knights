@@ -7,6 +7,7 @@ import type { Color, GameHeader, Line } from '../types';
 import { compact, type GTree, mainline, movesOf } from './gametree';
 import type { Notes } from '../annotations';
 import type { RoundGame } from './broadcasts';
+import { sameGame } from './storedGame';
 
 export const HOME_ID = 'home';
 /** How many tabs are kept for the next start. */
@@ -67,6 +68,8 @@ export interface Snapshot {
   origin?: string;
   /** The user changed it, and the changes are kept nowhere else (those of a database game are). */
   own?: boolean;
+  /** A database game with changes that are not in the database yet (they are kept on this device). */
+  changed?: boolean;
 }
 
 export interface Tab {
@@ -87,6 +90,8 @@ export interface Tab {
   round?: RoundList;
   /** A game tab: what is on it exists nowhere else, so no other game may take its place. */
   own?: boolean;
+  /** A game of the user's own that was saved, and not changed since. */
+  saved?: boolean;
   /** A game tab: the tab the game was opened from, to go back to. */
   from?: string;
   /** A screen tab: the screens it was on before, the latest last. */
@@ -225,6 +230,26 @@ export function lineLength(l: Line): number {
   return n;
 }
 
+/**
+ * What would be lost with a game tab: a `game` that exists nowhere else, or
+ * `changes` to a database game that are not in its database. `null`: nothing.
+ */
+export function unsaved(t: Tab): 'game' | 'changes' | null {
+  if (t.kind !== 'game') return null;
+  if (t.snap?.changed) return 'changes';
+  if (!t.own || t.saved) return null;
+  const at = t.snap ?? t.line?.imported;
+  const moves = at ? at.tree.nodes.length > 1 : !!t.line?.moves.length;
+  return moves || (at && Object.keys(at.notes).length > 0) ? 'game' : null;
+}
+
+/** The tab showing `snap` now. Once the user's own, it stays so until another game takes its place; a change to a saved game is to be saved again. */
+export function withSnapshot(t: Tab, snap: Snapshot): Tab {
+  const was = t.snap ?? (t.line?.imported ? { ...t.line.imported, header: t.line.header } : null);
+  const same = !!was && sameGame(was, snap) && JSON.stringify(was.header ?? null) === JSON.stringify(snap.header ?? null);
+  return { ...t, snap, own: !snap.dbPath && (t.own || snap.own), saved: (t.saved && same) || undefined };
+}
+
 const players = (h: GameHeader) => `${h.white} – ${h.black}`;
 
 /** The name on a tab; `databaseName` is the name of the database a database tab shows. */
@@ -263,6 +288,7 @@ interface SavedTab {
   list?: { query: Record<string, unknown>; fen?: string; label?: string; dbPath: string; index: number; total: number | null };
   round?: { tourId: string; tourName: string; roundId: string; roundName: string; key: string; index: number };
   own?: boolean;
+  saved?: boolean;
 }
 
 export interface SavedTabs {
@@ -291,6 +317,7 @@ export function saveTabs(tabs: Tab[], active: string): SavedTabs {
         list: t.list ? { query: t.list.query, fen: t.list.fen, label: t.list.label, dbPath: t.list.dbPath, index: t.list.index, total: t.list.total } : undefined,
         round: t.round ? { tourId: t.round.tourId, tourName: t.round.tourName, roundId: t.round.roundId, roundName: t.round.roundName, key: t.round.key, index: t.round.index } : undefined,
         own: t.own || undefined,
+        saved: t.saved || undefined,
       });
     }
   }
@@ -416,6 +443,7 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
       }
       // Kept by a version that did not say: a game from nowhere may be the user's own.
       tab.own = r.own === true || (raw.own !== true && !g.dbPath && !tab.round && g.tree.nodes.length > 1);
+      if (r.saved === true) tab.saved = true;
       tabs.push(tab);
       seen.add(r.id);
     }
@@ -490,11 +518,11 @@ export function wentBack(tabs: Tab[], id: string): Tab[] {
 
 /**
  * The game tab whose board another game may take the place of: the last one
- * used, unless what is on it exists nowhere else (moves or notes the user
- * made, a game they played or pasted). `null`: open a new tab.
+ * used, unless something on it is not saved (moves or notes the user made, a
+ * game they played or pasted). `null`: open a new tab.
  */
 export function boardToReuse(tabs: Tab[], preferred: string | null): Tab | null {
-  const free = (t: Tab) => t.kind === 'game' && !t.own;
+  const free = (t: Tab) => t.kind === 'game' && !unsaved(t);
   return tabs.find((t) => t.id === preferred && free(t)) ?? [...tabs].reverse().find(free) ?? null;
 }
 

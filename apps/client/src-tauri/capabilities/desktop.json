@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "Self-update, on desktop only",
+  "description": "Self-update, and closing the window after asking about unsaved games, on desktop only",
   "windows": [
     "main"
   ],
@@ -12,6 +12,7 @@
   ],
   "permissions": [
     "updater:default",
-    "process:allow-restart"
+    "process:allow-restart",
+    "core:window:allow-destroy"
   ]
 }

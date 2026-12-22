@@ -207,6 +207,8 @@ pub fn run() {
             } else {
                 startup.finish(None);
             }
+            #[cfg(target_os = "macos")]
+            quit_by_closing(app.handle())?;
             #[cfg(target_os = "ios")]
             if let Some(window) = app.get_webview_window("main") {
                 fill_screen_on_ios(&window);
@@ -226,6 +228,34 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running 4Knights");
+}
+
+/// The usual menu bar, with a Quit that closes the window. The system's own
+/// ends the program at once, so the page could not ask first about games that
+/// are not saved.
+#[cfg(target_os = "macos")]
+fn quit_by_closing(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    let menu = Menu::default(app)?;
+    let items = menu.items()?;
+    let Some(own) = items.first().and_then(|m| m.as_submenu()) else {
+        return Ok(());
+    };
+    let last = own.items()?.len().saturating_sub(1);
+    own.remove_at(last)?;
+    let name = &app.package_info().name;
+    let quit = MenuItem::with_id(app, "quit", format!("Quit {name}"), true, Some("Cmd+Q"))?;
+    own.append(&quit)?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id() == "quit" {
+            let closing = app.get_webview_window("main").map(|w| w.close());
+            if !matches!(closing, Some(Ok(()))) {
+                app.exit(0);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// Lets the page draw edge to edge and handle the safe areas itself (it

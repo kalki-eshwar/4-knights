@@ -79,6 +79,8 @@ interface Props {
   /** The board as it was last seen, for a screen that starts again after a failure: `line` is only what the tab opened with. */
   resume?: Line;
   onSnapshot: (s: Snapshot) => void;
+  /** Hands over how to save the changes to a database game; returns how to take it back. */
+  onSaver: (save: () => Promise<boolean>) => () => void;
   /** Closes the tab. */
   onClose: () => void;
 }
@@ -109,7 +111,7 @@ interface Game {
   cur: number;
 }
 
-export function Analysis({ shell, line, resume, version, active, list, onStepList, round, onMoveInRound, onSnapshot, onClose }: Props) {
+export function Analysis({ shell, line, resume, version, active, list, onStepList, round, onMoveInRound, onSnapshot, onSaver, onClose }: Props) {
   const [seed] = useState(() => seedGame(resume ?? line));
   const [startFen, setStartFen] = useState(seed.startFen);
   const [game, setGame] = useState<Game>(seed.game);
@@ -330,9 +332,9 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
 
   /** Writes the game as it is on the board over the one in its database. */
   const saving = useRef(false);
-  async function saveChanges() {
+  async function saveChanges(): Promise<boolean> {
     const path = from.dbPath;
-    if (!savedKey || !path || !header || saving.current) return;
+    if (!savedKey || !path || !header || saving.current) return false;
     saving.current = true;
     const id = header.id;
     try {
@@ -351,8 +353,10 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
       setFrom({ dbPath: path, origin });
       shell.gameChanged(id, r);
       shell.notify(`Saved to ${r.database.named ? r.database.name : databaseName}`, 'success');
+      return !more;
     } catch (e) {
       shell.notify((e as Error).message, 'error');
+      return false;
     } finally {
       saving.current = false;
     }
@@ -387,8 +391,12 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   useEffect(() => {
     // Changes to a database game are kept with it; any others are only here.
     const own = !savedKey && (tree !== opening.current.tree || notes !== opening.current.notes);
-    snapshotTo.current({ startFen, tree, notes, cur, fen, plies, header, title, orientation, dbPath: from.dbPath, origin: from.origin, own });
-  }, [startFen, tree, notes, cur, fen, plies, header, title, orientation, from]);
+    snapshotTo.current({ startFen, tree, notes, cur, fen, plies, header, title, orientation, dbPath: from.dbPath, origin: from.origin, own, changed: unsaved && !!savedKey });
+  }, [startFen, tree, notes, cur, fen, plies, header, title, orientation, from, unsaved, savedKey]);
+  // The question asked when this tab is closed saves the game through here.
+  const saver = useRef(saveChanges);
+  saver.current = saveChanges;
+  useEffect(() => onSaver(() => saver.current()), []); // eslint-disable-line react-hooks/exhaustive-deps
   const shownFen = useRef(fen);
   const shownCur = useRef(cur);
   shownFen.current = fen;

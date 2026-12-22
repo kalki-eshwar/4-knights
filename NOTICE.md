@@ -25,6 +25,11 @@ for other people, the AGPL asks you to offer them your modified source.
   under the Community Data License Agreement Permissive 2.0
   (https://cdla.dev/permissive-2-0/).
 - **Fonts**: Host Grotesk, under the SIL Open Font License 1.1.
+- **The "Lichess" pieces** (`apps/client/src/cburnett.ts`) are the "cburnett" set
+  that Lichess shows by default. Copyright (C) Colin M.L. Burnett
+  (https://en.wikipedia.org/wiki/User:Cburnett), under the GNU GPL version 2 or
+  later, which the AGPL can be combined with. They are unchanged from
+  https://github.com/lichess-org/lila/tree/master/public/piece/cburnett.
 - **Stockfish 19** is part of 4Knights (`crates/stockfish`), under the GNU GPL
   version 3 or later, which the AGPL can be combined with. Copyright (C)
   2004-2026 The Stockfish developers (see `crates/stockfish/vendor/stockfish/AUTHORS`).

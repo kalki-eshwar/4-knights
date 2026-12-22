@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fromMoves } from '../src/shell/gametree';
 import { PAGES, SECTIONS, sectionOf, type ScreenId, type SectionId } from '../src/shell/sections';
-import { asksForTab, backFrom, boardToReuse, homeTab, movedTabs, openPlace, restoreTabs, saveTabs, wentBack, type Tab } from '../src/shell/tabs';
+import { asksForTab, backFrom, boardToReuse, homeTab, movedTabs, openPlace, restoreTabs, unsaved, withSnapshot, saveTabs, wentBack, type Tab } from '../src/shell/tabs';
 import type { ModuleId } from '../src/shell/modules';
 import { ribbonFor, sectionFor, type Now } from '../src/shell/ribbon';
 import type { MoveJson } from '../src/types';
@@ -59,10 +59,14 @@ describe('opening a screen', () => {
 
 describe('opening a game', () => {
   test('the board is used again unless the work on it is only there', () => {
-    const tabs = [homeTab(), board('g1'), board('g2', { own: true })];
+    const played = { startFen: 's', moves: [{ uci: 'e2e4', san: 'e4', fen: 'x' } as MoveJson] };
+    const tabs = [homeTab(), board('g1'), board('g2', { own: true, line: played })];
     assert.equal(boardToReuse(tabs, 'g1')?.id, 'g1');
     assert.equal(boardToReuse(tabs, 'g2')?.id, 'g1');
-    assert.equal(boardToReuse([homeTab(), board('g2', { own: true })], 'g2'), null);
+    assert.equal(boardToReuse([homeTab(), board('g2', { own: true, line: played })], 'g2'), null);
+    // Once it is saved, or when there is nothing on it, another game may have it.
+    assert.equal(boardToReuse([homeTab(), board('g2', { own: true, saved: true, line: played })], 'g2')?.id, 'g2');
+    assert.equal(boardToReuse([homeTab(), board('g2', { own: true })], 'g2')?.id, 'g2');
   });
 
   test('back goes to the tab the game was opened from', () => {
@@ -75,9 +79,33 @@ describe('opening a game', () => {
   test('what is the user’s own is still so after a restart', () => {
     const tree = fromMoves([{ uci: 'e2e4', san: 'e4', fen: 'x' } as MoveJson]);
     const snap = { startFen: 's', tree, notes: {}, cur: 0, fen: 's', plies: 0, orientation: 'w' } as unknown as Tab['snap'];
-    const saved = saveTabs([homeTab(), board('g1', { snap, own: true }), board('g2', { snap })], 'g1');
+    const saved = saveTabs([homeTab(), board('g1', { snap, own: true }), board('g2', { snap }), board('g3', { snap, own: true, saved: true })], 'g1');
     const back = restoreTabs(JSON.parse(JSON.stringify(saved)), [], []);
-    assert.deepEqual(back?.tabs.slice(1).map((t) => !!t.own), [true, false]);
+    assert.deepEqual(back?.tabs.slice(1).map((t) => !!t.own), [true, false, true]);
+    assert.deepEqual(back?.tabs.slice(1).map((t) => unsaved(t)), ['game', null, null]);
+  });
+
+  test('what closing a board would lose', () => {
+    const at = (moves: string[]) => fromMoves(moves.map((uci) => ({ uci, san: uci, fen: uci }) as MoveJson));
+    const snap = (moves: string[], more: object = {}) => ({ startFen: 's', tree: at(moves), notes: {}, cur: 0, fen: 's', plies: moves.length, orientation: 'w', ...more }) as unknown as NonNullable<Tab['snap']>;
+    // A game only looked at, and a new board.
+    assert.equal(unsaved(board('g')), null);
+    assert.equal(unsaved(withSnapshot(board('g'), snap(['e2e4'], { own: false }))), null);
+    assert.equal(unsaved(withSnapshot(board('g'), snap([], { own: true }))), null);
+    // Moves played on it, or a note alone.
+    const mine = withSnapshot(board('g'), snap(['e2e4'], { own: true }));
+    assert.equal(unsaved(mine), 'game');
+    assert.equal(unsaved(withSnapshot(board('g'), snap([], { own: true, notes: { '': { symbol: '', comment: 'x', shapes: [] } } }))), 'game');
+    // Saved: looking around does not change that, another move does.
+    const kept = { ...mine, saved: true };
+    assert.equal(unsaved(withSnapshot(kept, snap(['e2e4'], { own: true, cur: 1 }))), null);
+    const more = withSnapshot(kept, snap(['e2e4', 'e7e5'], { own: true }));
+    assert.equal(unsaved(more), 'game');
+    assert.equal(more.saved, undefined);
+    // A database game: only while its changes are not in the database.
+    assert.equal(unsaved(withSnapshot(board('g'), snap(['e2e4'], { dbPath: '/db', changed: true }))), 'changes');
+    assert.equal(unsaved(withSnapshot(board('g'), snap(['e2e4'], { dbPath: '/db', changed: false }))), null);
+    assert.equal(unsaved({ id: 's', kind: 'screen', module: 'play', own: true }), null);
   });
 
   test('the key that opens a new tab is that of the system', () => {

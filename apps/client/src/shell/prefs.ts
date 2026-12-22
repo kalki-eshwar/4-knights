@@ -18,6 +18,8 @@ export interface Prefs {
   lichessSync: boolean;
   /** Everything opens in a tab of its own, instead of in place of what is there. */
   newTabs: boolean;
+  /** Closing a board with something unsaved on it asks whether to save it. */
+  askToSave: boolean;
   /** Puzzles may be asked of Lichess one by one, when the set on this device has none (or there is no set). */
   livePuzzles: boolean;
   /** How the app moves: quick and light, or with some weight. */
@@ -31,11 +33,12 @@ export const PREF_KEYS: Record<keyof Prefs, string> = {
   trainerMode: 'sq.trainer.mode',
   lichessSync: 'sq.lichess.sync',
   newTabs: 'sq.tabs.new',
+  askToSave: 'sq.save.ask',
   feel: 'sq.feel',
   livePuzzles: 'sq.puzzles.live',
 };
 
-export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, feel: 'light', livePuzzles: false };
+export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false };
 
 /** A stored value made sound: anything unexpected is the default. */
 export function cleanPref<K extends keyof Prefs>(key: K, raw: unknown): Prefs[K] {
@@ -56,6 +59,7 @@ function load(): Prefs {
     trainerMode: cleanPref('trainerMode', storageGet<unknown>(PREF_KEYS.trainerMode, null)),
     lichessSync: cleanPref('lichessSync', storageGet<unknown>(PREF_KEYS.lichessSync, null)),
     newTabs: cleanPref('newTabs', storageGet<unknown>(PREF_KEYS.newTabs, null)),
+    askToSave: cleanPref('askToSave', storageGet<unknown>(PREF_KEYS.askToSave, null)),
     livePuzzles: cleanPref('livePuzzles', storageGet<unknown>(PREF_KEYS.livePuzzles, null)),
     feel: cleanPref('feel', storageGet<unknown>(PREF_KEYS.feel, null)),
   };
