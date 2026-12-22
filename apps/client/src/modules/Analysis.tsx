@@ -43,7 +43,7 @@ import {
   type GTree,
   followGame,
 } from '../shell/gametree';
-import { clockIn, toMove } from '../shell/broadcasts';
+import { clockIn, heldBack, toMove } from '../shell/broadcasts';
 import { readRoundGame } from '../shell/roundGame';
 import { ClockTime, LiveBadge, RunningClock, TurnDot } from '../components/RunningClock';
 import { buildTreePgn } from '../shell/pgn';
@@ -1207,6 +1207,11 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
               </button>
             ) : (
               turnShown && <span>{turnOf(fen) === 'w' ? 'White to move' : 'Black to move'}</span>
+            )}
+            {playing.live && heldBack(playing) && (
+              <span className="live-held" title={`The organisers send the moves out ${heldBack(playing)} late, on every site.`}>
+                {heldBack(playing)} behind
+              </span>
             )}
           </div>
         )}

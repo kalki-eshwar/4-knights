@@ -1,5 +1,5 @@
 // Following a broadcast round that is being played. Lichess sends a game again
-// the moment a move is made in it; every so often the whole round is read as
+// the moment a move is made in it; every 15 seconds the whole round is read as
 // well, which puts the clocks right, notices what the stream missed, and does
 // all the work where there is no stream.
 
@@ -18,8 +18,8 @@ export interface Following {
 }
 
 export const READ_MS = 15_000;
-/** With the stream running, reading the round is only a check. */
-const CHECK_MS = 60_000;
+/** A connection that lasted this long was a good one: the next is tried without a long pause. */
+const GOOD_MS = 60_000;
 /** The round as it is read can be 15 seconds old: what was streamed since then is newer. */
 const FRESH_MS = 30_000;
 
@@ -87,6 +87,7 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
       ...g,
       ...at,
       board: old?.board ?? g.board,
+      delay: old?.delay ?? state.games[0]?.delay,
       clock: { w: g.clock.w ?? old?.clock.w ?? null, b: g.clock.b ?? old?.clock.b ?? null },
       movedAt: !g.live || g.plies === 0 ? null : old && old.plies === g.plies ? (old.movedAt ?? arrived) : arrived,
     };
@@ -114,32 +115,38 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
         .catch(() => undefined);
       if (!on) return;
       if (state.streaming) tell({ streaming: false });
-      failed = from.now() - opened > CHECK_MS ? 0 : failed + 1;
+      failed = from.now() - opened > GOOD_MS ? 0 : failed + 1;
       const pause = new AbortController();
       connection = pause;
       await from.wait(Math.min(60_000, 3000 * 2 ** Math.min(failed, 5)), pause.signal);
     }
   };
 
-  let lastRead = start.at;
+  /** Moves the reading had and the stream had not, by game. */
+  let missed = new Map<string, number>();
   const read = async () => {
-    if (state.streaming && from.now() - lastRead < CHECK_MS) return;
-    lastRead = from.now();
     let got: RoundGame[];
     try {
       got = await from.read(id);
     } catch {
       return tell({ stale: !state.streaming });
     }
+    // The stream may be about to bring a move just made; one it still has not brought by the next reading is lost.
     let behind = false;
+    const missing = new Map<string, number>();
     const known = new Map(state.games.map((g) => [g.key, g]));
     const lately = (key: string) => from.now() - (heard.get(key) ?? -Infinity) < FRESH_MS;
     const games = got.map((g) => {
       const had = known.get(g.key);
       if (!had) return g;
-      if (state.streaming && !lately(g.key) && g.plies > had.plies) behind = true;
+      const seen = missed.get(g.key);
+      if (state.streaming && !lately(g.key)) {
+        if (seen !== undefined && (heard.get(g.key) ?? 0) < seen) behind = true;
+        else if (g.plies > had.plies) missing.set(g.key, from.now());
+      }
       return newer(had, g, lately(g.key));
     });
+    missed = missing;
     const listed = new Set(got.map((g) => g.key));
     games.push(...state.games.filter((g) => !listed.has(g.key) && lately(g.key)));
     tell({ games, at: from.now(), stale: false });

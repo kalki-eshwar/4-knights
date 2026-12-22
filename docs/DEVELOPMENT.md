@@ -202,7 +202,7 @@ Builds are unsigned until keys are added:
 Desktop apps update themselves (Tauri's updater); phones update through the
 stores. Content (game collections, opening books, engines) is downloaded
 separately, so it can change without a new app. Both are checked at launch
-(at most every six hours) and every six hours while the app is open; *Check
+and every hour while the app is open; *Check
 for updates* in Settings > Updates (and in About) checks at once. With
 *Install updates automatically* on (the default) a new app version installs in
 the background and the app offers a restart (it never restarts by itself), and

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { clockRuns, gameSplitter, pliesAt, splitGames, toMove, withPositions, type RoundGame } from '../src/shell/broadcasts';
+import { clockRuns, gameSplitter, heldBack, pliesAt, splitGames, toMove, withPositions, type RoundGame } from '../src/shell/broadcasts';
 import { followRound, newer, sharedRounds, type Following, type Sources } from '../src/shell/liveRound';
 import type { Clock } from '../src/shell/every';
 
@@ -111,13 +111,27 @@ test('a streamed move is shown at once, and the other clock runs from then on', 
   f.stop();
 });
 
-test('with the stream running the round is read only once a minute', async () => {
+test('a reading that is a moment ahead of the stream does not end it', async () => {
   const f = lichess(games(pgn('g1', E4)));
   await settle();
-  await f.pass(59_000);
-  assert.equal(f.l.reads, 0);
-  await f.pass(2000);
-  assert.equal(f.l.reads, 1);
+  f.l.round = games(pgn('g1', E5));
+  await f.pass(15_000);
+  assert.equal(f.last().games[0].plies, 2);
+  f.l.send(pgn('g1', E5));
+  await settle();
+  await f.pass(60_000);
+  assert.deepEqual([f.l.streams, f.last().streaming, f.l.reads], [1, true, 5]);
+  f.stop();
+});
+
+test('moves that are held back say so, also when they are streamed', async () => {
+  assert.deepEqual([heldBack({ delay: 900 }), heldBack({ delay: 60 }), heldBack({ delay: 20 }), heldBack({ delay: 0 }), heldBack(undefined)], ['15 minutes', 'a minute', '20 seconds', null, null]);
+  const f = lichess(games(pgn('g1', E4)).map((g) => ({ ...g, delay: 900 })));
+  await settle();
+  f.l.send(pgn('g1', E5));
+  f.l.send(pgn('g2', E4));
+  await settle();
+  assert.deepEqual(f.last().games.map((g) => g.delay), [900, 900]);
   f.stop();
 });
 
@@ -146,8 +160,9 @@ test('a stream that ends, or goes quiet while moves are made, is begun again', a
   await settle();
   assert.equal(f.l.streams, 2);
   f.l.round = games(pgn('g1', E5));
-  await f.pass(61_000);
+  await f.pass(15_000);
   assert.equal(f.last().games[0].plies, 2);
+  await f.pass(15_000);
   assert.equal(f.l.streams, 3);
   f.stop();
 });

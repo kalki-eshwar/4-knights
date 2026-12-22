@@ -1,6 +1,6 @@
 // Updates: the app itself (desktop; the stores update the phone apps) and
 // content published upstream, such as game collections, opening books and
-// engines. Looked for when the app starts and every few hours while it is
+// engines. Looked for when the app starts and every hour while it is
 // open, and on demand from Settings. With "Install updates automatically" on
 // (the default) a new app version is installed in the background, and new
 // versions of books and engines that were already downloaded are fetched.
@@ -13,6 +13,7 @@ import { call, inDesktopApp, inNativeApp } from './api';
 import { addBook, isBook } from './books';
 import { storageGet, storageSet } from './chess';
 import { addEngineAt } from './engines';
+import { every } from './shell/every';
 
 export interface Offer {
   id: string;
@@ -206,19 +207,17 @@ export function setAutoInstall(autoInstall: boolean) {
   set({ autoInstall });
 }
 
-const SIX_HOURS = 6 * 3600 * 1000;
+const HOUR = 3600 * 1000;
+/** Starting the app again right away does not look again. */
+const JUST_CHECKED = 10 * 60 * 1000;
 
-/** Called once when the app starts, and again every few hours while it stays open. */
+/** Called once when the app starts, and again every hour while it stays open. */
 let started = false;
 export function checkAtLaunch() {
   if (started) return;
   started = true;
-  const run = () => {
-    if (Date.now() - state.checkedAt < SIX_HOURS) return;
-    void checkForUpdates({ automatic: true });
-  };
-  run();
-  window.setInterval(run, SIX_HOURS);
+  const recent = Date.now() - state.checkedAt < JUST_CHECKED;
+  every(HOUR, () => checkForUpdates({ automatic: true }), recent ? state.checkedAt : 0);
 }
 
 export const useUpdates = () => useSyncExternalStore(subscribe, () => state);

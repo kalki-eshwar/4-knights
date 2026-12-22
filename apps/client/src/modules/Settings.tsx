@@ -394,8 +394,8 @@ function Updates() {
           title="Install updates automatically"
           hint={
             inDesktopApp
-              ? '4Knights looks for updates when it starts and every few hours. Switched on, a new version of the app installs in the background, and the books and engines you have downloaded stay up to date. You choose when to restart; the tabs come back. Game collections always wait for you.'
-              : '4Knights looks for updates when it starts and every few hours. Switched on, the books and engines you have downloaded stay up to date. Game collections always wait for you.'
+              ? '4Knights looks for updates when it starts and every hour. Switched on, a new version of the app installs in the background, and the books and engines you have downloaded stay up to date. You choose when to restart; the tabs come back. Game collections always wait for you.'
+              : '4Knights looks for updates when it starts and every hour. Switched on, the books and engines you have downloaded stay up to date. Game collections always wait for you.'
           }
         >
           <Switch on={u.autoInstall} onChange={setAutoInstall} label="Install updates automatically" />

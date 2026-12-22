@@ -6841,6 +6841,8 @@ table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal;
 @keyframes live-pulse { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .bc-badge.live::before { animation: none; } }
 .live-row { justify-content: flex-start; gap: 10px; height: 28px; font-size: 13px; color: var(--text-2); }
+.bc-held { font-weight: 600; color: var(--text); }
+.live-held { margin-left: auto; white-space: nowrap; }
 .live-back { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .live-back:hover { border-color: var(--text-2); }
 .bc-preview { position: fixed; z-index: 60; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; justify-items: center; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); pointer-events: none; }

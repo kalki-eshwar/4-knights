@@ -29,6 +29,7 @@ import {
   type BroadcastPreview,
   type BroadcastTop,
   type BroadcastView,
+  heldBack,
   type RoundGame,
 } from '../shell/broadcasts';
 
@@ -331,6 +332,8 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   };
 
   // A game opens on a board that steps through the whole round, whichever game of the list it was.
+  const held = heldBack(games?.[0]);
+
   const open = (g: RoundGame) => {
     if (!detail || !round || !games) return;
     void shell.openRound(
@@ -467,6 +470,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                     <span className="muted small">
                       {games.length} {games.length === 1 ? 'game' : 'games'}
                       {status === 'live' && news ? (news.stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(news.at)}` : news.streaming ? ` · moves appear as they are played, last ${clockTime(news.at)}` : ` · updated ${clockTime(news.at)}, every 15 seconds`) : ''}
+                      {status === 'live' && held && <strong className="bc-held"> · The organisers hold the moves back {held}, on every site.</strong>}
                     </span>
                     <button className="button" onClick={() => void addRound()} disabled={adding}>
                       {adding ? 'Adding…' : `Add round to ${shell.db?.name ?? 'a database'}`}

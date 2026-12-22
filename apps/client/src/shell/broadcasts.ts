@@ -163,6 +163,15 @@ export interface RoundGame {
   lastMove: string | null;
   /** When the last move of a live game was made (ms since 1970), by this computer's clock. */
   movedAt: number | null;
+  /** Seconds the organisers hold the moves back for everyone; nobody can show them sooner. */
+  delay?: number;
+}
+
+/** "15 minutes" for moves that are held back, or null. */
+export function heldBack(g: Pick<RoundGame, 'delay'> | undefined): string | null {
+  if (!g?.delay || g.delay < 1) return null;
+  const min = Math.round(g.delay / 60);
+  return min < 1 ? `${Math.round(g.delay)} seconds` : min === 1 ? 'a minute' : `${min} minutes`;
 }
 
 /** "1:23:45", "0:03:12.5" or "12:07" in ms. */
@@ -294,12 +303,14 @@ export async function fetchGames(id: string): Promise<{ pgn: string; games: Roun
     fetchRound(id),
     // Only an extra: without it the clocks stand still and the previews read the moves.
     Promise.race([
-      get(`/api/broadcast/-/-/${id}`, 'application/json').then((r) => r.json() as Promise<{ games?: unknown }>),
+      get(`/api/broadcast/-/-/${id}`, 'application/json').then((r) => r.json() as Promise<{ games?: unknown; round?: { delay?: unknown } }>),
       // Never what the games wait for.
       new Promise<null>((done) => setTimeout(() => done(null), 5000)),
     ]).catch(() => null),
   ]);
-  return { pgn, games: withPositions(splitGames(pgn), now?.games) };
+  const delay = now?.round?.delay;
+  const games = withPositions(splitGames(pgn), now?.games);
+  return { pgn, games: typeof delay === 'number' && delay > 0 ? games.map((g) => ({ ...g, delay })) : games };
 }
 
 export type RoundStatus = 'live' | 'upcoming' | 'finished';
