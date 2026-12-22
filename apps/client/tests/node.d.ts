@@ -21,3 +21,14 @@ declare module 'node:assert/strict' {
   const assert: Assert;
   export default assert;
 }
+
+declare module 'node:fs' {
+  export function readdirSync(dir: string): string[];
+  export function readFileSync(file: string, encoding: 'utf8'): string;
+}
+
+declare module 'node:path' {
+  export function join(...parts: string[]): string;
+}
+
+declare const process: { cwd(): string };

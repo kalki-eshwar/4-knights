@@ -41,8 +41,8 @@ for other people, the AGPL asks you to offer them your modified source.
   built and checked against a pinned SHA-256), is also under the GNU GPL
   version 3; it comes from https://tests.stockfishchess.org/nns and
   https://github.com/official-stockfish/networks.
-- **Masters Chess Database (MCD)**, the games in `data/mcd/mcd.pgn.zst` that ship
-  inside the app: 202,729 over-the-board games between players rated 2300 or
+- **Masters Chess Database (MCD)**, the games in `data/mcd/mcd.pgn.zst`, which
+  the app can download: 202,729 over-the-board games between players rated 2300 or
   more, from the broadcasts of tournaments on Lichess (https://lichess.org/broadcast).
   They are licensed under the Creative Commons Attribution-ShareAlike 4.0
   International licence (https://creativecommons.org/licenses/by-sa/4.0/);
@@ -50,6 +50,7 @@ for other people, the AGPL asks you to offer them your modified source.
   database, or one adapted from it, you must keep this attribution and share it
   under the same licence. The file was cut from a larger collection by
   `scripts/databases/make-mcd.py --free`, which keeps only games under a free
-  licence; no other game collection is part of 4Knights.
+  licence; no other game collection is part of 4Knights. The opening books in
+  `apps/client/src/data/openings/` take their figures and model games from it.
 - **Other chess engines.** 4Knights can run UCI engines you add (such as Lc0);
   each is a separate program that keeps its own licence.

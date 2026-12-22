@@ -5,11 +5,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
+import { checkGame, type Checked } from '../shell/checkGame';
+import { addLessons, lessonsOf, teaches } from '../shell/mistakes';
 import { STOCKFISH, activeEngine, externalArgs, useEngines } from '../engines';
 import { annotate, findNovelty, stillDecided, type Better } from '../shell/autoAnnotate';
 import { movesFromSan } from '../shell/sanLine';
-import { CLAMP, countMoves, mateScore, review, scoreCp, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
-import type { Analysis as AnalysisJson, TreeJson } from '../types';
+import { CLAMP, countMoves, review, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
+import type { Color, MoveJson, TreeJson } from '../types';
 
 type Tab = 'graph' | 'mistakes' | 'report' | 'critical';
 const TABS: { id: Tab; label: string }[] = [
@@ -20,12 +22,8 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 const LABEL: Record<MoveClass, string> = { ok: '', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' };
 
-interface Result {
+interface Result extends Checked {
   key: string;
-  evals: number[];
-  best: (string | null)[];
-  /** The engine's line from each position. */
-  lines: string[][];
 }
 
 /** How many half-moves of a better line go into the game. */
@@ -68,34 +66,10 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
     const mine = ++run.current;
     setRunning(true);
     setDone(0);
-    const total = line.moves.length + 1;
-    const evals: number[] = [];
-    const best: (string | null)[] = [];
-    const lines: string[][] = [];
     try {
-      for (let i = 0; i < total; i++) {
-        const fen = i === 0 ? line.startFen : line.moves[i - 1].fen;
-        const mated = mateScore(line.moves[i - 1]?.san, fen);
-        if (mated !== null) {
-          evals.push(mated);
-          best.push(null);
-          lines.push([]);
-          continue;
-        }
-        const a = await call<AnalysisJson>('analyse', {
-          fen,
-          ms,
-          start_fen: line.startFen,
-          moves: line.moves.slice(0, i).map((m) => m.uci),
-          ...externalArgs(external, 1),
-        });
-        if (run.current !== mine) return;
-        evals.push(scoreCp(a.cp, a.mate, fen));
-        best.push(a.best_san);
-        lines.push(a.pv_san.slice(0, LINE_LENGTH));
-        setDone(i + 1);
-      }
-      setResult({ key, evals, best, lines });
+      const got = await checkGame(line, { ms, engine: externalArgs(external, 1), lineLength: LINE_LENGTH, onStep: (n) => (setDone(n), run.current === mine) });
+      if (!got || run.current !== mine) return;
+      setResult({ key, ...got });
     } catch (e) {
       if (run.current === mine) shell.notify((e as Error).message, 'error');
     } finally {
@@ -139,6 +113,23 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
       setAnnotating(false);
     }
   }
+
+  /** Makes exercises of the mistakes of one side (see the My mistakes page). */
+  async function practise(side: Color) {
+    if (!rev || !result) return;
+    try {
+      const lines: MoveJson[][] = [];
+      for (const m of rev.moves.filter((x) => x.color === side && teaches(x))) {
+        lines[m.index] = await movesFromSan(result.lines[m.index] ?? [], m.index === 0 ? line.startFen : line.moves[m.index - 1].fen);
+      }
+      const added = addLessons(lessonsOf(line, rev, lines, side));
+      if (added) shell.go('mistakes', 'prepare');
+      else shell.notify('There is nothing new to practise here.', 'info');
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+  const toPractise = (side: Color) => rev?.moves.filter((m) => m.color === side && teaches(m)).length ?? 0;
 
   /** Shows the game on its board, after move `m`. */
   const openAt = (m: ReviewedMove) => shell.showMove(line, m.index + 1);
@@ -231,6 +222,14 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
             <button className="button" onClick={() => shell.showMove(line)}>
               Open the game on the analysis board
             </button>
+            {(['w', 'b'] as const).map(
+              (side) =>
+                toPractise(side) > 0 && (
+                  <button key={side} className="button" onClick={() => void practise(side)} title="Find a better move in each of these positions, until you know them">
+                    Practise {side === 'w' ? 'White' : 'Black'}’s mistakes ({toPractise(side)})
+                  </button>
+                ),
+            )}
           </p>
         </>
       ) : (

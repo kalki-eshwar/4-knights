@@ -20,8 +20,9 @@ A pack looks like this:
 }
 ```
 
-- `kind` is `games` (PGN, optionally `.zst` or `.gz`), `book` (a 4knights-book
-  JSON file) or `engine` (a UCI program, desktop only).
+- `kind` is `games` (PGN, optionally `.zst` or `.gz`), `database` (one of the
+  app's reference databases, whole: see below), `book` (a 4knights-book JSON
+  file) or `engine` (a UCI program, desktop only).
 - Give each file a `url`, or a `path` inside `content/files/` to have the
   workflow upload it to the `content` release for you.
 - An engine has one file per platform: add `"platform"` as `darwin-aarch64`,
@@ -32,6 +33,14 @@ A pack looks like this:
 - The workflow works out each file's `sha256` and `size`; apps refuse a
   download that does not match.
 - Only add programs and files you are allowed to redistribute.
+
+## The Masters Chess Database
+
+It is not part of the program: people choose it when they first start the app, or
+later under Settings → Extras. Its pack has the kind `database` and takes the
+games from `data/mcd/mcd.pgn.zst` in this repository, which
+`scripts/databases/make-mcd.py` makes. Give the pack a new `version` when that
+file changes; apps that have the database then offer to add the new games.
 
 ## The Open Chess Database
 

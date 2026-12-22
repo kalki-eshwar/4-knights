@@ -11,6 +11,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -50,7 +51,8 @@ pub struct Pack {
     #[serde(default)]
     pub description: String,
     /// `games` (a PGN file, optionally .zst or .gz), `book` (a 4knights-book
-    /// JSON file), `engine` (a UCI engine program; desktop only) or
+    /// JSON file), `engine` (a UCI engine program; desktop only), `database`
+    /// (one of the built-in databases, named by `database`) or
     /// `puzzles` (offered on the Puzzles screen: see `puzzles.rs`).
     pub kind: String,
     /// For `games`: the database it is added to (`ocd`, the Open Chess
@@ -120,7 +122,7 @@ fn file_for<'a>(pack: &'a Pack, platform: &str) -> Option<&'a File_> {
 /// Whether this build may use a pack of this kind at all.
 fn kind_allowed(kind: &str) -> bool {
     match kind {
-        "games" | "book" => true,
+        "games" | "book" | "database" => true,
         // Phones cannot run programs the user adds.
         "engine" => cfg!(desktop),
         _ => false,
@@ -366,6 +368,16 @@ pub async fn content_install(app: tauri::AppHandle, id: String) -> Result<Instal
         if pack.kind == "engine" {
             make_executable(&dest)?;
         }
+        if pack.kind == "database" {
+            // Made here, so that the file it is made from can go again.
+            let id = pack.database.as_deref().unwrap_or(&pack.id);
+            let made = app.state::<Arc<sq_app::App>>().call(
+                "catalog_install",
+                serde_json::json!({ "id": id, "path": dest.display().to_string() }),
+            );
+            let _ = fs::remove_file(&dest);
+            made?;
+        }
         let text = if pack.kind == "book" {
             Some(
                 fs::read_to_string(&dest)
@@ -438,7 +450,7 @@ mod tests {
 
     #[test]
     fn unknown_kinds_are_not_offered() {
-        assert!(kind_allowed("games") && kind_allowed("book"));
+        assert!(kind_allowed("games") && kind_allowed("book") && kind_allowed("database"));
         assert!(!kind_allowed("script"));
     }
 

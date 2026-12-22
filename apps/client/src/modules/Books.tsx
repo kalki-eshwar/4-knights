@@ -5,13 +5,14 @@ import { useState } from 'react';
 import type { Shell } from '../App';
 import { Diagram } from '../components/Diagram';
 import { readTextFiles, saveText } from '../api';
-import { bookKey, isBook, isBuiltinBook, useBooks, type BookMove } from '../books';
+import { bookKey, isBook, isBuiltinBook, isShown, showBook, useBooks, type BookMove } from '../books';
+import { OpeningBooks } from './OpeningBooks';
 
-type Tab = 'browse' | 'build';
+type Tab = 'openings' | 'browse' | 'build';
 
-export function Books({ shell }: { shell: Shell }) {
+export function Books({ shell, active }: { shell: Shell; active: boolean }) {
   const lib = useBooks();
-  const [tab, setTab] = useState<Tab>('browse');
+  const [tab, setTab] = useState<Tab>('openings');
   const [chosen, setChosen] = useState<string | null>(null);
   const book = lib.books.find((b) => b.name === chosen) ?? lib.books[0] ?? null;
   const moves: BookMove[] = book?.positions[bookKey(shell.boardFen)] ?? [];
@@ -29,16 +30,21 @@ export function Books({ shell }: { shell: Shell }) {
     }
   }
 
-  return (
-    <div className="page narrow">
-      <h1>Opening books</h1>
+  const tabs = (
       <div className="segmented review-tabs" role="tablist">
-        {(['browse', 'build'] as const).map((t) => (
+        {(['openings', 'browse', 'build'] as const).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
-            {t === 'browse' ? 'Browse' : 'Build from a database'}
+            {t === 'openings' ? 'Learn an opening' : t === 'browse' ? 'Book files' : 'Build from a database'}
           </button>
         ))}
       </div>
+  );
+  if (tab === 'openings') return <OpeningBooks shell={shell} active={active} tabs={tabs} />;
+
+  return (
+    <div className="page narrow">
+      <h1>Opening books</h1>
+      {tabs}
 
       {tab === 'browse' ? (
         <>
@@ -64,7 +70,11 @@ export function Books({ shell }: { shell: Shell }) {
                 <button className="button" onClick={() => saveText(`${book.name}.json`, JSON.stringify(book)).catch((e) => shell.notify((e as Error).message, 'error'))}>
                   Save as file
                 </button>
-                {isBuiltinBook(book.name) ? (
+                {isShown(book.name) ? (
+                  <button className="button ghost" onClick={() => showBook(book.name, false)}>
+                    Take off this list
+                  </button>
+                ) : isBuiltinBook(book.name) ? (
                   <span className="tag">Comes with 4Knights</span>
                 ) : (
                   <button className="button ghost" onClick={() => lib.remove(book.name)}>

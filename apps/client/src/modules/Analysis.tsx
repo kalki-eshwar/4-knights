@@ -826,7 +826,8 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
       : [];
 
   // The book: moves of the chosen opening book for this position.
-  const book = library.books.find((b) => b.name === bookName) ?? library.books[0] ?? null;
+  // Until one is chosen, the first that knows the position.
+  const book = library.books.find((b) => b.name === bookName) ?? library.books.find((b) => b.positions[bookKey(fen)]) ?? library.books[0] ?? null;
   const bookMoves = book?.positions[bookKey(fen)] ?? [];
 
   const pvLine = (fenAt: string, sans: string[], ucis: string[]) =>

@@ -11,6 +11,43 @@ export interface BookMove {
   games: number;
   /** Share of the position's book games, 0 to 100. */
   weight: number;
+  /** White's share of the points after it, 0 to 100, and the engine's score in centipawns, from White's side. */
+  score?: number | null;
+  eval?: number;
+}
+
+/** A game that shows how a chapter is played. */
+export interface ModelGame {
+  white: string;
+  black: string;
+  whiteElo?: number | null;
+  blackElo?: number | null;
+  event: string;
+  date: string;
+  result: string;
+  /** The moves in SAN. */
+  moves: string;
+}
+
+export interface Chapter {
+  name: string;
+  note: string;
+  /** From the position after the guide's `root`. */
+  moves: { uci: string; san: string }[];
+  games: number;
+  eval: number | null;
+  models: ModelGame[];
+}
+
+/** What the books about one opening have besides their moves. */
+export interface Guide {
+  id: string;
+  side: 'w' | 'b';
+  about: string;
+  root: { uci: string; san: string }[];
+  white: string[];
+  black: string[];
+  chapters: Chapter[];
 }
 
 export interface Book {
@@ -19,6 +56,7 @@ export interface Book {
   name: string;
   /** Positions by the first four fields of their FEN. */
   positions: Record<string, BookMove[]>;
+  guide?: Guide;
 }
 
 /** The part of a FEN that makes a position (not the move counters). */
@@ -58,7 +96,10 @@ let books: Book[] = storageGet<Book[]>('sq.books', []).filter(isBook);
 /** Books that ship with the app: read-only, loaded when first needed. */
 let builtin: Book[] = [];
 let combined: Book[] = [...builtin, ...books];
-const loaders: { name: string; load: () => Promise<unknown> }[] = [];
+const loaders: { name: string; load: () => Promise<unknown>; optional: boolean }[] = [];
+const SHOWN = 'sq.books.shown';
+/** The optional books the user wants beside the board. */
+let shown: string[] = storageGet<string[]>(SHOWN, []);
 let loadStarted = false;
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => {
@@ -76,9 +117,10 @@ function set(next: Book[]) {
 }
 
 /** Registers a book that ships with the app (its data is read the first
- *  time a screen asks for books, not when the app starts). */
-export function registerBuiltinBook(name: string, load: () => Promise<unknown>) {
-  loaders.push({ name, load });
+ *  time a screen asks for books, not when the app starts). An optional one
+ *  is only listed once the user asked for it (`showBook`). */
+export function registerBuiltinBook(name: string, load: () => Promise<unknown>, optional = false) {
+  loaders.push({ name, load, optional });
 }
 
 /** Whether `name` is a book that came with the app, which cannot be removed. */
@@ -87,15 +129,30 @@ export const isBuiltinBook = (name: string): boolean => loaders.some((l) => l.na
 function loadBuiltin() {
   if (loadStarted) return;
   loadStarted = true;
-  for (const l of loaders) {
-    l.load()
-      .then((b) => {
-        if (!isBook(b)) return;
-        builtin = [...builtin.filter((x) => x.name !== b.name), b];
-        publish();
-      })
-      .catch(() => undefined);
-  }
+  for (const l of loaders) if (!l.optional || shown.includes(l.name)) void loadOne(l);
+}
+
+const loadOne = (l: (typeof loaders)[number]) =>
+  l
+    .load()
+    .then((b) => {
+      if (!isBook(b) || (l.optional && !shown.includes(l.name))) return;
+      builtin = [...builtin.filter((x) => x.name !== b.name), b];
+      publish();
+    })
+    .catch(() => undefined);
+
+/** Whether an optional book is listed with the others. */
+export const isShown = (name: string): boolean => shown.includes(name);
+
+/** Lists an optional book with the others, or takes it out again. */
+export function showBook(name: string, on: boolean) {
+  shown = [...shown.filter((n) => n !== name), ...(on ? [name] : [])];
+  storageSet(SHOWN, shown);
+  const l = loaders.find((x) => x.name === name);
+  if (on && l) void loadOne(l);
+  else builtin = builtin.filter((b) => b.name !== name || !l?.optional);
+  publish();
 }
 
 /** Adds a book (replacing one of the same name) without needing a component. */

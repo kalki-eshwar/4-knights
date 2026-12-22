@@ -7,3 +7,5 @@ import { registerBuiltinBook } from '../books';
 export const MASTERS_BOOK = 'Masters (2300+)';
 
 registerBuiltinBook(MASTERS_BOOK, () => import('./masters-book.json').then((m) => ({ ...(m.default as object), name: MASTERS_BOOK })));
+
+import './openingBooks';

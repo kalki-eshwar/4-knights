@@ -28,6 +28,8 @@ export type ModuleId =
   | 'books'
   | 'eco'
   | 'endgames'
+  | 'mistakes'
+  | 'middlegame'
   | 'crowd'
   | 'replay'
   | 'manager'

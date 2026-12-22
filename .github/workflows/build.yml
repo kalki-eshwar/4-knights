@@ -197,6 +197,10 @@ jobs:
           cache-dependency-path: |
             apps/client/src-tauri/gen/android/**/*.gradle*
             apps/client/src-tauri/gen/android/**/gradle-wrapper.properties
+      - name: Look for libraries in a mirror of Maven Central first
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/mirror.gradle ~/.gradle/init.d/
       - uses: android-actions/setup-android@v4
       - name: Android NDK
         run: |

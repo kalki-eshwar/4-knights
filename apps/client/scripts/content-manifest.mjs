@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 const [packsFile, filesDir, releaseUrl, out, ...more] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 
-const KINDS = ['games', 'book', 'engine', 'puzzles'];
+const KINDS = ['games', 'database', 'book', 'engine', 'puzzles'];
 const PLATFORMS = ['darwin-aarch64', 'darwin-x86_64', 'windows-x86_64', 'windows-aarch64', 'linux-x86_64', 'linux-aarch64'];
 const SAFE = /^[A-Za-z0-9._ -]{1,100}$/;
 
@@ -55,7 +55,7 @@ for (const p of source) {
     files.push({ ...(f.platform ? { platform: f.platform } : {}), name, url, sha256: await hash(local), size: statSync(local).size });
     if (!f.path) (await import('node:fs')).rmSync(local);
   }
-  if (p.database !== undefined && !(p.kind === 'games' && SAFE.test(p.database))) throw new Error(`Pack ${p.id}: database is only for games packs and must be a short name.`);
+  if (p.database !== undefined && !(['games', 'database'].includes(p.kind) && SAFE.test(p.database))) throw new Error(`Pack ${p.id}: database is only for games and database packs and must be a short name.`);
   if ((p.kind === 'puzzles') !== Number.isInteger(p.puzzles) || p.puzzles < 1) throw new Error(`Pack ${p.id}: puzzles is how many a puzzles pack has, and only for those.`);
   packs.push({ id: p.id, name: p.name, description: p.description ?? '', kind: p.kind, ...(p.database ? { database: p.database } : {}), version: p.version, ...(p.puzzles ? { puzzles: p.puzzles } : {}), files });
 }

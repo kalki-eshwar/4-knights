@@ -54,6 +54,8 @@ export const PAGES: Record<ScreenId, PageInfo> = {
   tactics: page('Puzzles', 'target', 'Tactics by theme, at your level'),
   replay: page('Guess the move', 'bolt', 'Play through a game and find each move yourself'),
   endgames: page('Endgames', 'flag', 'The technique that wins and saves games'),
+  mistakes: page('My mistakes', 'shield', 'The moves that cost you in your own games, until you find better ones'),
+  middlegame: page('Middlegames', 'swords', 'Typical positions: the plans, model games, and playing them out'),
   openings: page('Opening report', 'bars', 'Results, players and games for an opening'),
   books: page('Opening books', 'book', 'The Masters book, your own, and files'),
   eco: page('Opening codes', 'list', 'Name the opening of a game by its ECO code'),
@@ -102,6 +104,8 @@ export function sectionOf(module: string): SectionId | null {
     case 'books':
     case 'eco':
     case 'endgames':
+    case 'mistakes':
+    case 'middlegame':
     case 'replay':
       return 'prepare';
     case 'database':

@@ -70,6 +70,14 @@ pub struct IdStrArgs {
 }
 
 #[derive(Deserialize)]
+pub struct CatalogInstallArgs {
+    pub id: String,
+    /// The downloaded games (a PGN file, `.zst` or not) to make it from.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct IdArgs {
     pub id: u32,
 }

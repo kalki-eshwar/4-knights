@@ -61,11 +61,18 @@ engine can report up to five candidate lines. Phones cannot run other programs, 
 does not offer this, because it would let anything that can reach its port start a program.
 The Stockfish inside is not such a program, so it works everywhere.
 
-**The Masters Chess Database (MCD).** The app ships with 202,729 over-the-board games between players
+**The Masters Chess Database (MCD).** A download of 202,729 over-the-board games between players
 rated 2300 or more, taken from the Lichess tournament broadcasts (CC BY-SA 4.0; see `NOTICE.md`). The
-games are in `data/mcd/mcd.pgn.zst` (38 MB) and go into the installer; the app turns them into a
-database in its data folder at first start (a few seconds), and *Database* opens it. It is an ordinary
-database: games can be added to it, and setting it up again never replaces one that is already there.
+games are in `data/mcd/mcd.pgn.zst` (38 MB), which the Content workflow publishes (see
+`content/README.md`). They are not in the installer: the app asks at first start which extras to
+install, and *Settings → Extras* adds or removes them later. The app turns the file into a database in
+its data folder (a few seconds). It is an ordinary database: games can be added to it, and a newer
+version adds games without touching what is there.
+
+**The opening books.** `scripts/books/openings.json` holds the text and the main lines of each book.
+`scripts/books/make-openings.py` adds what a program can find out: how masters did with each move, what
+Stockfish thinks, and model games, all from the MCD. The result is in `src/data/openings/`, one file per
+book, read only when a book is opened.
 `scripts/databases/make-mcd.py --free` cuts the file from a larger collection, keeping only games
 under a free licence. A bigger, private cut and a database of a whole collection can be built with
 `scripts/databases/build.sh`; they are not part of 4Knights, because most of the available game

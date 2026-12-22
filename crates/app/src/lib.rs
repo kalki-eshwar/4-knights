@@ -150,8 +150,8 @@ struct Builtin {
     name: &'static str,
     about: &'static str,
     license: &'static str,
-    /// Its games ship with the program (and are installed from there); if
-    /// not, it is built from packs the user chooses to download.
+    /// It is made from one file of games, which the user downloads (or which
+    /// comes with the build); if not, from the packs the user chooses.
     bundled: bool,
 }
 
@@ -718,7 +718,11 @@ impl App {
             }
             "database_info" => to_json(self.database_info()?),
             "catalog" => Ok(self.catalog_list()),
-            "catalog_install" => self.catalog_install(&parse::<IdStrArgs>(args)?.id),
+            "catalog_install" => {
+                let a: CatalogInstallArgs = parse(args)?;
+                self.catalog_install(&a.id, a.path.as_deref())
+            }
+            "catalog_remove" => self.catalog_remove(&parse::<IdStrArgs>(args)?.id),
             "catalog_add" => {
                 let a: CatalogAddArgs = parse(args)?;
                 self.catalog_add(&a.id, &a.path)
@@ -1064,6 +1068,12 @@ impl App {
             .iter()
             .find(|b| b.id == id && !b.bundled)
             .ok_or("There is no such database.")?;
+        let _one = lock(&self.installing);
+        self.add_pack(b, path)
+    }
+
+    /// `catalog_add` for a caller that holds `installing`.
+    fn add_pack(&self, b: &Builtin, path: &str) -> Result<Value, String> {
         let (dir, _) = self
             .catalog_paths()
             .ok_or("This database is only available in the app.")?;
@@ -1071,7 +1081,6 @@ impl App {
         if !file.is_file() {
             return Err(format!("{path} is not a file."));
         }
-        let _one = lock(&self.installing);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let folder = dir.join(format!("{}.sqdb", b.id));
         let name = file
@@ -1103,10 +1112,11 @@ impl App {
         Ok(self.catalog_list())
     }
 
-    /// Makes a bundled database from the games that ship with the program.
+    /// Makes a built-in database from its games: the file `path`, which was
+    /// downloaded, or the one that came with this build.
     /// Done in a folder of its own, so the open database is not touched, and
     /// moved into place only when complete.
-    fn catalog_install(&self, id: &str) -> Result<Value, String> {
+    fn catalog_install(&self, id: &str, path: Option<&str>) -> Result<Value, String> {
         let b = BUILTIN_DATABASES
             .iter()
             .find(|b| b.id == id && b.bundled)
@@ -1117,11 +1127,18 @@ impl App {
         let _one = lock(&self.installing);
         let folder = dir.join(format!("{}.sqdb", b.id));
         if folder.join("games.sqlite").is_file() {
-            return Ok(self.catalog_list());
+            // A newer download adds what is new and leaves the rest alone.
+            return match path {
+                Some(p) => self.add_pack(b, p),
+                None => Ok(self.catalog_list()),
+            };
         }
-        let source = bundled.join(format!("{}.pgn.zst", b.id));
+        let source = match path {
+            Some(p) => full_path(p)?,
+            None => bundled.join(format!("{}.pgn.zst", b.id)),
+        };
         if !source.is_file() {
-            return Err(format!("This build does not include the {}.", b.name));
+            return Err(format!("The games of the {} are not here.", b.name));
         }
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let partial = dir.join(format!("{}.sqdb.partial", b.id));
@@ -1152,6 +1169,41 @@ impl App {
                 Err(e)
             }
         }
+    }
+
+    /// Takes a built-in database off this device. It can be got again, but
+    /// games and tags the user added to it are gone.
+    fn catalog_remove(&self, id: &str) -> Result<Value, String> {
+        let b = BUILTIN_DATABASES
+            .iter()
+            .find(|b| b.id == id)
+            .ok_or("There is no such database.")?;
+        let (dir, _) = self
+            .catalog_paths()
+            .ok_or("The built-in databases are only available in the app.")?;
+        let _one = lock(&self.installing);
+        let folder = dir.join(format!("{}.sqdb", b.id));
+        // Held until the folder is gone, so that nothing opens it meanwhile.
+        let open = self.lock_db()?;
+        if open
+            .as_ref()
+            .is_some_and(|db| same_folder(db.dir(), &folder))
+        {
+            return Err(format!(
+                "The {} is open. Open another database first.",
+                b.name
+            ));
+        }
+        if folder.is_dir() {
+            // Renamed first: a folder that is half gone must not look installed.
+            let gone = dir.join(format!("{}.sqdb.removed", b.id));
+            let _ = std::fs::remove_dir_all(&gone);
+            std::fs::rename(&folder, &gone).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(dir.join(format!("{}.json", b.id)));
+            std::fs::remove_dir_all(&gone).map_err(|e| e.to_string())?;
+        }
+        drop(open);
+        Ok(self.catalog_list())
     }
 
     /// Lets analyses run external UCI engines. Not done by default: an engine
@@ -2264,6 +2316,8 @@ done
         // Setting it up again must not throw away what was added.
         app.call("catalog_install", json!({ "id": "mcd" })).unwrap();
         assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 3);
+        // It cannot be taken away while it is open.
+        assert!(app.call("catalog_remove", json!({ "id": "mcd" })).is_err());
         // A database of the user's own works the same.
         let own = root.join("own");
         app.call("open_database", json!({ "path": own, "create": true }))
@@ -2393,6 +2447,52 @@ done
             .unwrap();
         assert_eq!(into_main["games"], 1);
         assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_built_in_database_is_made_from_a_download_and_removed_again() {
+        let root = std::env::temp_dir().join(format!("sq-catalog-get-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let app = App::new();
+        app.set_catalog(root.join("installed"), root.join("none"));
+        let list = app.call("catalog", json!({})).unwrap();
+        assert_eq!(list[0]["available"], false);
+        assert!(app.call("catalog_install", json!({ "id": "mcd" })).is_err());
+        let file = root.join("games.pgn");
+        std::fs::write(&file, "[White \"A\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n").unwrap();
+        let get = json!({ "id": "mcd", "path": file });
+        for _ in 0..2 {
+            let list = app.call("catalog_install", get.clone()).unwrap();
+            assert_eq!(
+                (&list[0]["installed"], &list[0]["games"]),
+                (&json!(true), &json!(1))
+            );
+            let folder = PathBuf::from(list[0]["path"].as_str().unwrap());
+            assert!(folder.is_dir());
+            // A newer download of it adds the games that were not there.
+            let newer = root.join("newer.pgn");
+            std::fs::write(
+                &newer,
+                "[White \"A\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n[White \"B\"]\n\n1. d4 *\n",
+            )
+            .unwrap();
+            let list = app
+                .call("catalog_install", json!({ "id": "mcd", "path": newer }))
+                .unwrap();
+            assert_eq!(list[0]["games"], 2);
+            let list = app.call("catalog_remove", json!({ "id": "mcd" })).unwrap();
+            assert_eq!(
+                (&list[0]["installed"], &list[0]["games"]),
+                (&json!(false), &Value::Null)
+            );
+            assert!(!folder.exists());
+        }
+        // Removing what is not there is no mistake; an unknown name is.
+        assert!(app.call("catalog_remove", json!({ "id": "mcd" })).is_ok());
+        assert!(app.call("catalog_remove", json!({ "id": "../x" })).is_err());
+        assert!(file.is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

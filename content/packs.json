@@ -1,3 +1,13 @@
 {
-  "packs": []
+  "packs": [
+    {
+      "id": "mcd",
+      "name": "Masters Chess Database",
+      "description": "About 200,000 over-the-board games between players rated 2300 or more. Used for the opening tree, the masters' moves and model games. CC BY-SA 4.0, from the Lichess broadcasts.",
+      "kind": "database",
+      "database": "mcd",
+      "version": "2026.12.1",
+      "files": [{ "name": "mcd.pgn.zst", "path": "../../data/mcd/mcd.pgn.zst" }]
+    }
+  ]
 }

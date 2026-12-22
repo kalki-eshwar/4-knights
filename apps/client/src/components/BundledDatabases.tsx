@@ -1,6 +1,5 @@
 // The reference databases of 4Knights.
-//  - The Masters Chess Database comes inside the app; it is set up from there
-//    in the background on first start, or from here.
+//  - The Masters Chess Database is downloaded whole, when the user wants it.
 //  - The Open Chess Database is built from packs the user picks and downloads
 //    (they are listed in the signed content manifest, so they can live in any
 //    object storage): choose what to get, see the size, download.
@@ -22,40 +21,40 @@ export interface CatalogEntry {
   path: string | null;
 }
 
-/** The databases this build has, refreshed while one is still being set up. */
-export function useCatalog(): { list: CatalogEntry[]; reload: () => Promise<void> } {
+/** The databases this build knows, read again whenever something was installed or removed. */
+export function useCatalog(): { list: CatalogEntry[]; ready: boolean; reload: () => Promise<void> } {
   const [list, setList] = useState<CatalogEntry[]>([]);
+  const [ready, setReady] = useState(false);
+  const { installed } = useUpdates();
   const reload = useCallback(async () => {
     try {
       setList(await call<CatalogEntry[]>('catalog'));
     } catch {
       setList([]);
     }
+    setReady(true);
   }, []);
-  const waiting = list.some((e) => e.id === 'mcd' && !e.installed);
   useEffect(() => {
     void reload();
-  }, [reload]);
-  useEffect(() => {
-    if (!waiting) return;
-    const t = setInterval(() => void reload(), 2500);
-    return () => clearInterval(t);
-  }, [waiting, reload]);
-  return { list, reload };
+  }, [reload, installed]);
+  return { list, ready, reload };
 }
 
 export const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
 
 export function BundledDatabases({ shell }: { shell: Shell }) {
   const { list, reload } = useCatalog();
-  const mcd = list.find((e) => e.id === 'mcd' && e.available);
+  const u = useUpdates();
+  const offer = u.content.find((o) => o.kind === 'database' && o.database === 'mcd');
+  const mcd = list.find((e) => e.id === 'mcd' && (e.available || offer));
   const ocd = list.find((e) => e.id === 'ocd');
   const [busy, setBusy] = useState<string | null>(null);
 
   async function install(id: string) {
     setBusy(id);
     try {
-      await call('catalog_install', { id });
+      if (offer && inNativeApp) await installContent(offer);
+      else await call('catalog_install', { id });
       await reload();
     } catch (e) {
       shell.notify((e as Error).message, 'error');
@@ -82,7 +81,9 @@ export function BundledDatabases({ shell }: { shell: Shell }) {
                 ? `${mcd.games ? `${mcd.games.toLocaleString()} games. ` : ''}Open it.`
                 : busy === mcd.id
                   ? 'Setting it up…'
-                  : 'Set it up from the games that came with the app.'}
+                  : offer
+                    ? `Get it: ${mb(offer.size)} to download.`
+                    : 'Set it up from the games that came with the app.'}
             </span>
             <span className="muted small">{mcd.about}</span>
             <span className="muted small">Licence: {mcd.license}.</span>

@@ -1,0 +1,15 @@
+// Used by the builds on GitHub only. Maven Central at times refuses GitHub's
+// machines, so libraries are looked for in Google's copy of it first.
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        maven { url = uri(mirror) }
+        google()
+        gradlePluginPortal()
+    }
+}
+allprojects {
+    buildscript.repositories { maven { url = uri(mirror) } }
+    repositories { maven { url = uri(mirror) } }
+}

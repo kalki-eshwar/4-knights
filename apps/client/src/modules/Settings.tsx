@@ -17,6 +17,7 @@ import { usePhone } from '../shell/usePhone';
 import { ShortcutSettings } from '../components/ShortcutSettings';
 import { checkForUpdates, contentDue, installAppUpdate, installContent, restartApp, setAutoInstall, useUpdates, type Offer } from '../updates';
 import { ExternalLink } from '../components/ExternalLink';
+import { Parts } from '../components/Parts';
 import { EngineList } from './Engines';
 import { Markdown } from '../components/Markdown';
 
@@ -26,7 +27,7 @@ const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ];
 
-type Group = 'appearance' | 'engines' | 'lichess' | 'backup' | 'updates' | 'about';
+type Group = 'appearance' | 'engines' | 'lichess' | 'extras' | 'backup' | 'updates' | 'about';
 
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
@@ -36,6 +37,7 @@ export function Settings({ shell }: { shell: Shell }) {
     { id: 'appearance', label: 'General' },
     { id: 'engines', label: 'Engines' },
     { id: 'lichess', label: 'Lichess' },
+    { id: 'extras', label: 'Extras' },
     { id: 'backup', label: 'Backup' },
     { id: 'updates', label: 'Updates', badge: waiting, hidden: !inNativeApp },
     { id: 'about', label: 'About' },
@@ -58,6 +60,7 @@ export function Settings({ shell }: { shell: Shell }) {
           {group === 'appearance' && <Appearance shell={shell} />}
           {group === 'engines' && <Engines shell={shell} />}
           {group === 'lichess' && <LichessSettings shell={shell} />}
+          {group === 'extras' && <Extras shell={shell} />}
           {group === 'backup' && <BackupSettings shell={shell} />}
           {group === 'updates' && inNativeApp && <Updates />}
           {group === 'about' && <About shell={shell} />}
@@ -76,6 +79,16 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
         {hint && <div className="settings-row-hint">{hint}</div>}
       </div>
       <div className="settings-row-control">{children}</div>
+    </div>
+  );
+}
+
+function Extras({ shell }: { shell: Shell }) {
+  return (
+    <div className="settings-card">
+      <h2>Extras</h2>
+      <p className="muted settings-empty">What is on this device is up to you. Add a part when you want it, and remove it to get the room back.</p>
+      <Parts shell={shell} />
     </div>
   );
 }
@@ -380,7 +393,7 @@ function Engines({ shell }: { shell: Shell }) {
 }
 
 const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
-const KINDS: Record<Offer['kind'], string> = { games: 'Games', book: 'Opening book', engine: 'Engine' };
+const KINDS: Record<Offer['kind'], string> = { games: 'Games', database: 'Database', book: 'Opening book', engine: 'Engine' };
 
 function Updates() {
   const u = useUpdates();
@@ -444,19 +457,20 @@ function Updates() {
         </div>
       )}
 
-      <div className="settings-card">
-        <h2>Downloads</h2>
-        {u.content.length === 0 && (
-          <p className="muted settings-empty">{u.checkedAt ? 'Nothing is published for this device yet.' : 'Check for updates to see what is available.'}</p>
-        )}
-        {u.content.map((o) => (
-          <Row key={o.id} title={o.name} hint={`${KINDS[o.kind]} · ${mb(o.size)} · ${o.version}${o.description ? ` · ${o.description}` : ''}`}>
-            <button className="button" disabled={!!u.busy} onClick={() => void installContent(o).catch(() => undefined)}>
-              {u.busy?.id === o.id ? `Downloading…${percent(o.id)}` : u.installed[o.id] === undefined ? 'Download' : due.has(o.id) ? 'Update' : 'Download again'}
-            </button>
-          </Row>
-        ))}
-      </div>
+      {due.size > 0 && (
+        <div className="settings-card">
+          <h2>Newer versions of your extras</h2>
+          {u.content
+            .filter((o) => due.has(o.id))
+            .map((o) => (
+              <Row key={o.id} title={o.name} hint={`${KINDS[o.kind]} · ${mb(o.size)} · ${o.version}${o.description ? ` · ${o.description}` : ''}`}>
+                <button className="button" disabled={!!u.busy} onClick={() => void installContent(o).catch(() => undefined)}>
+                  {u.busy?.id === o.id ? `Downloading…${percent(o.id)}` : 'Update'}
+                </button>
+              </Row>
+            ))}
+        </div>
+      )}
     </>
   );
 }

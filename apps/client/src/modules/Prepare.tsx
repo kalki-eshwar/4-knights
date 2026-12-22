@@ -2,10 +2,12 @@
 // ready for an opponent), each with where you are and one button to start.
 // Everything else is a line further down.
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { ModuleId, Shell } from '../App';
 import { RIcon, type RName } from '../components/Art';
 import { useRepertoire, type RepLine } from '../repertoire';
+import { doneDrills, DRILLS } from '../shell/endgames';
+import { allLessons, subscribeLessons } from '../shell/mistakes';
 import { showOpponent, askFor, useOpponents } from '../shell/opponents';
 import { setPref } from '../shell/prefs';
 import { chooseTheme, MIX, themeOf, usePuzzles } from '../shell/puzzles';
@@ -15,6 +17,9 @@ const lines = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
 
 export function Prepare({ shell }: { shell: Shell }) {
   const go = (m: ModuleId) => shell.go(m, 'prepare');
+  const mistakes = useSyncExternalStore(subscribeLessons, allLessons);
+  const dueNow = dueLines(mistakes).length;
+  const endgames = doneDrills();
   const train = (mode: 'lines' | 'book') => {
     setPref('trainerMode', mode);
     go('trainer');
@@ -39,9 +44,11 @@ export function Prepare({ shell }: { shell: Shell }) {
         <More
           title="More training"
           items={[
+            ['shield', 'Learn from your mistakes', mistakes.length ? (dueNow ? `${dueNow} to do today` : 'Nothing more is due today') : 'Your own games, and the moves that cost you', () => go('mistakes')],
             ['book', 'Learn an opening from a book', 'Play against the moves the masters chose', () => train('book')],
             ['bolt', 'Guess the move', 'Play through a game and find each move yourself', () => go('replay')],
-            ['flag', 'Endgames', 'The technique that wins and saves games', () => go('endgames')],
+            ['swords', 'Middlegames', 'Typical positions and their plans, played out against the engine', () => go('middlegame')],
+            ['flag', 'Endgames', endgames.size ? `${endgames.size} of ${DRILLS.length} done` : 'The technique that wins and saves games', () => go('endgames')],
           ]}
         />
         <More

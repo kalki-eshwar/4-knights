@@ -96,7 +96,7 @@ const REVIEW = group('Review', page('review'), page('print'));
 const POSITION = group('Position', page('deep'), sm(page('cloud')), sm(page('tablebases')), sm(page('crowd')));
 const OPENINGS = group('Openings', page('repertoire'), page('trainer'), sm(page('books')), sm(page('openings')), sm(page('eco')), sm(act('Build a book', 'plus', 'Make a book from your database', 'buildBook', 'db')));
 const OPPONENT = group('Opponent', page('opponent'), sm(page('players')), sm(page('onlinegames')));
-const TRAINING = group('Training', page('tactics'), sm(page('endgames')), sm(page('replay')));
+const TRAINING = group('Training', page('tactics'), page('mistakes'), sm(page('middlegame')), sm(page('endgames')), sm(page('replay')));
 const DATABASE = [
   group('Databases', page('manager')),
   group('Look up', page('database'), page('browse'), page('motifs'), sm(page('players')), sm(page('tournaments')), sm(page('stats'))),
@@ -157,6 +157,8 @@ function groupsOf(module: ModuleId, section: SectionId | null, now: Now): Ribbon
       return [OPPONENT];
     case 'tactics':
     case 'endgames':
+    case 'mistakes':
+    case 'middlegame':
     case 'replay':
       return [TRAINING, BOARD];
 

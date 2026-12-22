@@ -19,7 +19,8 @@ export interface Offer {
   id: string;
   name: string;
   description: string;
-  kind: 'games' | 'book' | 'engine';
+  /** `database`: one of the built-in databases, whole (the Masters one). */
+  kind: 'games' | 'book' | 'engine' | 'database';
   /** For games: the database it is added to (`ocd`); none means the user's own. */
   database?: string | null;
   version: string;
@@ -78,9 +79,9 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-/** Content that is new, or newer than what is installed. */
+/** Installed content that has a newer version. What was never installed is the user's choice, not an update. */
 export const contentDue = (s: Pick<State, 'content' | 'installed'>): Offer[] =>
-  s.content.filter((o) => s.installed[o.id] !== o.version);
+  s.content.filter((o) => s.installed[o.id] !== undefined && s.installed[o.id] !== o.version);
 
 const message = (e: unknown) => (e instanceof Error ? e.message : typeof e === 'string' ? e : JSON.stringify(e));
 
@@ -115,9 +116,8 @@ export async function checkForUpdates(opts: { automatic?: boolean } = {}): Promi
   set({ checking: false, checkedAt: Date.now(), error: errors.length ? errors.join(' ') : null });
   if (opts.automatic && state.autoInstall) {
     for (const o of contentDue(state)) {
-      // Games change the user's database, so they wait for a click, and so do
-      // things never downloaded: updates only, never first installs.
-      if (o.kind === 'games' || state.installed[o.id] === undefined) continue;
+      // Games change a database, so they wait for a click.
+      if (o.kind === 'games' || o.kind === 'database') continue;
       await installContent(o).catch(() => undefined);
     }
     // The app is installed in the background; the restart is the user's call.
@@ -200,6 +200,13 @@ export async function restartApp(): Promise<void> {
     set({ error: `Restart: ${message(e)}` });
     throw e;
   }
+}
+
+/** A pack was taken off this device: it is on offer again. */
+export function forgetContent(id: string) {
+  const { [id]: _, ...installed } = state.installed;
+  storageSet('sq.content.installed', installed);
+  set({ installed });
 }
 
 export function setAutoInstall(autoInstall: boolean) {

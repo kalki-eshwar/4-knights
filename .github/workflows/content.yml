@@ -9,7 +9,7 @@ name: Content
 on:
   push:
     branches: [main]
-    paths: ["content/**", "apps/client/scripts/content-manifest.mjs", ".github/workflows/content.yml"]
+    paths: ["content/**", "data/mcd/**", "apps/client/scripts/content-manifest.mjs", ".github/workflows/content.yml"]
   workflow_dispatch:
 
 concurrency:

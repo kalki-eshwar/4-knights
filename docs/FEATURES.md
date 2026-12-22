@@ -72,7 +72,7 @@ Please correct this page when something here is wrong or gets built.
 | Feature | 4Knights | Notes |
 | --- | --- | --- |
 | Opening tree and reference games for a position | Yes | |
-| Opening books, and making your own | Yes | |
+| Opening books, and making your own | Yes | *Opening books*: 25 openings to learn, from the Najdorf to the London, with the plans of both sides, main lines, how masters did, what Stockfish thinks, and model games. Practise a line in a click |
 | Repertoire and training it | Yes | Each line comes back when it is due, after longer and longer times |
 | Opening report | Partly | Results, players and games; no suggested plans or critical lines |
 | Player record, openings and rating | Yes | |
@@ -86,7 +86,9 @@ Please correct this page when something here is wrong or gets built.
 | --- | --- | --- |
 | Tactics | Yes | By theme and at your level. Get a ready-made set from 4Knights' own releases (*Puzzles → Get puzzles*) and it needs no internet; fetching from Lichess, the source, is a choice. Also checkmates from your own games |
 | Replay training (guess the move) | Yes | A better move than the one played scores too |
-| Endgame training | Yes | |
+| Endgame training | Yes | 32 endings in five groups, played out against the engine |
+| Middlegame training | Yes | 12 typical structures and plans, from master games: play eight moves and see how you did |
+| Learn from your mistakes | Yes | Finds the mistakes in your own games and brings each back until you get it right |
 | Play against the computer at your level | Yes | |
 
 ## Online, sharing and devices
@@ -108,6 +110,7 @@ Please correct this page when something here is wrong or gets built.
 - It is free software: no price, no subscription, no account, and anyone can read and change the code.
 - The ribbon has only the tools for the page you are on, in named groups.
 - Closing a board, or the app, with moves or notes that are not saved asks what to do with them.
+- You choose what to install: the Masters Chess Database, puzzles and other downloads are asked about at first start, and added or removed under *Settings → Extras*.
 - You choose whether things open in new tabs, and how the app feels (*Settings → General*).
 - One app for Windows, macOS, Linux, Android and iOS.
 - A command-line tool, `sq`, to import, search and export databases from scripts.

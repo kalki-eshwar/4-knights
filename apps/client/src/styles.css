@@ -7091,3 +7091,34 @@ p:has(> .button) { margin-bottom: 8px; }
   .side-stack > .side-toolbar .icon-button { width: 40px; height: 40px; }
   .panel-head .tab, .pane-tabs .tab { min-height: 40px; }
 }
+
+/* Training: progress, themes and plans */
+.drill-progress { display: flex; align-items: center; gap: 10px; }
+.drill-progress progress { flex: 1; min-width: 0; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.theme-grid .card { text-align: left; }
+.plans-title { margin: 0 0 6px; font-size: 13px; }
+.plans { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14px; }
+.trainer-buttons { flex-wrap: wrap; }
+
+/* Opening books */
+.guide-back { align-self: flex-start; font-size: 13px; }
+.guide-line { display: flex; flex-wrap: wrap; gap: 2px; }
+.guide-line button { padding: 3px 6px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.guide-line button:hover { background: var(--surface-2); }
+.guide-line button.active { background: var(--accent); color: var(--accent-text); }
+.guide-moves { width: 100%; }
+.guide-moves tr.active .tree-move { font-weight: 700; }
+.guide-games { list-style: none; margin: 0; padding: 0; }
+.guide-games li { border-top: 1px solid var(--border); }
+.guide-games button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.guide-games button:hover { background: var(--surface-2); }
+.guide-games .tag { margin-left: 8px; }
+
+/* Choosing what to install */
+.parts h3 { margin: 14px 0 4px; font-size: 13px; }
+.parts .part { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.parts .part label { flex: 1; min-width: 0; }
+.parts .part .badge { margin-left: 6px; }
+.parts .part .block { display: block; }
+.parts .part-state { flex: none; text-align: right; }

@@ -26,6 +26,8 @@ import { Books } from './modules/Books';
 import { Deep } from './modules/Deep';
 import { Eco } from './modules/Eco';
 import { Endgames } from './modules/Endgames';
+import { Middlegame } from './modules/Middlegame';
+import { Mistakes } from './modules/Mistakes';
 import { Lichess } from './modules/Lichess';
 import { CloudAnalysis, Crowd, Tablebases } from './modules/Lookups';
 import { Browse } from './modules/Browse';
@@ -61,6 +63,7 @@ import { edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, name
 import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
 import { SaveGames, type SaveReason } from './components/SaveGames';
+import { AskParts, askedParts } from './components/Parts';
 import { loadSaved, save as keepChanges } from './annotations';
 import { notesKey } from './shell/storedGame';
 import { buildPgn } from './shell/pgn';
@@ -228,7 +231,7 @@ export interface Shell {
 /** The number of requests from one screen to another so far. */
 let requests = 0;
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'mistakes', 'middlegame', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
 
 /** What a tab's board shows, as the game on "the board" for the screens that work on it. */
 function lineOfSnapshot(s: Snapshot): Line {
@@ -324,6 +327,7 @@ export default function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [boardPrefs, setBoardPrefs] = useState<BoardPrefs>(loadBoardPrefs);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+  const [askParts] = useState(() => inNativeApp && !askedParts());
   const [paneRequest, setPaneRequest] = useState<{ tab: PaneTab; n: number } | null>(null);
   const [moveRequest, setMoveRequest] = useState<{ ply: number; n: number } | null>(null);
   const [changeRequest, setChangeRequest] = useState<{ change: GameChange; n: number } | null>(null);
@@ -1713,7 +1717,7 @@ export default function App() {
         {open('books') && (
         <section hidden={module !== 'books'} className="module">
           <ErrorBoundary name="books">
-            <Books shell={shell} />
+            <Books shell={shell} active={module === 'books'} />
           </ErrorBoundary>
         </section>
         )}
@@ -1721,6 +1725,20 @@ export default function App() {
         <section hidden={module !== 'eco'} className="module">
           <ErrorBoundary name="eco">
             <Eco shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('mistakes') && (
+        <section hidden={module !== 'mistakes'} className="module">
+          <ErrorBoundary name="my mistakes">
+            <Mistakes shell={shell} active={module === 'mistakes'} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('middlegame') && (
+        <section hidden={module !== 'middlegame'} className="module">
+          <ErrorBoundary name="middlegames">
+            <Middlegame shell={shell} active={module === 'middlegame'} />
           </ErrorBoundary>
         </section>
         )}
@@ -1894,6 +1912,7 @@ export default function App() {
         <ToolsSheet shell={shell} section={section} module={module} groups={ribbon} onClose={() => setToolsOpen(false)} />
       )}
 
+      {askParts && <AskParts shell={shell} />}
       {boardSettingsOpen && (
         <BoardSettings prefs={boardPrefs} onChange={setBoardPrefs} onClose={closeBoardSettings} />
       )}
