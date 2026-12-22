@@ -77,13 +77,15 @@ export function Endgames({ shell, active }: { shell: Shell; active: boolean }) {
 
   async function bestMove() {
     if (!position) return;
+    const mine = run.current;
     setHelped(true);
     try {
       const t = await tablebase(position.fen);
+      if (run.current !== mine) return;
       const best = t.moves[0];
       setTip(best ? `The tablebase plays ${best.san}.` : 'The tablebase has no move here.');
     } catch (e) {
-      setTip((e as Error).message);
+      if (run.current === mine) setTip((e as Error).message);
     }
   }
 
@@ -137,7 +139,7 @@ export function Endgames({ shell, active }: { shell: Shell; active: boolean }) {
         {result ? (
           <div className="trainer-result" role="status">
             <p>
-              <strong>{result}</strong> <span className="muted">{ending ? endingText(ending) : 'The engine could not break through.'}{outcome === 'done' && helped ? ' With help, so it stays on the list.' : ''}</span>
+              <strong>{result}</strong> <span className="muted">{ending ? `${endingText(ending).replace(/\.$/, '')}.` : 'The engine could not break through.'}{outcome === 'done' && helped ? ' With help, so it stays on the list.' : ''}</span>
             </p>
             <button className="button primary" onClick={() => void reset(outcome === 'done' && !helped ? nextDrill(drill.id, done) : drill)}>{outcome === 'done' && !helped ? 'Next endgame' : 'Try again'}</button>
           </div>
@@ -147,7 +149,7 @@ export function Endgames({ shell, active }: { shell: Shell; active: boolean }) {
         <p>
           <button className="button" onClick={() => void reset(drill)}>Start again</button>
           <button className="button" onClick={() => setShowHint(!showHint)}>{showHint ? 'Hide the idea' : 'The idea'}</button>
-          <button className="button" onClick={bestMove} disabled={!position || !!outcome}>Best move</button>
+          <button className="button" onClick={bestMove} disabled={!position || !!outcome || thinking}>Best move</button>
         </p>
         {showHint && <p className="muted">{drill.hint}</p>}
         {tip && <p className="muted small">{tip}</p>}

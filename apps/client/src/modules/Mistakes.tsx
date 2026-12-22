@@ -69,9 +69,10 @@ export function Mistakes({ shell, active }: { shell: Shell; active: boolean }) {
     show(l ?? (early ? (allLessons().find((x) => x.id !== last) ?? null) : null));
   };
 
-  // The first exercise, and the next once new ones were found.
+  // The first exercise, and another once there is one again. A solved one stays until it was read:
+  // a wrong answer to one practised early makes it due at once.
   useEffect(() => {
-    if (active && (!current || over) && due > 0) next();
+    if (active && !current && due > 0) next();
   }, [active, due > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -183,7 +184,7 @@ export function Mistakes({ shell, active }: { shell: Shell; active: boolean }) {
             {over && (
               <div className="trainer-result">
                 <p className="muted">
-                  In the game you played {current.san} ({evalText(current.after)}). With {current.line[0]} it was {evalText(current.before)}.
+                  In the game: {current.san} ({evalText(current.after)}). Better: {current.line[0]} ({evalText(current.before)}).
                 </p>
                 <p className="notation small muted">{current.line.join(' ')}</p>
                 <p className="muted small">{wrong || shown ? 'It comes back today.' : current.due !== undefined ? `It comes back ${whenText(current.due)}.` : ''}</p>

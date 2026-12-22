@@ -8,7 +8,7 @@ import { bookKey, isShown, showBook, useBooks, type Book, type Chapter, type Gui
 import { START_FEN } from '../chess';
 import { Board } from '../components/Board';
 import { loadOpening, OPENING_BOOKS, type OpeningBook } from '../data/openingBooks';
-import { useRepertoire } from '../repertoire';
+import { practiseFirst, useRepertoire } from '../repertoire';
 import { evalText } from '../shell/autoAnnotate';
 import { setPref } from '../shell/prefs';
 import { movesFromSan } from '../shell/sanLine';
@@ -134,15 +134,17 @@ function GuideView({ shell, active, book, onClose }: { shell: Shell; active: boo
     }
   }
 
-  const known = useMemo(() => new Set(rep.lines.filter((l) => l.color === guide.side).map((l) => l.moves.map((m) => m.uci).join(' '))), [rep.lines, guide.side]);
+  const known = useMemo(() => new Map(rep.lines.filter((l) => l.color === guide.side).map((l) => [l.moves.map((m) => m.uci).join(' '), l.id])), [rep.lines, guide.side]);
   const uciOf = (c: Chapter) => [...guide.root, ...c.moves].map((m) => m.uci).join(' ');
 
-  /** Puts chapters in the repertoire, where they come back until they are known. */
+  /** Puts chapters in the repertoire, where they come back until they are known, and starts with the first. */
   async function practise(list: Chapter[]) {
     try {
+      const ids: string[] = [];
       for (const c of list) {
-        if (!known.has(uciOf(c))) rep.add(`${book.name}: ${c.name}`, guide.side, await movesFromSan([...guide.root, ...c.moves].map((m) => m.san)));
+        ids.push(known.get(uciOf(c)) ?? rep.add(`${book.name}: ${c.name}`, guide.side, await movesFromSan([...guide.root, ...c.moves].map((m) => m.san))));
       }
+      if (ids.length) practiseFirst(ids[0]);
       setPref('trainerMode', 'lines');
       shell.go('trainer', 'prepare');
     } catch (e) {
@@ -161,7 +163,8 @@ function GuideView({ shell, active, book, onClose }: { shell: Shell; active: boo
 
   const last = at ? line[at - 1].uci : null;
   const orientation: Color = flipped === (guide.side === 'w') ? 'b' : 'w';
-  // The moves of the chapter stay in the text while another move is looked at.
+  const own = [...guide.root, ...(chapter?.moves ?? [])];
+  const strayed = line.length > 0 && line.some((m, i) => m.uci !== own[i]?.uci);
   const number = (i: number) => (i % 2 === 0 ? `${i / 2 + 1}. ` : i === root ? `${(i + 1) / 2}... ` : '');
   return (
     <div className="page trainer guide">
@@ -203,6 +206,11 @@ function GuideView({ shell, active, book, onClose }: { shell: Shell; active: boo
           <button className="button small" onClick={() => setFlipped(!flipped)}>
             Turn the board
           </button>
+          {strayed && (
+            <button className="button small" onClick={() => void show(chapter)}>
+              Back to the line
+            </button>
+          )}
           <button className="button small" onClick={() => shell.openInAnalysis({ startFen: START_FEN, moves: line, title: chapter ? `${book.name}: ${chapter.name}` : book.name, orientation, cur: at })}>
             Analyse
           </button>
@@ -238,7 +246,7 @@ function GuideView({ shell, active, book, onClose }: { shell: Shell; active: boo
         {chapter ? (
           <>
             <button className="button primary" onClick={() => void practise([chapter])}>
-              {known.has(uciOf(chapter)) ? 'Practise your lines' : 'Practise this line'}
+              Practise this line
             </button>
             {chapter.models.length > 0 && (
               <div>

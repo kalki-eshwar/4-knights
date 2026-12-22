@@ -159,7 +159,7 @@ const BUILTIN_DATABASES: &[Builtin] = &[
     Builtin {
         id: "mcd",
         name: "Masters Chess Database",
-        about: "Over-the-board games between players rated 2300 or more, from the Lichess broadcasts of tournaments.",
+        about: "Games between players rated 2300 or more, from the Lichess broadcasts of tournaments. Some are online or between engines.",
         license: "CC BY-SA 4.0, from the Lichess broadcasts (lichess.org)",
         bundled: true,
     },

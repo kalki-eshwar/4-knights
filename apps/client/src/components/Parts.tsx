@@ -51,18 +51,23 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
   const ticked = picked ?? new Set(first ? parts.filter((p) => p.suggested && !p.installed).map((p) => p.id) : []);
   const chosen = parts.filter((p) => ticked.has(p.id) && (!p.installed || p.update));
   const total = chosen.reduce((n, p) => n + p.size, 0);
+  // Also what was begun before this list was opened again.
+  const busy = working !== null || u.busy !== null || making !== null;
 
   async function install() {
     setFailed(null);
     setPicked(ticked);
+    const got: string[] = [];
     try {
       for (const p of chosen) {
         setWorking(p.id);
         if (p.set) {
           if ((await installPuzzles(p.set)) === null) break;
         } else if (p.offer) await installContent(p.offer);
+        got.push(p.name);
         setPicked((s) => new Set([...(s ?? [])].filter((id) => id !== p.id)));
       }
+      if (got.length) shell.notify(`Installed: ${got.join(', ')}`, 'info');
       onDone?.();
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e));
@@ -88,7 +93,7 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
   }
 
   const doing = (p: Part): string | null => {
-    if (working !== p.id) return null;
+    if (working !== p.id && u.busy?.id !== p.id && !(p.set && making?.of === p.set.puzzles)) return null;
     if (p.set) return making?.of ? `${Math.round((making.done / making.of) * 100)}%` : 'Starting…';
     const at = u.busy?.id === p.id ? u.busy.progress : null;
     return at === null ? 'Downloading…' : at < 1 ? `Downloading… ${Math.round(at * 100)}%` : 'Setting it up…';
@@ -110,7 +115,7 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
                     <input
                       type="checkbox"
                       checked={(p.installed && !p.update) || ticked.has(p.id)}
-                      disabled={(p.installed && !p.update) || !!working}
+                      disabled={(p.installed && !p.update) || busy}
                       onChange={() => setPicked(pick(parts, ticked, p.id))}
                     />
                     <span>
@@ -140,7 +145,7 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
                     </span>
                   ) : (
                     p.removable && (
-                      <button className="button small ghost part-state" disabled={!!working} onClick={() => setRemoving(p.id)}>
+                      <button className="button small ghost part-state" disabled={busy} onClick={() => setRemoving(p.id)}>
                         Remove…
                       </button>
                     )
@@ -172,11 +177,11 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
         <span className="muted small">{chosen.length ? `${chosen.length} chosen · ${mb(total)} to download` : 'Tick what you want on this device.'}</span>
         <div className="trainer-buttons">
           {first && (
-            <button className="button ghost" onClick={onDone} disabled={!!working}>
+            <button className="button ghost" onClick={onDone} disabled={busy}>
               Not now
             </button>
           )}
-          <button className="button primary" disabled={!chosen.length || !!working} onClick={() => void install()}>
+          <button className="button primary" disabled={!chosen.length || busy} onClick={() => void install()}>
             {working ? 'Installing…' : 'Install'}
           </button>
         </div>

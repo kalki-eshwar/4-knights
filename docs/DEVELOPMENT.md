@@ -61,8 +61,9 @@ engine can report up to five candidate lines. Phones cannot run other programs, 
 does not offer this, because it would let anything that can reach its port start a program.
 The Stockfish inside is not such a program, so it works everywhere.
 
-**The Masters Chess Database (MCD).** A download of 202,729 over-the-board games between players
-rated 2300 or more, taken from the Lichess tournament broadcasts (CC BY-SA 4.0; see `NOTICE.md`). The
+**The Masters Chess Database (MCD).** A download of 202,729 games between players rated
+2300 or more, taken from the Lichess tournament broadcasts, which include some online and engine
+events (CC BY-SA 4.0; see `NOTICE.md`). The
 games are in `data/mcd/mcd.pgn.zst` (38 MB), which the Content workflow publishes (see
 `content/README.md`). They are not in the installer: the app asks at first start which extras to
 install, and *Settings → Extras* adds or removes them later. The app turns the file into a database in

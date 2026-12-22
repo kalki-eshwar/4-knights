@@ -42,8 +42,9 @@ for other people, the AGPL asks you to offer them your modified source.
   version 3; it comes from https://tests.stockfishchess.org/nns and
   https://github.com/official-stockfish/networks.
 - **Masters Chess Database (MCD)**, the games in `data/mcd/mcd.pgn.zst`, which
-  the app can download: 202,729 over-the-board games between players rated 2300 or
-  more, from the broadcasts of tournaments on Lichess (https://lichess.org/broadcast).
+  the app can download: 202,729 games between players rated 2300 or more,
+  some of them online or between engines, from the broadcasts of tournaments on
+  Lichess (https://lichess.org/broadcast).
   They are licensed under the Creative Commons Attribution-ShareAlike 4.0
   International licence (https://creativecommons.org/licenses/by-sa/4.0/);
   every game keeps its `Source`, `License` and `URL` tags. If you share the

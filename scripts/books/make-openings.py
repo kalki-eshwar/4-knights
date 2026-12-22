@@ -139,6 +139,31 @@ def score(m):
     return round(100 * (m["white_wins"] + m["draws"] / 2) / n) if n else None
 
 
+def parting(c, chapters, before):
+    """The move, counted from 0, that makes a chapter what it is; its games are counted there.
+
+    It is where the chapter leaves all the others, or the last move its name gives
+    with a number, such as 4...Bb4. `before` moves come ahead of the chapters."""
+    ucis = [m["uci"] for m in c["moves"]]
+    at = 0
+    for o in chapters:
+        if o is not c:
+            same = 0
+            for x, y in zip(ucis, (m["uci"] for m in o["moves"])):
+                if x != y:
+                    break
+                same += 1
+            at = max(at, same)
+    name, last = bare(c["name"]) + " ", ""
+    for i, m in enumerate(c["moves"]):
+        number, white, san = (before + i) // 2 + 1, (before + i) % 2 == 0, bare(m["san"])
+        forms = [f"{number}.{san} "] if white else [f"{number}...{san} ", f"{number}.{last} {san} "]
+        if any(x in name for x in forms):
+            at = max(at, i)
+        last = san
+    return min(at, len(ucis) - 1)
+
+
 def make(maker, b, check):
     root, at = maker.line(START, b["root"], b["name"])
     chapters, must = [], {}
@@ -214,7 +239,7 @@ def make(maker, b, check):
                 "name": c["name"],
                 "note": c["note"],
                 "moves": c["moves"],
-                "games": c["reached"][min(len(c["reached"]) - 1, 1)][1],
+                "games": c["reached"][parting(c, chapters, len(root))][1],
                 "eval": maker.evaluate(c["end"]),
                 "models": maker.models(deep[-1]),
             }

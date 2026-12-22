@@ -31,6 +31,12 @@ describe('the opening books', () => {
         // A main line does not lose: an engine score far off means a wrong move or a wrong sign.
         assert.ok(c.eval !== null && Math.abs(c.eval) < 150, `${c.name}: ${c.eval}`);
       }
+      // Each chapter counts its own games, not those of the position it shares with others.
+      const start = positions[Object.keys(positions)[0]].reduce((n, m) => n + m.games, 0);
+      const counts = guide.chapters.map((c) => c.games);
+      // Two small ones can be equal by chance.
+      assert.ok(new Set(counts).size >= counts.length - 1, `the same count again and again: ${counts.join(' ')}`);
+      assert.ok(counts.every((n) => n > 0 && n < start), counts.join(' '));
       for (const [k, moves] of Object.entries(positions)) {
         assert.equal(bookKey(`${k} 0 1`), k);
         for (const m of moves) assert.ok(m.weight >= 0 && m.weight <= 100 && (m.score == null || (m.score >= 0 && m.score <= 100)));

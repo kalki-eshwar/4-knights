@@ -2289,6 +2289,11 @@ tbody tr:hover td {
   font-weight: 600;
 }
 
+/* A long text beside it must not squeeze the box. */
+.toggle-row input[type='checkbox'] {
+  flex: none;
+}
+
 .toggle-row {
   display: flex;
   align-items: center;

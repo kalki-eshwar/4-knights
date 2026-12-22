@@ -7,7 +7,7 @@ import type { Shell } from '../App';
 import { call } from '../api';
 import { Board } from '../components/Board';
 import { START_FEN } from '../chess';
-import { useRepertoire, writeMoves, type RepLine } from '../repertoire';
+import { takeWanted, useRepertoire, writeMoves, type RepLine } from '../repertoire';
 import { attempt, newDrill, prompt, reply, reveal } from '../shell/practise';
 import { setPref, usePref } from '../shell/prefs';
 import { dueLines, nextDue, nextTime, whenText } from '../shell/schedule';
@@ -56,9 +56,9 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
   const left = dueLines(pool).length;
   const later = nextTime(pool);
 
-  function next(further = ahead) {
+  function next(further = ahead, first: RepLine | null = null) {
     window.clearTimeout(timer.current);
-    let pick: RepLine | null = nextDue(pool, currentId);
+    let pick: RepLine | null = first ?? nextDue(pool, currentId);
     if (!pick && further) {
       // Ahead of time: the lines known least come up most.
       const others = pool.length > 1 ? pool.filter((l) => l.id !== currentId) : pool;
@@ -74,6 +74,15 @@ function LineTrainer({ shell, active, modeSwitch }: { shell: Shell; active: bool
   // A line when the screen is shown, the side is changed or lines were added; a line half played stays.
   const asked = useRef(filter);
   useEffect(() => {
+    const first = active ? takeWanted() : null;
+    if (first) {
+      // One that was asked for comes at once, whichever side is chosen here.
+      const side = filter === 'all' || filter === first.color ? filter : 'all';
+      setFilter(side);
+      next(ahead, first);
+      asked.current = side;
+      return () => window.clearTimeout(timer.current);
+    }
     if (active && (!current || done || asked.current !== filter)) next();
     asked.current = filter;
     return () => window.clearTimeout(timer.current);

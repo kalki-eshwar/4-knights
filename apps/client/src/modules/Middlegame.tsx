@@ -27,6 +27,9 @@ interface Start {
   said: string;
 }
 
+/** A position is offered while neither side is further ahead than this (centipawns). */
+const OPEN_GAME = 150;
+
 interface Outcome {
   verdict: Verdict;
   before: number;
@@ -77,15 +80,20 @@ export function Middlegame({ shell, active }: { shell: Shell; active: boolean })
           const total = await countGames(args);
           if (id !== run.current) return;
           if (!total) continue;
-          for (let i = 0; i < 6; i++) {
+          for (let i = 0; i < 10; i++) {
             const page = await call<SearchReport>('search_games', { ...args, offset: Math.floor(Math.random() * Math.min(total, 5000)), limit: 1 });
-            if (!page.games.length) continue;
+            // Some tournaments are between engines, which are rated far higher than people.
+            if (!page.games.length || Math.max(page.games[0].white_elo ?? 0, page.games[0].black_elo ?? 0) > 2900) continue;
             const [g, at] = await Promise.all([call<GameJson>('load_game', { id: page.games[0].id }), call<{ ply: number | null }>('pattern_at', { id: page.games[0].id, pattern: t.spec })]);
             if (id !== run.current) return;
             const line = lineOfGame(g);
             const ply = at.ply === null ? null : quietPly(line.moves.map((m) => m.san), at.ply, t.spec.lasting);
             if (ply === null) continue;
             const fen = line.moves[ply - 1].fen;
+            // Something to play for on both sides: not one that is won already.
+            const a = await inTurn(() => call<Analysis>('analyse', { fen, ms: 250, ...externalArgs(engine, 1) }));
+            if (id !== run.current) return;
+            if (Math.abs(scoreCp(a.cp, a.mate, fen)) > OPEN_GAME) continue;
             await begin({ theme: t, fen, side: side ?? turnOf(fen), game: { ...line, cur: ply }, said: `${g.header.white} – ${g.header.black}${/^\d{4}/.test(g.header.date) ? `, ${g.header.date.slice(0, 4)}` : ''}` });
             return;
           }
@@ -98,7 +106,8 @@ export function Middlegame({ shell, active }: { shell: Shell; active: boolean })
     } catch (e) {
       if (id === run.current) fail(e);
     } finally {
-      setLooking(false);
+      // `begin` counts one up; anything more is another search, or the way back.
+      if (run.current <= id + 1) setLooking(false);
     }
   }
 
@@ -130,11 +139,15 @@ export function Middlegame({ shell, active }: { shell: Shell; active: boolean })
   useEffect(() => {
     if (!active || !start || over || !position || position.fen !== fen || turnOf(fen) === start.side) return;
     const id = run.current;
+    // Asked again when the screen comes back: the answer to the first one must not be played too.
+    let on = true;
+    const here = () => on && id === run.current;
     setThinking(true);
     call<PlayResult>('bot_move', { start_fen: start.fen, moves: moves.map((m) => m.uci), level })
-      .then((r) => (id === run.current ? step([...moves, { uci: r.uci, san: r.san, fen: r.position.fen }], id) : null))
-      .catch((e) => id === run.current && fail(e))
-      .finally(() => id === run.current && setThinking(false));
+      .then((r) => (here() ? step([...moves, { uci: r.uci, san: r.san, fen: r.position.fen }], id) : null))
+      .catch((e) => here() && fail(e))
+      .finally(() => here() && setThinking(false));
+    return () => void (on = false);
   }, [position, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Eight moves played, or the game over: how did it go?
@@ -161,6 +174,21 @@ export function Middlegame({ shell, active }: { shell: Shell; active: boolean })
         <h1>Middlegames</h1>
         <p className="lead">Pick a structure. You get a position from a strong player’s game, {TRY_MOVES} moves to play it against the engine, and then how it went.</p>
         {!shell.db && <p className="muted">Open a database, such as the Masters one, for a new position every time. Without it each structure has one.</p>}
+        {looking && theme && (
+          <p className="muted" role="status">
+            Looking for a position: {theme.name}. This takes longer in a big database.{' '}
+            <button
+              className="link"
+              onClick={() => {
+                run.current++;
+                setLooking(false);
+                setTheme(null);
+              }}
+            >
+              Stop
+            </button>
+          </p>
+        )}
         <div className="theme-grid">
           {THEMES.map((t) => (
             <button key={t.id} className="card action" onClick={() => void find(t)} disabled={looking}>
