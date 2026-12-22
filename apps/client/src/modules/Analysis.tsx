@@ -12,14 +12,17 @@ import { DEFAULT_SIDE, setLayout, shownPanes, usePaneLayout, withSideWidth } fro
 import { Splitter } from '../components/Splitter';
 import { setPref, usePref } from '../shell/prefs';
 import { stepIndex, stepRoundIndex, type GameList, type RoundList, type Snapshot } from '../shell/tabs';
-import type { Shell } from '../App';
+import type { ChangedGame, RenamedGames, Shell } from '../App';
 import { call, inMobileApp } from '../api';
 import { bookKey, useBooks } from '../books';
-import { loadSaved, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
+import { notesIn, save, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
 import { STOCKFISH, engineUsable, externalArgs, stepMs, useEngines } from '../engines';
 import { evalText, moveLabel, START_FEN, storageGet, storageSet, turnOf, whiteShare } from '../chess';
 import { Board, EvalBar } from '../components/Board';
 import { EngineStats } from '../components/EngineSettings';
+import { GameDetails } from '../components/GameDetails';
+import { MarkGames } from '../components/MarkGames';
+import { starText } from '../shell/marks';
 import { Icon } from '../components/Icon';
 import { RIcon } from '../components/Art';
 import { PlayAsDialog } from '../components/PlayAsDialog';
@@ -29,7 +32,6 @@ import { Notation, NoteEditor } from '../components/Notation';
 import { endingText, positionEnding } from '../game/ending';
 import {
   addMove,
-  fromMoves,
   isMain,
   keyOf,
   lineThrough,
@@ -38,19 +40,25 @@ import {
   pathTo,
   promote,
   remove,
-  sameMain,
   type GTree,
 } from '../shell/gametree';
 import { buildTreePgn } from '../shell/pgn';
+import { emptyHistory, record, redo, undo, type BoardState } from '../shell/history';
+import { nameOf } from '../shell/databases';
+import { nodeAfter, notesKey, openLine, originOf, sameGame } from '../shell/storedGame';
+import { bindings, showCombo } from '../shortcuts';
 import type {
   Analysis as AnalysisJson,
   Color,
+  GameJson,
+  GameUpdated,
   Line,
   PlayResult,
   PositionJson,
   SearchReport,
   TreeJson,
 } from '../types';
+import { placeText } from '../shell/place';
 
 interface Props {
   shell: Shell;
@@ -64,27 +72,27 @@ interface Props {
   round?: RoundList;
   onMoveInRound: (to: { delta?: number; index?: number; roundId?: string }) => void;
   /** Tells the shell what the tab shows now (for its preview, and for the next start). */
+  /** The board as it was last seen, for a screen that starts again after a failure: `line` is only what the tab opened with. */
+  resume?: Line;
   onSnapshot: (s: Snapshot) => void;
+  /** Closes the tab. */
+  onClose: () => void;
 }
 
 /** The game a line opens as: its tree and notes (kept ones for a database game), the move to show, the side at the bottom. */
-function seedGame(line: Line, dbPath: string | undefined) {
-  const preset = line.imported;
-  let tree = preset?.tree ?? fromMoves(line.moves);
-  let notes: Notes = preset?.notes ?? {};
-  const key = !preset && line.header?.id && dbPath ? `${dbPath}#${line.header.id}` : null;
-  const kept = key ? loadSaved(key) : null;
-  if (kept && sameMain(kept.tree, tree)) {
-    tree = kept.tree;
-    notes = kept.notes;
-  }
+function seedGame(line: Line) {
+  const { tree, notes, base, origin, changed } = openLine(line);
   // A restored tab names the node; a game opened at a position names the half-move.
   const at = line.cur ?? 0;
-  const cur = at <= 0 ? 0 : preset ? (at < tree.nodes.length ? at : 0) : (mainline(tree)[at - 1] ?? 0);
+  const cur = at <= 0 ? 0 : line.imported ? (at < tree.nodes.length ? at : 0) : nodeAfter(tree, line.moves.slice(0, at));
   return {
     startFen: line.startFen,
     game: { tree, cur } as Game,
     notes,
+    base,
+    changed,
+    /** Which database game this is, for keeping its notes. */
+    from: { dbPath: line.dbPath, origin },
     header: line.header,
     title: line.title,
     orientation: line.orientation ?? (turnOf(line.startFen) === 'b' && !line.header ? ('b' as Color) : ('w' as Color)),
@@ -97,13 +105,14 @@ interface Game {
   cur: number;
 }
 
-export function Analysis({ shell, line, version, active, list, onStepList, round, onMoveInRound, onSnapshot }: Props) {
-  const [seed] = useState(() => seedGame(line, shell.db?.path));
+export function Analysis({ shell, line, resume, version, active, list, onStepList, round, onMoveInRound, onSnapshot, onClose }: Props) {
+  const [seed] = useState(() => seedGame(resume ?? line));
   const [startFen, setStartFen] = useState(seed.startFen);
   const [game, setGame] = useState<Game>(seed.game);
   const { tree, cur } = game;
   const [notes, setNotes] = useState<Notes>(seed.notes);
   const [header, setHeader] = useState(seed.header);
+  const [from, setFrom] = useState(seed.from);
   const [title, setTitle] = useState(seed.title);
   const [orientation, setOrientation] = useState<Color>(seed.orientation);
   const [position, setPosition] = useState<PositionJson | null>(null);
@@ -125,6 +134,10 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
   const [showSettings, setShowSettings] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [askPlay, setAskPlay] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [marking, setMarking] = useState(false);
+  /** A database game changed here: its changes are on this device only, until they are saved. */
+  const [unsaved, setUnsaved] = useState(seed.changed);
   const [found, setFound] = useState<{ fen: string; path: string; filtersKey: string; report: SearchReport | null; error?: string } | null>(null);
   const foundSeq = useRef(0);
   const library = useBooks();
@@ -155,6 +168,25 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
     if (paneRequest.tab === 'database') setDbView('games');
     reveal(paneRequest.tab);
   }, [paneRequest, active]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A move another screen asked for ("show this mistake").
+  const movedTo = useRef(shell.moveRequest?.n ?? 0);
+  const moveRequest = shell.moveRequest;
+  useEffect(() => {
+    if (!moveRequest || moveRequest.n === movedTo.current) return;
+    movedTo.current = moveRequest.n;
+    if (active) setGame((g) => ({ ...g, cur: moveRequest.ply === 0 ? 0 : (mainline(g.tree)[moveRequest.ply - 1] ?? g.cur) }));
+  }, [moveRequest, active]);
+  // A change another screen asked for ("annotate the game").
+  const changed = useRef(shell.changeRequest?.n ?? 0);
+  const changeRequest = shell.changeRequest;
+  useEffect(() => {
+    if (!changeRequest || changeRequest.n === changed.current) return;
+    changed.current = changeRequest.n;
+    if (!active) return;
+    const r = changeRequest.change({ tree, notes });
+    setGame((g) => ({ tree: r.tree, cur: g.cur }));
+    setNotes(r.notes);
+  }, [changeRequest, active]); // eslint-disable-line react-hooks/exhaustive-deps
   const [bookName, setBookName] = useState<string | null>(null);
 
   // The line shown: the way to the current move, then on along main moves.
@@ -163,11 +195,55 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
   const ply = useMemo(() => pathTo(tree, cur).length, [tree, cur]);
   const mainMoves = useMemo(() => movesOf(tree, mainline(tree)), [tree]);
 
-  /** The saved annotations of a database game, if the game is the same one. */
-  const savedKey = header?.id && shell.db ? `${shell.db.path}#${header.id}` : null;
+  // Notes are kept under the database the game was opened from, which need
+  // not be the one that is open now.
+  const savedKey = notesKey(from.dbPath, header?.id);
+  /** The game as it was opened: nothing is kept until something is changed. */
+  const opening = useRef({ tree: seed.game.tree, notes: seed.notes, base: seed.base, changed: false });
 
-  function openLine(l: Line) {
-    const n = seedGame(l, shell.db?.path);
+  // Undo and redo. `last` is the game as last seen here: when the moves or
+  // notes differ from it, the user changed them.
+  const history = useRef(emptyHistory());
+  const last = useRef<BoardState>({ tree, cur, notes });
+  const [canUndo, setCanUndo] = useState(false);
+  useEffect(() => {
+    const before = last.current;
+    const now = { tree, cur, notes };
+    last.current = now;
+    if (before.tree === tree && before.notes === notes) return;
+    history.current = record(history.current, before, now);
+    setCanUndo(true);
+  }, [tree, cur, notes]);
+  function stepHistory(step: typeof undo): boolean {
+    const r = step(history.current, { tree, cur, notes });
+    if (!r) return false;
+    history.current = r.history;
+    last.current = r.state;
+    setGame({ tree: r.state.tree, cur: r.state.cur });
+    setNotes(r.state.notes);
+    setCanUndo(r.history.past.length > 0);
+    return true;
+  }
+
+  /** Deletes the move on the board and those after it, with their notes, and says how to get them back. */
+  function deleteFromHere() {
+    if (cur === 0) return;
+    const r = remove(tree, cur);
+    setGame({ tree: r.tree, cur: r.at });
+    setNotes(notesIn(r.tree, notes));
+    const gone = tree.nodes.length - r.tree.nodes.length;
+    const key = bindings()['notation.undo'][0];
+    if (gone > 1) shell.notify(`${gone} moves deleted. ${key && !inMobileApp ? `Press ${showCombo(key)} or Undo` : 'Press Undo'} to get them back.`, 'info');
+  }
+
+  function showLine(l: Line) {
+    const n = seedGame(l);
+    opening.current = { tree: n.game.tree, notes: n.notes, base: n.base, changed: false };
+    history.current = emptyHistory();
+    last.current = { tree: n.game.tree, cur: n.game.cur, notes: n.notes };
+    setCanUndo(false);
+    setUnsaved(n.changed);
+    setFrom(n.from);
     setStartFen(n.startFen);
     setGame(n.game);
     setNotes(n.notes);
@@ -176,24 +252,90 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
     setOrientation(n.orientation);
   }
 
-  // A game or line replaced in this tab (the next game of a list) replaces the board.
-  // The first run is the tab opening: its state was made from the line already.
-  const opened = useRef(true);
+  // A game or line replaced in this tab (the next game of a list) replaces
+  // the board. Only a new version is one: `line` is also another object when
+  // the folder of its database was renamed, and what was changed on the board
+  // since it opened must stay then.
+  const shownVersion = useRef(version);
   useEffect(() => {
-    if (opened.current) {
-      opened.current = false;
-      return;
-    }
-    if (version === 0) return;
-    openLine(line);
-  }, [version, line]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (shownVersion.current === version) return;
+    shownVersion.current = version;
+    showLine(line);
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Variations and notes on a database game are kept for next time.
+  // The folder of the game's database was renamed.
+  useEffect(() => setFrom((f) => (f.dbPath === line.dbPath ? f : { ...f, dbPath: line.dbPath })), [line.dbPath]);
+  // The game was changed in its database, from here or from a list.
   useEffect(() => {
-    if (!savedKey) return;
-    const plain = tree.nodes.every((n) => n.children.length <= 1) && Object.keys(notes).length === 0;
-    save(savedKey, plain ? null : { tree, notes });
-  }, [savedKey, tree, notes]);
+    const on = (e: Event) => {
+      const { oldId, game: g } = (e as CustomEvent<ChangedGame>).detail;
+      if (g.db_path === from.dbPath && g.header.id === oldId && oldId === header?.id) setHeader(g.header);
+    };
+    // Players were renamed: the board takes the new names, or saving would bring the old ones back.
+    const renamed = (e: Event) => {
+      const { path, ids } = (e as CustomEvent<RenamedGames>).detail;
+      if (path !== from.dbPath || !header || !ids.has(header.id)) return;
+      const id = header.id;
+      call<GameJson>('load_game', { id })
+        .then((g) => {
+          if (g.db_path === path) setHeader((h) => (h?.id === id ? { ...h, white: g.header.white, black: g.header.black, event: g.header.event, site: g.header.site, stars: g.header.stars, labels: g.header.labels } : h));
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('sq-game-changed', on);
+    window.addEventListener('sq-players-renamed', renamed);
+    return () => {
+      window.removeEventListener('sq-game-changed', on);
+      window.removeEventListener('sq-players-renamed', renamed);
+    };
+  }, [from.dbPath, header?.id]);
+
+  /** Writes the game as it is on the board over the one in its database. */
+  const saving = useRef(false);
+  async function saveChanges() {
+    const path = from.dbPath;
+    if (!savedKey || !path || !header || saving.current) return;
+    saving.current = true;
+    const id = header.id;
+    try {
+      const r = await call<GameUpdated>('update_game', { path, id, origin: from.origin ?? originOf(startFen, mainMoves), pgn });
+      const g = r.game;
+      const origin = originOf(g.start_fen, g.moves);
+      const key = notesKey(path, g.header.id)!;
+      // What was changed while it was being saved is still to be saved.
+      const now = last.current;
+      const more = !sameGame(now, { tree, notes });
+      save(savedKey, null);
+      if (more) save(key, { tree: now.tree, notes: now.notes, origin });
+      opening.current = { tree: now.tree, notes: now.notes, base: { tree, notes }, changed: more };
+      setUnsaved(more);
+      setHeader(g.header);
+      setFrom({ dbPath: path, origin });
+      shell.gameChanged(id, r);
+      shell.notify(`Saved to ${r.database.named ? r.database.name : databaseName}`, 'success');
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  const knownDb = shell.known.find((d) => d.path === from.dbPath);
+  const databaseName = knownDb ? nameOf(knownDb) : 'the database';
+
+  // Changes to a database game are kept for next time. Only opening a game
+  // never writes, so it cannot take away what was kept.
+  const toldFull = useRef(false);
+  useEffect(() => {
+    const o = opening.current;
+    if (!savedKey || (!o.changed && o.tree === tree && o.notes === notes)) return;
+    o.changed = true;
+    const asStored = !!o.base && sameGame(o.base, { tree, notes });
+    setUnsaved(!asStored);
+    if (save(savedKey, asStored ? null : { tree, notes, origin: from.origin }) || toldFull.current) return;
+    toldFull.current = true;
+    shell.notify('This device has no room left to keep your changes to this game. Save them to the database to keep them.', 'error');
+  }, [savedKey, tree, notes, from.origin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fen = cur === 0 ? startFen : tree.nodes[cur].move!.fen;
   const here = keyOf(tree, cur);
@@ -205,8 +347,10 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
   snapshotTo.current = onSnapshot;
   const plies = useMemo(() => mainline(tree).length, [tree]);
   useEffect(() => {
-    snapshotTo.current({ startFen, tree, notes, cur, fen, plies, header, title, orientation });
-  }, [startFen, tree, notes, cur, fen, plies, header, title, orientation]);
+    // Changes to a database game are kept with it; any others are only here.
+    const own = !savedKey && (tree !== opening.current.tree || notes !== opening.current.notes);
+    snapshotTo.current({ startFen, tree, notes, cur, fen, plies, header, title, orientation, dbPath: from.dbPath, origin: from.origin, own });
+  }, [startFen, tree, notes, cur, fen, plies, header, title, orientation, from]);
   const shownFen = useRef(fen);
   const shownCur = useRef(cur);
   shownFen.current = fen;
@@ -257,8 +401,8 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
   const pgn = useMemo(() => buildTreePgn({ header, startFen, tree, notes }), [header, startFen, tree, notes]);
   const setBoardLine = shell.setBoardLine;
   useEffect(() => {
-    if (active) setBoardLine({ startFen, moves: mainMoves, header, title, pgn });
-  }, [active, startFen, mainMoves, header, title, pgn, setBoardLine]);
+    if (active) setBoardLine({ startFen, moves: mainMoves, header, title, pgn, imported: { tree, notes }, dbPath: from.dbPath, origin: from.origin });
+  }, [active, startFen, mainMoves, header, title, pgn, tree, notes, from, setBoardLine]);
 
   const setBoardFen = shell.setBoardFen;
   useEffect(() => {
@@ -415,6 +559,8 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
         return setOrientation((o) => (o === 'w' ? 'b' : 'w')), true;
       case 'board.new':
         return newBoard(), true;
+      case 'game.update':
+        return unsaved && savedKey ? (void saveChanges(), true) : false;
       case 'board.playHere':
         return setAskPlay(true), true;
       case 'engine.toggle':
@@ -424,11 +570,12 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
         return annotate ? (reveal('notation'), setPen((v) => !v), true) : false;
       case 'notation.view':
         return setPref('notationView', notationView === 'moves' ? 'sheet' : 'moves'), true;
-      case 'notation.delete': {
-        if (cur === 0) return true;
-        const r = remove(tree, cur);
-        return setGame({ tree: r.tree, cur: r.at }), true;
-      }
+      case 'notation.delete':
+        return deleteFromHere(), true;
+      case 'notation.undo':
+        return stepHistory(undo);
+      case 'notation.redo':
+        return stepHistory(redo);
       case 'notation.promote': {
         const t = cur === 0 ? null : promote(tree, cur);
         if (t) setGame({ tree: t, cur });
@@ -464,7 +611,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
     return () => window.removeEventListener('sq-action', on);
   }, [active]);
 
-  /** A new board opens in a tab of its own, so the game here is not lost. */
+  /** An empty board: in place of the game here when that is kept elsewhere, else in a tab of its own. */
   function newBoard() {
     shell.openInAnalysis({ startFen: START_FEN, moves: [] });
   }
@@ -492,7 +639,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
   const treeData = dbTree?.fen === fen && dbTree.path === shell.db?.path ? dbTree.data : null;
   const treeLoading = !!shell.db && !(dbTree?.fen === fen && dbTree.path === shell.db.path);
 
-  /** Opens a game found for this position in a tab of its own, at the move that reached it. The tab steps through the games found. */
+  /** Opens a game found for this position, at the move that reached it. The tab steps through the games found. */
   function openFound(id: number) {
     void shell.openGameFrom(id, { query: { fen, ...filterQuery(filters) }, fen, label: filtersActive(filters) ? 'Games reaching this position, filtered' : 'Games reaching this position' });
   }
@@ -618,15 +765,50 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
                           {header.black_elo ? <span className="muted">{header.black_elo}</span> : null}
                         </span>
                       </div>
-                      <span className="muted small">
-                        {[header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco]
-                          .filter((x) => x && !/^[?.\s]*$/.test(x))
-                          .join(' · ')}
-                      </span>
                     </>
                   ) : (
                     <strong>{title ?? 'Analysis board'}</strong>
                   )}
+                  <div className="game-title-row">
+                    {header && (
+                      <span className="muted small">
+                        {[header.event, placeText(header.site), header.date, header.round && `Round ${header.round}`, header.eco]
+                          .filter((x) => x && !/^[?.\s]*$/.test(x))
+                          .join(' · ')}
+                      </span>
+                    )}
+                    {header && (header.stars || header.labels?.length) ? (
+                      <span className="game-marks">
+                        {header.stars ? <span className="stars" aria-label={`${header.stars} of 5 stars`}>{starText(header.stars)}</span> : null}
+                        {header.labels?.map((l) => (
+                          <button key={l} className="tag" onClick={() => shell.showGames({ label: l })} title="Show the games with this tag">
+                            {l}
+                          </button>
+                        ))}
+                      </span>
+                    ) : null}
+                    {(savedKey || mainMoves.length > 0) && (
+                      <div className="game-title-actions">
+                        <button className="button ghost small" onClick={() => setEditingDetails(true)} aria-haspopup="dialog" title="Change the players, event, date or result">
+                          Edit details…
+                        </button>
+                        {savedKey && (
+                          <button className="button ghost small" onClick={() => setMarking(true)} aria-haspopup="dialog" title="Give the game stars and tags of your own">
+                            Stars and tags…
+                          </button>
+                        )}
+                        {savedKey && (
+                          <button
+                            className="button ghost small"
+                            onClick={() => void shell.deleteGames(from.dbPath!, [header!.id]).then((ok) => ok && onClose())}
+                            title={`Delete this game from ${databaseName}`}
+                          >
+                            Delete game
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <Notation
                   view={notationView}
@@ -657,10 +839,8 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
                     const t = promote(tree, cur);
                     if (t) setGame({ tree: t, cur });
                   }}
-                  onDelete={() => {
-                    const r = remove(tree, cur);
-                    setGame({ tree: r.tree, cur: r.at });
-                  }}
+                  onDelete={deleteFromHere}
+                  onUndo={canUndo ? () => void stepHistory(undo) : undefined}
                 />
         </>
       ),
@@ -829,7 +1009,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
                       {!shell.db && <option value="">None open</option>}
                       {shell.known.map((d) => (
                         <option key={d.path} value={d.path}>
-                          {d.name} · {d.games.toLocaleString()} games
+                          {nameOf(d)} · {d.games.toLocaleString()} games
                         </option>
                       ))}
                     </select>
@@ -896,8 +1076,23 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
     },
   };
 
+  const details = editingDetails && (
+    <GameDetails
+      header={header}
+      note={savedKey ? `Saved to ${databaseName}. The moves and notes stay as they are.` : 'Kept with the game on this board. Save it to a database to keep it for good.'}
+      onClose={() => setEditingDetails(false)}
+      onSave={async (d) => {
+        if (savedKey) return shell.saveDetails(from.dbPath!, header!.id, d);
+        setHeader({ id: 0, plies: mainMoves.length, ...d });
+        return true;
+      }}
+    />
+  );
+
   return (
     <div className="workspace analysis-workspace" style={{ ["--side-w" as string]: `${layout.sideWidth}px` }}>
+      {details}
+      {marking && savedKey && header && <MarkGames shell={shell} path={from.dbPath!} ids={[header.id]} games={[header]} onClose={() => setMarking(false)} />}
       <div className="board-column">
         <div className="board-stack">
         {turnDot && (
@@ -953,7 +1148,7 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
           <button className="icon-button" onClick={shell.openBoardSettings} title="Board style">
             <Icon name="palette" />
           </button>
-          <button className="button ghost" onClick={newBoard} title="Open an empty board in a new tab">
+          <button className="button ghost" onClick={newBoard} title="Open an empty board">
             New board
           </button>
         </div>
@@ -1018,6 +1213,17 @@ export function Analysis({ shell, line, version, active, list, onStepList, round
                 <span className="muted small">{round.roundName}</span>
               )}
             </span>
+          </div>
+        )}
+        {unsaved && savedKey && (
+          <div className="unsaved" role="status">
+            <span>Your changes are not in {databaseName} yet.</span>
+            <button className="button primary small" onClick={() => void saveChanges()}>
+              Save changes
+            </button>
+            <button className="button ghost small" onClick={() => void shell.saveToDatabase(true)} title="Keep the stored game as it is and add this one to a database">
+              Save as a new game…
+            </button>
           </div>
         )}
         <PaneHost layout={layout} defs={defs} shown={shownList} activeTab={activeTab} onActive={setTab} />

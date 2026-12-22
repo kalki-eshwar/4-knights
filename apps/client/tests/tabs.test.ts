@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { fromMoves } from '../src/shell/gametree';
+import { addMove, fromMoves, mainline, remove } from '../src/shell/gametree';
 import {
   HOME_ID,
   MAX_SAVED,
@@ -150,6 +150,38 @@ describe('tabs', () => {
     const t = fromMoves([mv('e2e4'), mv('e7e5')]);
     t.nodes[1].children = [];
     assert.equal(validTree(t), false);
+  });
+
+  test('a game with deleted moves comes back, also from a save that still holds them', () => {
+    const g = game('g1');
+    g.snap!.tree = remove(g.snap!.tree, 2).tree;
+    g.snap!.cur = 1;
+    const back = restoreTabs(JSON.parse(JSON.stringify(saveTabs([homeTab(), g], 'g1'))), SCREENS, SECTIONS)!;
+    assert.equal(back.tabs[1].line!.imported!.tree.nodes.length, 2);
+    // As an older version left it: the deleted move loose in the tree, a later one numbered after it.
+    const saved = JSON.parse(JSON.stringify(saveTabs([homeTab(), game('g2')], 'g2')));
+    const tree = addMove(fromMoves([mv('e2e4'), mv('e7e5')]), 1, mv('c7c5')).tree;
+    tree.nodes[1] = { ...tree.nodes[1], children: [3] };
+    saved.tabs[0].game.tree = tree;
+    saved.tabs[0].game.cur = 3;
+    const line = restoreTabs(saved, SCREENS, SECTIONS)!.tabs[1].line!;
+    const kept = line.imported!.tree;
+    assert.equal(validTree(kept), true);
+    assert.deepEqual(mainline(kept).map((n) => kept.nodes[n].move!.uci), ['e2e4', 'c7c5']);
+    assert.equal(line.cur, 2);
+  });
+
+  test('a game tab remembers which database its game is from', () => {
+    const g = game('g1');
+    g.snap = { ...g.snap!, dbPath: '/db', origin: 'start|e2e4 e7e5' };
+    const read = (t: Tab) => restoreTabs(JSON.parse(JSON.stringify(saveTabs([homeTab(), t], 'g1'))), SCREENS, SECTIONS)!.tabs[1].line!;
+    assert.equal(read(g).dbPath, '/db');
+    assert.equal(read(g).origin, 'start|e2e4 e7e5');
+    // A tab kept before that was so has it from its list.
+    const old = game('g1');
+    old.list = { query: {}, dbPath: '/list', ids: null, index: 0, total: 1 };
+    assert.equal(read(old).dbPath, '/list');
+    assert.equal(read(game('g1')).dbPath, undefined);
   });
 
   test('only the newest tabs are kept, and the active one stays', () => {

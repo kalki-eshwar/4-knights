@@ -6,8 +6,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { STOCKFISH, activeEngine, externalArgs, useEngines } from '../engines';
-import { CLAMP, review, scoreCp, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
-import type { Analysis as AnalysisJson } from '../types';
+import { annotate, findNovelty, stillDecided, type Better } from '../shell/autoAnnotate';
+import { movesFromSan } from '../shell/sanLine';
+import { CLAMP, countMoves, mateScore, review, scoreCp, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
+import type { Analysis as AnalysisJson, TreeJson } from '../types';
 
 type Tab = 'graph' | 'mistakes' | 'report' | 'critical';
 const TABS: { id: Tab; label: string }[] = [
@@ -22,7 +24,12 @@ interface Result {
   key: string;
   evals: number[];
   best: (string | null)[];
+  /** The engine's line from each position. */
+  lines: string[][];
 }
+
+/** How many half-moves of a better line go into the game. */
+const LINE_LENGTH = 7;
 
 export function Review({ shell, active }: { shell: Shell; active: boolean }) {
   const line = shell.boardLine;
@@ -36,21 +43,24 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
   const run = useRef(0);
 
   // Opening the review starts it: nobody opens it to press another button.
+  // A different game on the board stops the review of the one before it, and
+  // is reviewed itself. The cleanup lets a review that was stopped before it
+  // finished start again.
   const started = useRef('');
   useEffect(() => {
-    if (!active || running || result?.key === key || line.moves.length === 0 || started.current === key) return;
-    started.current = key;
-    void start();
-  }, [active, key]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // A different game on the board makes an old review meaningless.
-  useEffect(() => {
-    run.current++;
     setRunning(false);
     setDone(0);
     setResult((r) => (r && r.key === key ? r : null));
+    return () => {
+      run.current++;
+      started.current = '';
+    };
   }, [key]);
-  useEffect(() => () => void run.current++, []);
+  useEffect(() => {
+    if (!active || result?.key === key || line.moves.length === 0 || started.current === key) return;
+    started.current = key;
+    void start();
+  }, [active, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const external = activeEngine(shell.info, store);
 
@@ -61,9 +71,17 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
     const total = line.moves.length + 1;
     const evals: number[] = [];
     const best: (string | null)[] = [];
+    const lines: string[][] = [];
     try {
       for (let i = 0; i < total; i++) {
         const fen = i === 0 ? line.startFen : line.moves[i - 1].fen;
+        const mated = mateScore(line.moves[i - 1]?.san, fen);
+        if (mated !== null) {
+          evals.push(mated);
+          best.push(null);
+          lines.push([]);
+          continue;
+        }
         const a = await call<AnalysisJson>('analyse', {
           fen,
           ms,
@@ -74,9 +92,10 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
         if (run.current !== mine) return;
         evals.push(scoreCp(a.cp, a.mate, fen));
         best.push(a.best_san);
+        lines.push(a.pv_san.slice(0, LINE_LENGTH));
         setDone(i + 1);
       }
-      setResult({ key, evals, best });
+      setResult({ key, evals, best, lines });
     } catch (e) {
       if (run.current === mine) shell.notify((e as Error).message, 'error');
     } finally {
@@ -89,6 +108,41 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
     [result, key, line],
   );
 
+  const [annotating, setAnnotating] = useState(false);
+  /** Writes the mistakes, the better lines and the first new move into the game on its board. */
+  async function annotateGame() {
+    if (!rev || !result || annotating) return;
+    setAnnotating(true);
+    try {
+      const mistakes: Better[] = [];
+      for (const move of rev.moves.filter((m) => m.cls !== 'ok' && !stillDecided(m))) {
+        const from = move.index === 0 ? line.startFen : line.moves[move.index - 1].fen;
+        mistakes.push({ move, line: await movesFromSan(result.lines[move.index] ?? [], from) });
+      }
+      const db = shell.db;
+      const found = db
+        ? await findNovelty(line.startFen, line.moves, line.dbPath === db.path && !!line.header?.id, async (fen) => {
+            const t = await call<TreeJson>('tree', { fen });
+            return new Map(t.moves.map((m) => [m.uci, m.games]));
+          })
+        : null;
+      const novelty = found && db ? { ...found, database: db.name } : null;
+      if (!mistakes.length && !novelty) return shell.notify('There is nothing to add: no mistakes were found.', 'info');
+      shell.changeGame(line, (g) => annotate(g.tree, g.notes, mistakes, novelty));
+      shell.notify(
+        `Added ${mistakes.length} ${mistakes.length === 1 ? 'mistake' : 'mistakes'} with better lines${novelty ? ' and the first new move' : ''}. Undo takes it back.`,
+        'success',
+      );
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    } finally {
+      setAnnotating(false);
+    }
+  }
+
+  /** Shows the game on its board, after move `m`. */
+  const openAt = (m: ReviewedMove) => shell.showMove(line, m.index + 1);
+
   const players = {
     w: line.header?.white || 'White',
     b: line.header?.black || 'Black',
@@ -100,10 +154,10 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
 
   return (
     <div className="page">
-      <h1>Game review</h1>
+      <h1>Review</h1>
       <p className="lead">
         {players.w} – {players.b}
-        {line.header?.result ? ` · ${line.header.result}` : ''} · {line.moves.length} moves
+        {line.header?.result ? ` · ${line.header.result}` : ''} · {countMoves(line.moves.length, line.startFen)}
       </p>
 
       <div className="review-controls">
@@ -142,8 +196,8 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
               </button>
             ))}
           </div>
-          {tab === 'graph' && <Graph evals={result.evals} moves={rev.moves} />}
-          {tab === 'mistakes' && <MistakeList moves={rev.moves.filter((m) => m.cls !== 'ok')} best={result.best} />}
+          {tab === 'graph' && <Graph evals={result.evals} moves={rev.moves} onOpen={openAt} />}
+          {tab === 'mistakes' && <MistakeList moves={rev.moves.filter((m) => m.cls !== 'ok')} best={result.best} onOpen={openAt} />}
           {tab === 'report' && (
             <table className="report">
               <thead>
@@ -169,9 +223,12 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
               </tbody>
             </table>
           )}
-          {tab === 'critical' && <MistakeList moves={rev.critical} best={result.best} empty="No mistake cost more than a pawn or two." />}
-          <p>
-            <button className="button" onClick={() => shell.openInAnalysis(line)}>
+          {tab === 'critical' && <MistakeList moves={rev.critical} best={result.best} onOpen={openAt} empty="No mistake cost more than a pawn or two." />}
+          <p className="head-actions">
+            <button className="button primary" onClick={() => void annotateGame()} disabled={annotating} title="Adds a symbol, a comment and the better line to each mistake, and marks the first new move">
+              {annotating ? 'Annotating…' : 'Annotate the game'}
+            </button>
+            <button className="button" onClick={() => shell.showMove(line)}>
               Open the game on the analysis board
             </button>
           </p>
@@ -189,7 +246,7 @@ function moveName(m: ReviewedMove): string {
   return `${m.number}${m.color === 'w' ? '.' : '...'} ${m.san}`;
 }
 
-function MistakeList({ moves, best, empty = 'No inaccuracies, mistakes or blunders found.' }: { moves: ReviewedMove[]; best: (string | null)[]; empty?: string }) {
+function MistakeList({ moves, best, onOpen, empty = 'No inaccuracies, mistakes or blunders found.' }: { moves: ReviewedMove[]; best: (string | null)[]; onOpen: (m: ReviewedMove) => void; empty?: string }) {
   if (moves.length === 0) return <p className="muted">{empty}</p>;
   return (
     <ul className="mistakes">
@@ -197,12 +254,14 @@ function MistakeList({ moves, best, empty = 'No inaccuracies, mistakes or blunde
         const better = best[m.index];
         return (
           <li key={m.index} className={`cls-${m.cls}`}>
-            <strong>{moveName(m)}</strong>
-            <span className="tag">{LABEL[m.cls]}</span>
-            <span className="muted">
-              {m.color === 'w' ? 'White' : 'Black'} lost {(m.loss / 100).toFixed(1)} pawns
-              {better && better !== m.san ? ` · better was ${better}` : ''}
-            </span>
+            <button onClick={() => onOpen(m)} title="Show this move on the analysis board">
+              <strong>{moveName(m)}</strong>
+              <span className="tag">{LABEL[m.cls]}</span>
+              <span className="muted">
+                {m.color === 'w' ? 'White' : 'Black'} lost {(m.loss / 100).toFixed(1)} pawns
+                {better && better !== m.san ? ` · better was ${better}` : ''}
+              </span>
+            </button>
           </li>
         );
       })}
@@ -210,7 +269,7 @@ function MistakeList({ moves, best, empty = 'No inaccuracies, mistakes or blunde
   );
 }
 
-function Graph({ evals, moves }: { evals: number[]; moves: ReviewedMove[] }) {
+function Graph({ evals, moves, onOpen }: { evals: number[]; moves: ReviewedMove[]; onOpen: (m: ReviewedMove) => void }) {
   const W = 720;
   const H = 220;
   const n = evals.length;
@@ -228,13 +287,13 @@ function Graph({ evals, moves }: { evals: number[]; moves: ReviewedMove[] }) {
         {moves
           .filter((m) => m.cls === 'mistake' || m.cls === 'blunder')
           .map((m) => (
-            <circle key={m.index} cx={x(m.index + 1)} cy={y(m.after)} r={m.cls === 'blunder' ? 5 : 3.5} className="graph-dot">
-              <title>{`${moveName(m)} — ${LABEL[m.cls]}`}</title>
+            <circle key={m.index} cx={x(m.index + 1)} cy={y(m.after)} r={m.cls === 'blunder' ? 5 : 3.5} className="graph-dot" onClick={() => onOpen(m)}>
+              <title>{`${moveName(m)} — ${LABEL[m.cls]}. Click to show it on the board.`}</title>
             </circle>
           ))}
       </svg>
       <p className="muted small">
-        Above the middle line is better for White (clamped at ±{CLAMP / 100} pawns). Dots mark mistakes and blunders.
+        Above the middle line is better for White (clamped at ±{CLAMP / 100} pawns). Dots mark mistakes and blunders: click one to see it on the board.
       </p>
     </div>
   );
@@ -245,7 +304,7 @@ function ReviewStart({ shell }: { shell: Shell }) {
   const [text, setText] = useState('');
   return (
     <div className="page narrow">
-      <h1>Game review</h1>
+      <h1>Review</h1>
       <p className="lead">Give it a game and it checks every move, then shows where the game was decided.</p>
       <section className="setting-block">
         <h2>Paste a game</h2>

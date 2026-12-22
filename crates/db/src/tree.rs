@@ -88,6 +88,9 @@ impl Database {
             let Some(m) = (gid as usize).checked_sub(1).and_then(|i| self.meta.get(i)) else {
                 return;
             };
+            if m.is_deleted() {
+                return;
+            }
             let c = counts.entry(next).or_default();
             c.games += 1;
             c.results[m.result.code() as usize] += 1;

@@ -13,12 +13,14 @@ use crate::db::Database;
 use crate::encode::decode_moves;
 use crate::error::{Error, Result};
 use crate::index::late_key;
-use crate::meta::{ECO_OTHER, GameMeta, GameResult, eco_range};
+use crate::meta::{ECO_OTHER, GameMeta, GameResult, eco_range, flags};
+use crate::pattern::{Pattern, in_comments};
 
 /// A game search. Empty fields match everything; set fields must all match.
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    /// Substring of the White player's name (case-insensitive).
+    /// Substring of the White player's name (case-insensitive); in double
+    /// quotes, the whole name. So for the other names.
     pub white: Option<String>,
     pub black: Option<String>,
     /// Substring of either player's name.
@@ -40,6 +42,16 @@ pub struct Query {
     pub deep: bool,
     /// Games reaching this exact material balance.
     pub material: Option<Material>,
+    /// Games reaching a kind of position, or in which something happens.
+    pub pattern: Option<Pattern>,
+    /// Text in a comment (ignoring case).
+    pub comment: Option<String>,
+    /// Only games with comments, symbols or variations.
+    pub annotated: bool,
+    /// A tag the user gave the game (ignoring case).
+    pub label: Option<String>,
+    /// At least this many stars.
+    pub min_stars: Option<u8>,
     pub limit: Option<usize>,
 }
 
@@ -286,11 +298,12 @@ pub(crate) struct MetaFilter {
 }
 
 impl MetaFilter {
-    /// Whether the game can match. With an ECO filter, a game whose tag has
+    /// Whether the game can match (a deleted one never does). With an ECO filter, a game whose tag has
     /// an unusual form (`ECO_OTHER`) passes, to be checked against the tag
     /// itself.
     pub(crate) fn keeps(&self, m: &GameMeta) -> bool {
-        self.result.is_none_or(|r| m.result == r)
+        !m.is_deleted()
+            && self.result.is_none_or(|r| m.result == r)
             && self.min_elo.is_none_or(|e| {
                 let e = e.max(1);
                 m.white_elo >= e && m.black_elo >= e
@@ -359,6 +372,12 @@ fn name_ids(
     share: bool,
 ) -> Result<(String, Value, Option<f64>)> {
     let needle = needle.trim();
+    // In quotes: the whole name, not a part of it.
+    let quoted = needle.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+    let (needle, whole) = match quoted.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => (name, true),
+        None => (needle, false),
+    };
     let all = || -> Result<f64> {
         let n: i64 = db
             .conn
@@ -367,7 +386,8 @@ fn name_ids(
         Ok(n.max(1) as f64)
     };
     if needle.is_ascii() {
-        let pattern = format!("%{}%", escape_like(needle));
+        let any = if whole { "" } else { "%" };
+        let pattern = format!("{any}{}{any}", escape_like(needle));
         let share = if share {
             let n: i64 = db
                 .conn
@@ -393,7 +413,8 @@ fn name_ids(
     while let Some(row) = rows.next()? {
         names += 1;
         let name: String = row.get(1)?;
-        if name.to_lowercase().contains(&folded) {
+        let name = name.to_lowercase();
+        if name == folded || (!whole && name.contains(&folded)) {
             ids.push(row.get::<_, i64>(0)?.to_string());
         }
     }
@@ -405,7 +426,7 @@ fn name_ids(
     ))
 }
 
-fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
+pub(crate) fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
     while i < a.len() && j < b.len() {
@@ -420,6 +441,11 @@ fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
         }
     }
     out
+}
+
+fn json_list(ids: &[u32]) -> String {
+    let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+    format!("[{}]", ids.join(","))
 }
 
 fn finish(mut ids: Vec<u32>, limit: usize, method: SearchMethod) -> SearchResult {
@@ -442,6 +468,52 @@ impl Database {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         ids.sort_unstable();
         Ok(ids)
+    }
+
+    /// The games with comments, symbols or variations, or only those with
+    /// `text` in a comment; in increasing order.
+    fn annotated_ids(&self, text: Option<&str>) -> Result<Vec<u32>> {
+        let Some(text) = text else {
+            return Ok((1..)
+                .zip(&self.meta)
+                .filter(|(_, m)| !m.is_deleted() && m.flags & flags::ANNOTATED != 0)
+                .map(|(id, _)| id)
+                .collect());
+        };
+        let needle = text
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut stmt = self
+            .conn
+            .prepare("SELECT game_id, pgn FROM annotations ORDER BY game_id")?;
+        let mut rows = stmt.query([])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            if !self.is_deleted(id) && in_comments(&row.get::<_, String>(1)?, &needle) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// The half-move of game `id` after which what `pattern` describes is
+    /// on the board, if it ever is.
+    pub fn pattern_ply(&self, id: u32, pattern: &Pattern) -> Result<Option<u32>> {
+        let matcher = pattern.matcher()?;
+        let Some(result) = (id as usize)
+            .checked_sub(1)
+            .and_then(|i| self.meta.get(i))
+            .map(|m| m.result)
+        else {
+            return Ok(None);
+        };
+        let found = self.scan_games("id = ?", vec![Value::Integer(id.into())], |_, s, m| {
+            matcher.find(s, m, result)
+        })?;
+        Ok(found.first().copied())
     }
 
     /// The games, in increasing order, that match the query's header
@@ -586,6 +658,7 @@ impl Database {
             .filter_map(|seg| seg.lookup(hash))
             .flatten()
             .map(|(gid, _)| gid)
+            .filter(|&gid| !self.is_deleted(gid))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -594,6 +667,57 @@ impl Database {
 
     pub fn search(&self, q: &Query) -> Result<SearchResult> {
         let limit = q.limit.unwrap_or(usize::MAX);
+
+        if q.label.is_some() || q.min_stars.is_some() {
+            let marked = self.marked_ids(q.label.as_deref(), q.min_stars)?;
+            let rest = Query {
+                label: None,
+                min_stars: None,
+                limit: None,
+                ..q.clone()
+            };
+            let found = self.search(&rest)?;
+            let method = found.method;
+            return Ok(finish(intersect(&found.ids, &marked), limit, method));
+        }
+
+        if q.annotated || q.comment.is_some() {
+            // The few games with comments first, then the rest of the search.
+            let notes = self.annotated_ids(q.comment.as_deref())?;
+            let rest = Query {
+                comment: None,
+                annotated: false,
+                limit: None,
+                ..q.clone()
+            };
+            let found = self.search(&rest)?;
+            let method = found.method;
+            return Ok(finish(intersect(&found.ids, &notes), limit, method));
+        }
+
+        if let Some(pattern) = q.pattern.as_ref().filter(|p| !p.is_empty()) {
+            let matcher = pattern.matcher()?;
+            let rest = Query {
+                pattern: None,
+                limit: None,
+                ..q.clone()
+            };
+            // An exact position or material as well: those games, replayed.
+            let (where_sql, params) = if q.position.is_some() || q.material.is_some() {
+                (
+                    "id IN (SELECT value FROM json_each(?))".to_owned(),
+                    vec![Value::Text(json_list(&self.search(&rest)?.ids))],
+                )
+            } else {
+                q.header_sql(self)?
+            };
+            let meta = &self.meta;
+            let ids = self.scan_games(&where_sql, params, |id, start, moves| {
+                let result = meta.get((id as usize).checked_sub(1)?)?.result;
+                matcher.find(start, moves, result).map(|_| id)
+            })?;
+            return Ok(finish(ids, limit, SearchMethod::Scan));
+        }
 
         if let (Some(pos), false) = (&q.position, q.deep) {
             if q.material.is_some_and(|m| m != Material::of(pos)) {
@@ -625,13 +749,14 @@ impl Database {
 
         if q.position.is_none()
             && q.material.is_none()
-            && q.has_header_filters()
+            // With deleted games, the records say which are left.
+            && (q.has_header_filters() || self.deleted > 0)
             && let Some(ids) = self.header_ids(q, None)?
         {
             return Ok(finish(ids, limit, SearchMethod::Headers));
         }
 
-        let (where_sql, params) = q.header_sql(self)?;
+        let (mut where_sql, params) = q.header_sql(self)?;
 
         if q.position.is_some() || q.material.is_some() {
             let hash = q.position.as_ref().map(Position::hash);
@@ -653,6 +778,7 @@ impl Database {
             return Ok(finish(ids, limit, SearchMethod::Scan));
         }
 
+        where_sql = self.live(&where_sql);
         let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM games WHERE {where_sql}"),
             params_from_iter(params.iter()),

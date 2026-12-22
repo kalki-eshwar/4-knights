@@ -1,8 +1,9 @@
 // Tournaments: pick an event in the open database and see its standings and,
 // for a small field, the crosstable.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Shell } from '../App';
+import { Starters } from '../components/Starters';
 import { fetchHeaders } from '../shell/headers';
 import type { GameHeader } from '../types';
 
@@ -50,13 +51,22 @@ export function Tournaments({ shell }: { shell: Shell }) {
   }, [games]);
   const table = useMemo(() => standings((games ?? []).filter((g) => g.event === event)), [games, event]);
 
-  async function find() {
-    if (!query.trim()) return;
+  // A tournament chosen on the Browse screen.
+  const asked = shell.nameRequest;
+  useEffect(() => {
+    if (asked?.kind !== 'event') return;
+    setQuery(asked.name);
+    void find(asked.name);
+  }, [asked?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Finds events by part of the name, or the one called `name`. */
+  async function find(name?: string) {
+    if (!name && !query.trim()) return;
     setBusy(true);
     try {
-      const r = await fetchHeaders({ event: query.trim() }, 3000);
+      const r = await fetchHeaders({ event: name ? `"${name}"` : query.trim() }, 3000);
       setGames(r.games);
-      setEvent(null);
+      setEvent(name ?? null);
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     } finally {
@@ -82,13 +92,27 @@ export function Tournaments({ shell }: { shell: Shell }) {
             void find();
           }}
         >
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Part of an event name, for example Candidates" aria-label="Event" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Part of a name" aria-label="Event" />
           <button className="button primary" disabled={busy}>
             {busy ? 'Searching…' : 'Find events'}
+          </button>
+          <button type="button" className="button" onClick={() => shell.go('browse', 'database')}>
+            All tournaments
           </button>
         </form>
       )}
 
+      {!games && !busy && (
+        <Starters
+          shell={shell}
+          kind="event"
+          title="Biggest in this database"
+          onPick={(name) => {
+            setQuery(name);
+            void find(name);
+          }}
+        />
+      )}
       {games && events.length === 0 && <p className="muted">No event matches.</p>}
       {events.length > 0 && (
         <ul className="event-list">

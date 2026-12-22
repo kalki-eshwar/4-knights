@@ -183,28 +183,29 @@ export interface Ongoing {
   secondsLeft: number | null;
 }
 
+/** One game as Lichess describes it in the list of your games and in its
+ *  events; null if it is not a game of standard chess. */
+export function ongoingRow(x: LichessEvent): Ongoing | null {
+  const id = typeof x.gameId === 'string' ? x.gameId : typeof x.fullId === 'string' ? x.fullId.slice(0, 8) : typeof x.id === 'string' ? x.id : '';
+  if (!id || (x.variant?.key && x.variant.key !== 'standard')) return null;
+  const opp = x.opponent ?? {};
+  return {
+    id,
+    opponent: typeof opp.username === 'string' ? opp.username : typeof opp.id === 'string' ? opp.id : 'Anonymous',
+    rating: typeof opp.rating === 'number' ? opp.rating : null,
+    color: x.color === 'black' ? 'b' : 'w',
+    speed: typeof x.speed === 'string' ? x.speed : typeof x.perf === 'string' ? x.perf : '',
+    rated: !!x.rated,
+    myTurn: !!x.isMyTurn,
+    secondsLeft: typeof x.secondsLeft === 'number' ? x.secondsLeft : null,
+  };
+}
+
 /** Your games in progress (also how a game that began while the event stream was down is found). */
 export async function ongoing(token: string): Promise<Ongoing[]> {
   const j = await (await request(token, '/api/account/playing?nb=20')).json();
-  const list: unknown[] = Array.isArray(j?.nowPlaying) ? j.nowPlaying : [];
-  return list.flatMap((g) => {
-    const x = g as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-    const id = typeof x.gameId === 'string' ? x.gameId : typeof x.fullId === 'string' ? x.fullId.slice(0, 8) : '';
-    if (!id || (x.variant?.key && x.variant.key !== 'standard')) return [];
-    const opp = x.opponent ?? {};
-    return [
-      {
-        id,
-        opponent: typeof opp.username === 'string' ? opp.username : typeof opp.id === 'string' ? opp.id : 'Anonymous',
-        rating: typeof opp.rating === 'number' ? opp.rating : null,
-        color: x.color === 'black' ? ('b' as const) : ('w' as const),
-        speed: typeof x.speed === 'string' ? x.speed : typeof x.perf === 'string' ? x.perf : '',
-        rated: !!x.rated,
-        myTurn: !!x.isMyTurn,
-        secondsLeft: typeof x.secondsLeft === 'number' ? x.secondsLeft : null,
-      },
-    ];
-  });
+  const list: LichessEvent[] = Array.isArray(j?.nowPlaying) ? j.nowPlaying : [];
+  return list.map(ongoingRow).filter((g) => g !== null);
 }
 
 /** A finished game as PGN, with its clock times and opening. */

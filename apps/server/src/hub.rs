@@ -157,8 +157,15 @@ pub const LOBBY_GAMES: usize = 100;
 /// still see and cancel them; `MAX_OPEN_SEEKS` bounds how many such
 /// players there are.
 pub const LOBBY_SEEKS: usize = 200;
-/// Wrong passwords allowed per name before sign-in for it pauses.
+/// Wrong passwords allowed for one name from one address before sign-in for
+/// it from there pauses. Counted per address, so that guessing at a name
+/// does not keep its owner out.
 const LOGIN_TRIES: u32 = 5;
+/// Wrong passwords allowed from one address, whatever the names.
+const LOGIN_TRIES_ADDRESS: u32 = 30;
+/// Wrong passwords allowed for one name from all addresses together: a
+/// limit on guessing from many at once.
+const LOGIN_TRIES_NAME: u32 = 100;
 const LOGIN_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// Password hashes computed at once; each takes about 19 MiB.
 const HASHING_AT_ONCE: usize = 4;
@@ -327,8 +334,8 @@ struct State {
     playing: HashMap<AccountId, String>,
     /// The one pending clock or first-move timer of each game.
     timers: HashMap<String, AbortHandle>,
-    /// Wrong passwords per lower-cased name: how many, and the last.
-    login_failures: HashMap<String, (u32, Instant)>,
+    /// Wrong passwords: how many, and the last.
+    login_failures: HashMap<Guessing, (u32, Instant)>,
     /// Ratings of users who are online or in a game held in memory, so
     /// seeks and new games can show them without asking the database.
     ratings: HashMap<(UserId, Category), glicko::Rating>,
@@ -339,6 +346,28 @@ struct State {
     lobby_dirty: bool,
     /// Wakes the thread that sends the lobby.
     lobby_wake: Option<mpsc::SyncSender<()>>,
+}
+
+/// What wrong passwords are counted by. The names are valid ones (see
+/// `check_name`), so an entry is small.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Guessing {
+    /// A lower-cased name, from an address.
+    NameFrom(String, IpKey),
+    /// Any name, from an address.
+    From(IpKey),
+    /// A lower-cased name, from anywhere.
+    Name(String),
+}
+
+impl Guessing {
+    fn limit(&self) -> u32 {
+        match self {
+            Guessing::NameFrom(..) => LOGIN_TRIES,
+            Guessing::From(_) => LOGIN_TRIES_ADDRESS,
+            Guessing::Name(_) => LOGIN_TRIES_NAME,
+        }
+    }
 }
 
 /// How much the server holds, for tests and monitoring.
@@ -435,6 +464,46 @@ fn with_seeks(shared: &str, own: &[&Seek]) -> Option<String> {
 const NOT_SIGNED_IN: &str = "Sign in or play as a guest first.";
 
 impl State {
+    /// Counts one more wrong password in each of `by`, or refuses (counting
+    /// nothing) if one of them has reached its limit.
+    fn count_guess(&mut self, by: &[Guessing], now: Instant) -> Reply {
+        let tries = |st: &State, g: &Guessing| match st.login_failures.get(g) {
+            Some((n, at)) if now.duration_since(*at) < LOGIN_PAUSE => *n,
+            _ => 0,
+        };
+        if let Some(full) = by.iter().find(|g| tries(self, g) >= g.limit()) {
+            return Err(match full {
+                Guessing::From(_) => {
+                    "Too many wrong passwords from your network. Try again in a few minutes."
+                }
+                _ => "Too many wrong passwords for that name. Try again in a few minutes.",
+            }
+            .into());
+        }
+        for g in by {
+            let n = tries(self, g);
+            self.login_failures.insert(g.clone(), (n + 1, now));
+        }
+        Ok(())
+    }
+
+    /// Takes back what [`count_guess`](State::count_guess) counted for a
+    /// password that was right. Wrong ones for that name from that address
+    /// are forgotten; the wider counts keep the other guesses, or signing in
+    /// to an account of one's own would clear them.
+    fn right_password(&mut self, by: &[Guessing]) {
+        for g in by {
+            if let Guessing::NameFrom(..) = g {
+                self.login_failures.remove(g);
+            } else if let Some((n, _)) = self.login_failures.get_mut(g) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.login_failures.remove(g);
+                }
+            }
+        }
+    }
+
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -1534,31 +1603,24 @@ impl Hub {
     }
 
     async fn login(self: &Arc<Self>, conn: ConnId, name: String, password: String) -> Reply {
-        if password.len() > 256 {
+        // No account has a name that could not be registered, and nothing
+        // is remembered about one: it could be of any length.
+        if password.len() > 256 || check_name(name.trim()).is_err() {
             return Err("Wrong name or password.".into());
         }
+        let Some(from) = self.lock().conns.get(&conn).map(|c| c.from) else {
+            return Ok(());
+        };
         let key = name.trim().to_ascii_lowercase();
-        {
-            let mut st = self.lock();
-            let now = Instant::now();
-            if st.login_failures.len() > 10_000 {
-                st.login_failures
-                    .retain(|_, (_, at)| now.duration_since(*at) < LOGIN_PAUSE);
-            }
-            let entry = st.login_failures.entry(key.clone()).or_insert((0, now));
-            if now.duration_since(entry.1) >= LOGIN_PAUSE {
-                *entry = (0, now);
-            }
-            if entry.0 >= LOGIN_TRIES {
-                return Err(
-                    "Too many wrong passwords for that name. Try again in a few minutes.".into(),
-                );
-            }
-            // Counted as wrong until it proves right. Checking takes a
-            // while, and attempts sent at once from many connections must
-            // not all get through before the first one has failed.
-            *entry = (entry.0 + 1, now);
-        }
+        let counted = [
+            Guessing::NameFrom(key.clone(), from),
+            Guessing::From(from),
+            Guessing::Name(key),
+        ];
+        // Counted as wrong until it proves right. Checking takes a while,
+        // and attempts sent at once from many connections must not all get
+        // through before the first one has failed.
+        self.lock().count_guess(&counted, Instant::now())?;
         let user = self.store.user_by_name(name.trim()).map_err(internal)?;
         let hash = user.as_ref().map(|(_, _, h)| h.clone());
         let ok = {
@@ -1574,7 +1636,7 @@ impl Hub {
             // Already counted.
             return Err("Wrong name or password.".into());
         };
-        self.lock().login_failures.remove(&key);
+        self.lock().right_password(&counted);
         let token = new_token();
         self.store.create_session(&token, id).map_err(internal)?;
         self.sign_in(
@@ -2601,6 +2663,68 @@ mod tests {
             id: AccountId::Guest(id),
             name: format!("Guest{id}"),
         }
+    }
+
+    #[test]
+    fn wrong_passwords_are_counted_by_name_and_address() {
+        let from = |n: u8| IpKey::V4([10, 0, 0, n].into());
+        let by = |name: &str, n: u8| {
+            [
+                Guessing::NameFrom(name.into(), from(n)),
+                Guessing::From(from(n)),
+                Guessing::Name(name.into()),
+            ]
+        };
+        let now = Instant::now();
+        let mut st = State::default();
+        // Guessing at a name stops the guesser, not its owner elsewhere.
+        for _ in 0..LOGIN_TRIES {
+            st.count_guess(&by("alice", 1), now).unwrap();
+        }
+        assert!(st.count_guess(&by("alice", 1), now).is_err());
+        st.count_guess(&by("alice", 2), now).unwrap();
+        st.right_password(&by("alice", 2));
+        // What was refused, or right, is not counted.
+        assert_eq!(
+            st.login_failures[&Guessing::Name("alice".into())].0,
+            LOGIN_TRIES
+        );
+        // One address trying many names is stopped too. Signing in to an
+        // account of its own does not start its count again.
+        for i in LOGIN_TRIES..LOGIN_TRIES_ADDRESS {
+            st.count_guess(&by(&format!("name{i}"), 1), now).unwrap();
+            if i == 20 {
+                st.count_guess(&by("mallory", 1), now).unwrap();
+                st.right_password(&by("mallory", 1));
+            }
+        }
+        let refused = st.count_guess(&by("bob", 1), now).unwrap_err();
+        assert!(refused.contains("your network"), "{refused}");
+        st.count_guess(&by("bob", 2), now).unwrap();
+        // So is one name tried from many addresses.
+        let mut n = 10;
+        while st.count_guess(&by("alice", n), now).is_ok() {
+            n += 1;
+        }
+        assert_eq!(u32::from(n - 10), LOGIN_TRIES_NAME - LOGIN_TRIES);
+        // After the pause all may try again.
+        let later = now + LOGIN_PAUSE;
+        st.count_guess(&by("alice", 1), later).unwrap();
+        assert_eq!(st.login_failures[&Guessing::Name("alice".into())].0, 1);
+    }
+
+    #[test]
+    fn signing_in_with_a_name_nobody_can_have_leaves_nothing_behind() {
+        let hub = quiet_hub();
+        let fake = Fake::new(&hub);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for name in ["x".repeat(50_000), String::new(), "Guest1234".into()] {
+            let reply = rt.block_on(hub.login(fake.conn, name, "a password".into()));
+            assert_eq!(reply.unwrap_err(), "Wrong name or password.");
+        }
+        assert!(hub.lock().login_failures.is_empty());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,10 +13,12 @@ use rayon::prelude::*;
 use sq_pgn::{Reader, Visitor, decode_text, parse_san_lenient};
 use sq_rules::Position;
 
-use crate::db::Database;
+use crate::db::{Database, Interners};
 use crate::encode::encode_move;
 use crate::error::{Error, Result};
+use crate::frames::{Frames, is_zstd};
 use crate::index::{GamePostings, Posting};
+use crate::marks::{LABELS_TAG, Marks, STARS_TAG, add_label, put_stars, read_labels, read_stars};
 use crate::meta::{self, GameMeta, GameResult, flags};
 use crate::names::normalize_name;
 
@@ -25,6 +27,9 @@ pub struct ImportOptions {
     /// Skip games whose players, start and moves match a game already
     /// stored.
     pub skip_duplicates: bool,
+    /// Skip games the user deleted, too: for a sync, which would
+    /// otherwise bring them back.
+    pub skip_deleted: bool,
     /// Games validated in parallel per batch.
     pub batch_size: usize,
 }
@@ -33,6 +38,7 @@ impl Default for ImportOptions {
     fn default() -> ImportOptions {
         ImportOptions {
             skip_duplicates: true,
+            skip_deleted: false,
             batch_size: 20_000,
         }
     }
@@ -143,6 +149,93 @@ pub(crate) struct Prepared {
     /// (position hash, packed next move or 0) for the first plies.
     pub postings: Vec<(u64, u16)>,
     pub annotated_pgn: Option<String>,
+    /// The tags and stars its text gives it.
+    pub marks: Marks,
+}
+
+pub(crate) const INSERT_GAME: &str =
+    "INSERT INTO games (id, white, black, event, site, date, round, result,
+        white_elo, black_elo, eco, ply_count, start_fen, moves, extra_tags, flags, dedup_key)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
+/// As `INSERT_GAME`, over the game that has the number already.
+pub(crate) const REPLACE_GAME: &str =
+    "UPDATE games SET white = ?2, black = ?3, event = ?4, site = ?5, date = ?6, round = ?7,
+        result = ?8, white_elo = ?9, black_elo = ?10, eco = ?11, ply_count = ?12,
+        start_fen = ?13, moves = ?14, extra_tags = ?15, flags = ?16, dedup_key = ?17
+     WHERE id = ?1";
+pub(crate) const INSERT_ANNOTATIONS: &str =
+    "INSERT INTO annotations (game_id, pgn) VALUES (?1, ?2)";
+
+impl Prepared {
+    /// Stores the game under the number `gid`, with `INSERT_GAME` (or
+    /// `REPLACE_GAME`) and `INSERT_ANNOTATIONS`.
+    pub(crate) fn insert(
+        &self,
+        conn: &rusqlite::Connection,
+        interners: &mut Interners,
+        insert: &mut rusqlite::CachedStatement<'_>,
+        annotate: &mut rusqlite::CachedStatement<'_>,
+        gid: u32,
+    ) -> Result<()> {
+        let white = interners.players.id(conn, &self.white)?;
+        let black = interners.players.id(conn, &self.black)?;
+        let event = interners.events.id(conn, &self.event)?;
+        let site = interners.sites.id(conn, &self.site)?;
+        insert.execute(rusqlite::params![
+            gid,
+            white,
+            black,
+            event,
+            site,
+            self.date,
+            self.round,
+            self.result.code(),
+            self.white_elo,
+            self.black_elo,
+            self.eco,
+            self.plies,
+            self.start_fen,
+            self.moves,
+            self.extra_tags,
+            self.flags,
+            self.dedup_key as i64,
+        ])?;
+        if let Some(text) = &self.annotated_pgn {
+            annotate.execute(rusqlite::params![gid, text])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn meta(&self) -> GameMeta {
+        GameMeta {
+            result: self.result,
+            flags: self.flags,
+            white_elo: self.white_elo.unwrap_or(0),
+            black_elo: self.black_elo.unwrap_or(0),
+            year: (self.date / 10_000) as u16,
+            eco: meta::eco_code(self.eco.as_deref()),
+        }
+    }
+}
+
+/// The one game `text` holds, checked and ready to store; `None` if it
+/// holds none, or more than one.
+pub(crate) fn prepare_one(text: &str) -> Option<Prepared> {
+    let data = text.as_bytes();
+    let mut reader = Reader::new(data);
+    let mut collector = Collector::default();
+    let mut only = None;
+    while let Some(mut g) = reader.read_game(&mut collector) {
+        if g.tags.is_empty() && g.sans.is_empty() {
+            continue;
+        }
+        if only.is_some() {
+            return None;
+        }
+        g.span = reader.last_span();
+        only = Some(prepare(&g, data));
+    }
+    only
 }
 
 /// Text from the file: UTF-8, or Latin-1/Windows-1252 as older files are.
@@ -234,6 +327,7 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
     let mut fen = None;
     let mut chess960 = false;
     let mut extra = String::new();
+    let mut marks = Marks::default();
 
     for (name, value) in &raw.tags {
         let v = lossy(value);
@@ -262,6 +356,8 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
                 chess960 = lower.contains("960") || lower.contains("fischer");
                 push_extra(&mut extra, "Variant", &v);
             }
+            n if n == LABELS_TAG.as_bytes() => marks.labels = read_labels(&v),
+            n if n == STARS_TAG.as_bytes() => marks.stars = read_stars(&v),
             _ => push_extra(&mut extra, &lossy(name), &v),
         }
     }
@@ -357,6 +453,7 @@ fn prepare(raw: &RawGame<'_>, data: &[u8]) -> Prepared {
         dedup_key,
         postings: postings.finish(),
         annotated_pgn,
+        marks,
     }
 }
 
@@ -520,50 +617,34 @@ impl Database {
             return Err(Error::Busy(String::new()));
         }
         {
-            let mut insert = tx.prepare_cached(
-                "INSERT INTO games (id, white, black, event, site, date, round, result,
-                    white_elo, black_elo, eco, ply_count, start_fen, moves, extra_tags, flags, dedup_key)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            let mut insert = tx.prepare_cached(INSERT_GAME)?;
+            let mut annotate = tx.prepare_cached(INSERT_ANNOTATIONS)?;
+            let mut stored = tx.prepare_cached(
+                "SELECT 1 FROM games WHERE dedup_key = ?1 AND flags & ?2 = 0 LIMIT 1",
             )?;
-            let mut annotate =
-                tx.prepare_cached("INSERT INTO annotations (game_id, pgn) VALUES (?1, ?2)")?;
-            let mut stored =
-                tx.prepare_cached("SELECT 1 FROM games WHERE dedup_key = ?1 LIMIT 1")?;
+            // A deleted game can be added again, unless asked otherwise.
+            let passed_over = if options.skip_deleted {
+                0
+            } else {
+                flags::DELETED
+            };
             let interners = self.interners.as_mut().expect("prepared for import");
             for p in batch {
                 if options.skip_duplicates
-                    && (new_keys.contains(&p.dedup_key) || stored.exists([p.dedup_key as i64])?)
+                    && (new_keys.contains(&p.dedup_key)
+                        || stored.exists([p.dedup_key as i64, i64::from(passed_over)])?)
                 {
                     stats.duplicates += 1;
                     continue;
                 }
                 new_keys.insert(p.dedup_key);
                 let gid = after + new_meta.len() as u32 + 1;
-                let white = interners.players.id(&tx, &p.white)?;
-                let black = interners.players.id(&tx, &p.black)?;
-                let event = interners.events.id(&tx, &p.event)?;
-                let site = interners.sites.id(&tx, &p.site)?;
-                insert.execute(rusqlite::params![
-                    gid,
-                    white,
-                    black,
-                    event,
-                    site,
-                    p.date,
-                    p.round,
-                    p.result.code(),
-                    p.white_elo,
-                    p.black_elo,
-                    p.eco,
-                    p.plies,
-                    p.start_fen,
-                    p.moves,
-                    p.extra_tags,
-                    p.flags,
-                    p.dedup_key as i64,
-                ])?;
-                if let Some(text) = &p.annotated_pgn {
-                    annotate.execute(rusqlite::params![gid, text])?;
+                p.insert(&tx, interners, &mut insert, &mut annotate, gid)?;
+                for l in &p.marks.labels {
+                    add_label(&tx, gid, l)?;
+                }
+                if p.marks.stars > 0 {
+                    put_stars(&tx, gid, p.marks.stars)?;
                 }
                 for &(hash, next) in &p.postings {
                     postings.push(Posting { hash, gid, next });
@@ -573,14 +654,7 @@ impl Database {
                 if p.flags & flags::TRUNCATED != 0 {
                     stats.with_errors += 1;
                 }
-                new_meta.push(GameMeta {
-                    result: p.result,
-                    flags: p.flags,
-                    white_elo: p.white_elo.unwrap_or(0),
-                    black_elo: p.black_elo.unwrap_or(0),
-                    year: (p.date / 10_000) as u16,
-                    eco: meta::eco_code(p.eco.as_deref()),
-                });
+                new_meta.push(p.meta());
             }
         }
         tx.commit()?;
@@ -642,8 +716,8 @@ impl Packed {
             }
         }
         file.seek(SeekFrom::Start(0))?;
-        Ok(match magic[..got] {
-            [0x28, 0xB5, 0x2F, 0xFD] => Some(Packed::Zstd),
+        Ok(match &magic[..got] {
+            start if is_zstd(start) => Some(Packed::Zstd),
             [0x1F, 0x8B, ..] => Some(Packed::Gzip),
             _ => None,
         })
@@ -713,7 +787,7 @@ impl UnpackedFile {
                 progress,
             },
         );
-        let mut input = BufReader::with_capacity(1 << 20, packed);
+        let input = BufReader::with_capacity(1 << 20, packed);
         match format {
             Packed::Gzip => {
                 // `MultiGzDecoder`: gzip files made by joining several are
@@ -721,16 +795,9 @@ impl UnpackedFile {
                 let mut decoder = flate2::bufread::MultiGzDecoder::new(input);
                 std::io::copy(&mut decoder, &mut out)?;
             }
-            Packed::Zstd => loop {
-                let mut decoder = ruzstd::decoding::StreamingDecoder::new(&mut input)
-                    .map_err(|e| Error::Invalid(format!("not a valid zstd file: {e}")))?;
-                std::io::copy(&mut decoder, &mut out)?;
-                drop(decoder);
-                // Frames can follow each other in one file.
-                if input.fill_buf()?.is_empty() {
-                    break;
-                }
-            },
+            Packed::Zstd => {
+                std::io::copy(&mut Frames::new(input), &mut out)?;
+            }
         }
         out.flush()?;
         Ok(())

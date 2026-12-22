@@ -399,7 +399,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     };
   };
 
-  // The ribbon's copy and save actions work on the game being played.
+  // The copy and save tools work on the game being played.
   const publishLine = shell.setBoardLine;
   const publishFen = shell.setBoardFen;
   const playedMoves = game?.moves;
@@ -416,7 +416,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
 
   const analyse = () =>
     game &&
-    shell.openInAnalysis({
+    shell.openInAnalysis({ own: true,
       orientation,
       startFen: game.startFen,
       moves: game.moves,

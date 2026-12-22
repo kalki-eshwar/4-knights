@@ -1,10 +1,12 @@
 // Players: pick a player in the open database and see their record, the
 // openings they play with each colour and their rating over the years.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { addResult, emptyScore, fetchHeaders, scorePct, yearOf, type Score } from '../shell/headers';
+import { Starters } from '../components/Starters';
+import { lineOfGame } from '../shell/storedGame';
 import type { GameHeader, GameJson } from '../types';
 
 interface Dossier {
@@ -20,7 +22,7 @@ interface Dossier {
 }
 
 function build(query: string, found: GameHeader[], total: number): Dossier | null {
-  const q = query.trim().toLowerCase();
+  const q = query.trim().replace(/^"(.+)"$/, '$1').toLowerCase();
   // The most common name containing the query: "carlsen" should mean one person.
   const count = new Map<string, number>();
   for (const g of found)
@@ -77,13 +79,21 @@ export function Players({ shell }: { shell: Shell }) {
   const [d, setD] = useState<Dossier | null>(null);
   const [none, setNone] = useState(false);
 
-  async function look() {
-    if (!query.trim()) return;
+  // A player chosen on the Browse screen.
+  const asked = shell.nameRequest;
+  useEffect(() => {
+    if (asked?.kind !== 'player') return;
+    setQuery(asked.name);
+    void look(`"${asked.name}"`);
+  }, [asked?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function look(text = query) {
+    if (!text.trim()) return;
     setBusy('Searching…');
     setNone(false);
     try {
-      const { games, total } = await fetchHeaders({ player: query.trim() }, 3000, (h, t) => setBusy(`Reading games… ${h} of ${t}`));
-      const result = build(query, games, total);
+      const { games, total } = await fetchHeaders({ player: text.trim() }, 3000, (h, t) => setBusy(`Reading games… ${h} of ${t}`));
+      const result = build(text, games, total);
       setD(result);
       setNone(!result);
     } catch (e) {
@@ -96,7 +106,7 @@ export function Players({ shell }: { shell: Shell }) {
   async function open(id: number) {
     try {
       const g = await call<GameJson>('load_game', { id });
-      shell.openInAnalysis({ startFen: g.start_fen, moves: g.moves, header: g.header });
+      shell.openInAnalysis(lineOfGame(g));
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     }
@@ -124,10 +134,24 @@ export function Players({ shell }: { shell: Shell }) {
           <button className="button primary" disabled={busy !== null}>
             {busy ?? 'Look up'}
           </button>
+          <button type="button" className="button" onClick={() => shell.go('browse', 'database')}>
+            All players
+          </button>
         </form>
       )}
       {none && <p className="muted">No player in this database matches “{query}”.</p>}
 
+      {!d && !none && !busy && (
+        <Starters
+          shell={shell}
+          kind="player"
+          title="Most games in this database"
+          onPick={(name) => {
+            setQuery(name);
+            void look(`"${name}"`);
+          }}
+        />
+      )}
       {d && (
         <>
           <h2>{d.name}</h2>

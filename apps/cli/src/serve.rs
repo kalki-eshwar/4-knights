@@ -67,6 +67,7 @@ const LIMITS: Limits = Limits {
 
 pub fn run(port: u16, db: Option<PathBuf>) -> Result<()> {
     let app = Arc::new(App::new());
+    app.set_puzzle_store(std::env::temp_dir().join("4knights-puzzles.sqlite"));
     // For development: the bundled databases, installed under the system's
     // temporary folder from the games in the repository's `data` folder.
     let bundled = PathBuf::from("data/mcd");
@@ -218,7 +219,10 @@ fn answer(app: &App, stream: &mut TcpStream, port: u16, limits: Limits) -> Resul
             .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))
             .ok_or((400, "Bad Content-Length.".to_owned()))?,
     };
-    let max = if command == "import_pgn_text" || command == "import_pgn_text_into" {
+    let max = if matches!(
+        command.as_ref(),
+        "import_pgn_text" | "import_pgn_text_into" | "update_game"
+    ) {
         MAX_BODY
     } else {
         MAX_ARGS

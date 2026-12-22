@@ -41,3 +41,13 @@ Database screen with a checkbox and a size for each, so people choose what to
 download. Files can sit in any HTTPS object storage: give each file a `url`.
 `scripts/databases/make-packs.py` splits a big PGN into such packs (by source
 and era) and writes their `packs.json` entries.
+
+## Puzzles
+
+The apps get their puzzles from here too, as ready-made sets of several sizes,
+and ask lichess.org only when the user chooses to fetch from the source. The
+**Puzzles** workflow makes the sets: it reads the free Lichess collection (CC0)
+once, keeps the puzzles that are well rated and liked (`sq puzzle-sets`), puts
+the files in the release tagged `puzzles`, and starts the Content workflow,
+which adds them to `content.json`. Run it by hand when newer puzzles are wanted.
+Sets of earlier runs stay in the release until someone deletes them.

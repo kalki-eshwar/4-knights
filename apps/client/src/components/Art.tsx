@@ -2,7 +2,7 @@
 // knight's head, a pinwheel, a board.
 //
 // SectionMark is the app-icon style tile for a section (dark ink, light
-// pieces, one warm accent). RIcon is the small two-tone icon for ribbon
+// pieces, one warm accent). RIcon is the small two-tone icon for
 // tools: ink strokes with the accent on the part that matters. The accent
 // is the brand colour and is the only colour the interface uses.
 

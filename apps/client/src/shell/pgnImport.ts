@@ -5,7 +5,7 @@
 import { START_FEN } from '../chess';
 import { SYMBOLS, type Note, type Notes, type Shape, type ShapeColor } from '../annotations';
 import type { GameHeader, Line, MoveJson } from '../types';
-import { addMove, keyOf, mainline, movesOf, newTree, type GTree } from './gametree';
+import { addMove, keyOf, mainline, movesOf, newTree, type Extra, type GTree } from './gametree';
 
 export interface ParsedNode {
   id: number;
@@ -20,6 +20,8 @@ export interface ParsedNode {
 export interface ParsedGame {
   tags: [string, string][];
   start_fen: string;
+  /** What is said before the first move. */
+  intro?: string;
   nodes: ParsedNode[];
   errors: string[];
 }
@@ -34,8 +36,9 @@ export interface Imported {
 const SHAPE_COLOR: Record<string, ShapeColor> = { G: 'G', R: 'R', B: 'B', Y: 'Y' };
 
 /** Reads `[%csl Gd4,Re5]` and `[%cal Ge2e4]` out of a comment. */
-export function readShapes(comment: string): { text: string; shapes: Shape[] } {
+export function readShapes(comment: string): { text: string; shapes: Shape[]; commands: string } {
   const shapes: Shape[] = [];
+  let commands = '';
   const text = comment
     .replace(/\[%(csl|cal)\s+([^\]]*)\]/g, (_, kind: string, list: string) => {
       for (const item of list.split(',')) {
@@ -44,11 +47,17 @@ export function readShapes(comment: string): { text: string; shapes: Shape[] } {
       }
       return '';
     })
-    // Clock and engine commands are the writer's bookkeeping.
-    .replace(/\[%(clk|eval|emt)\s+[^\]]*\]/g, '')
+    // Clock and engine commands are the writer's bookkeeping: not shown, but kept.
+    .replace(/\[%(clk|eval|emt)\s+[^\]]*\]/g, (c) => ((commands += c), ''))
     .replace(/\s+/g, ' ')
     .trim();
-  return { text, shapes };
+  return { text, shapes, commands };
+}
+
+function extraOf(nags: number[], shown: number | undefined, commands: string): Extra | undefined {
+  const rest = nags.filter((n) => n !== shown);
+  if (!rest.length && !commands) return undefined;
+  return { ...(rest.length ? { nags: rest } : {}), ...(commands ? { commands } : {}) };
 }
 
 const SYMBOL_BY_NAG = new Map(SYMBOLS.map((s) => [s.nag, s.id]));
@@ -79,8 +88,13 @@ export function headerOf(tags: [string, string][]): GameHeader {
 
 export function importGame(g: ParsedGame): Imported {
   let tree = newTree();
+  const extras = new Map<number, Extra>();
   const at = new Map<number, number>([[0, 0]]);
   const notes: Notes = {};
+  const intro = readShapes(g.intro ?? '');
+  if (intro.text || intro.shapes.length) notes[''] = { symbol: '', comment: intro.text, shapes: intro.shapes };
+  const introExtra = extraOf([], undefined, intro.commands);
+  if (introExtra) extras.set(0, introExtra);
   for (const n of g.nodes) {
     const parent = at.get(n.parent);
     if (parent === undefined) continue;
@@ -88,13 +102,17 @@ export function importGame(g: ParsedGame): Imported {
     const added = addMove(tree, parent, move);
     tree = added.tree;
     at.set(n.id, added.id);
-    const { text, shapes } = readShapes(n.comment ?? '');
-    const symbol = n.nags.map((x) => SYMBOL_BY_NAG.get(x)).find((x) => x) ?? '';
+    const { text, shapes, commands } = readShapes(n.comment ?? '');
+    const nag = n.nags.find((x) => SYMBOL_BY_NAG.has(x));
+    const symbol = nag === undefined ? '' : SYMBOL_BY_NAG.get(nag)!;
+    const extra = extraOf(n.nags, nag, commands);
+    if (extra) extras.set(added.id, extra);
     if (symbol || text || shapes.length) {
       const note: Note = { symbol, comment: text, shapes };
       notes[keyOf(tree, added.id)] = note;
     }
   }
+  if (extras.size) tree = { nodes: tree.nodes.map((n) => (extras.has(n.id) ? { ...n, extra: extras.get(n.id) } : n)) };
   const main = movesOf(tree, mainline(tree));
   const header = headerOf(g.tags);
   header.plies = main.length;

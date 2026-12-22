@@ -42,7 +42,7 @@ describe('prefs', () => {
     setPref('turnDot', true);
     assert.equal(store.get(PREF_KEYS.annotate), 'true');
     resetPrefs();
-    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines', lichessSync: true });
+    assert.deepEqual(getPrefs(), { turnDot: true, notationView: 'sheet', annotate: true, trainerMode: 'lines', lichessSync: true, newTabs: false, feel: 'light', livePuzzles: false });
   });
 });
 

@@ -4,7 +4,12 @@
 //! interface behaves the same in the desktop window and in a browser.
 //! Positions travel as FEN and moves as UCI strings.
 
+mod library;
+mod marks;
 mod oauth;
+mod prep;
+mod puzzle_store;
+pub use puzzle_store::MOST_PUZZLES;
 mod puzzles;
 mod types;
 mod uci;
@@ -20,14 +25,43 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sq_db::{
-    Database, GameResult, ImportOptions, ImportStats, Material, Query, SearchMethod, SortBy,
-    TreeSource,
+    Database, GameResult, ImportOptions, ImportStats, Material, Pattern, Query, SearchMethod,
+    SearchResult, SortBy, TreeSource,
 };
 use sq_engine::{BOT_LEVELS, Limits, Score, bot_move, longest_defence, mates_within, search};
-use sq_rules::{Color, Ending, Game, Move, Position, Termination, can_checkmate};
+use sq_rules::{Color, Ending, Game, Move, Piece, Position, Square, Termination, can_checkmate};
 
 pub use puzzles::{Puzzle, mine_puzzles, starter_puzzles};
 pub use types::*;
+
+/// The search pattern a request describes.
+fn pattern_of(a: &PatternArgs) -> Result<Pattern, String> {
+    let mut p = Pattern {
+        balance: a.balance,
+        lasting: a.lasting.unwrap_or(0),
+        moves: (a.move_from, a.move_to),
+        either_color: a.either_color,
+        mirrored: a.mirrored,
+        ..Pattern::default()
+    };
+    for (square, pieces) in &a.squares {
+        let sq = Square::parse(square).ok_or_else(|| format!("'{square}' is not a square."))?;
+        p.squares.push((sq, pieces.clone()));
+    }
+    for (letter, range) in &a.material {
+        let piece = Piece::from_char(*letter)
+            .ok_or_else(|| format!("'{letter}' is not a piece letter."))?;
+        p.material[piece.color.index()][piece.role.index()] = Some(*range);
+    }
+    let parse = |e: sq_db::Error| e.to_string();
+    for f in &a.features {
+        p.features.push(f.parse().map_err(parse)?);
+    }
+    for e in &a.events {
+        p.events.push(e.parse().map_err(parse)?);
+    }
+    Ok(p)
+}
 
 /// Product name shown in the interface.
 pub const PRODUCT_NAME: &str = "4Knights";
@@ -81,6 +115,10 @@ pub struct App {
     /// How far the import in progress has got, read by `import_progress`
     /// while the import itself holds the database.
     import: Mutex<ImportProgress>,
+    /// The last search that replayed games, and what it was of.
+    last_scan: Mutex<Option<(String, SearchResult)>>,
+    /// The last list of names counted, and what it was of.
+    last_names: Mutex<Option<(String, Arc<Vec<sq_db::NameUse>>)>>,
     /// The UCI engines kept running between analyses, one slot for each
     /// (Stockfish inside the program, and any the user added). A slot is
     /// held for the length of one analysis, so engines run side by side.
@@ -93,6 +131,8 @@ pub struct App {
     catalog: Mutex<Option<Catalog>>,
     /// Held while a bundled database is being installed.
     installing: Mutex<()>,
+    /// The puzzles kept on the device.
+    stored: puzzle_store::Puzzles,
 }
 
 /// The databases that come with the program.
@@ -179,46 +219,95 @@ impl Drop for Busy<'_> {
 /// every move with its position, symbols and comments, so the interface can
 /// show variations and annotation.
 fn parse_pgn(text: &str) -> Result<Value, String> {
-    let mut games = Vec::new();
-    for g in sq_pgn::read_games(text).into_iter().take(500) {
-        let mut positions: Vec<Option<Position>> = vec![None; g.node_count()];
-        positions[0] = Some(g.start_position().clone());
-        let mut nodes = Vec::new();
-        for id in 1..g.node_count() {
-            let n = g.node(id as u32);
-            let (Some(mv), Some(parent)) = (n.mv, n.parent) else {
-                continue;
-            };
-            let Some(before) = positions[parent as usize].clone() else {
-                continue;
-            };
-            let (san, uci) = (before.san(mv), before.uci(mv));
-            let mut after = before;
-            after.play(mv);
-            let comment = [n.pre_comment.clone(), n.comment.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            nodes.push(json!({
-                "id": id,
-                "parent": parent,
-                "uci": uci,
-                "san": san,
-                "fen": after.to_fen(),
-                "nags": n.nags,
-                "comment": comment,
-            }));
-            positions[id] = Some(after);
-        }
-        games.push(json!({
-            "tags": g.tags,
-            "start_fen": g.start_position().to_fen(),
-            "nodes": nodes,
-            "errors": g.errors,
-        }));
-    }
+    let games: Vec<Value> = sq_pgn::read_games(text)
+        .iter()
+        .take(500)
+        .map(game_tree_json)
+        .collect();
     Ok(json!({ "games": games }))
+}
+
+/// One game as a tree: its tags and every move with its position, symbols
+/// and comments. `intro` is what is said before the first move.
+fn game_tree_json(g: &sq_pgn::Game) -> Value {
+    let mut positions: Vec<Option<Position>> = vec![None; g.node_count()];
+    positions[0] = Some(g.start_position().clone());
+    let first = g.node(0).children.first().copied();
+    let mut intro = String::new();
+    let mut nodes = Vec::new();
+    for id in 1..g.node_count() {
+        let n = g.node(id as u32);
+        let (Some(mv), Some(parent)) = (n.mv, n.parent) else {
+            continue;
+        };
+        let Some(before) = positions[parent as usize].clone() else {
+            continue;
+        };
+        let (san, uci) = (before.san(mv), before.uci(mv));
+        let mut after = before;
+        after.play(mv);
+        let mut said_before = n.pre_comment.clone();
+        if first == Some(id as u32) {
+            intro = said_before.take().unwrap_or_default();
+        }
+        let comment = [said_before, n.comment.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        nodes.push(json!({
+            "id": id,
+            "parent": parent,
+            "uci": uci,
+            "san": san,
+            "fen": after.to_fen(),
+            "nags": n.nags,
+            "comment": comment,
+        }));
+        positions[id] = Some(after);
+    }
+    json!({
+        "tags": g.tags,
+        "start_fen": g.start_position().to_fen(),
+        "intro": intro,
+        "nodes": nodes,
+        "errors": g.errors,
+    })
+}
+
+/// Game `id` of `db`, with its moves and notes.
+fn game_json_of(db: &Database, id: u32) -> Result<GameJson, String> {
+    let g = db.game(id).map_err(|e| e.to_string())?;
+    let header = db
+        .headers(&[id])
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .next()
+        .ok_or("game not found")?;
+    let mut pos = g.start.clone();
+    let mut moves = Vec::with_capacity(g.moves.len());
+    for &m in &g.moves {
+        let san = pos.san(m);
+        let uci = pos.uci(m);
+        pos.play(m);
+        moves.push(MoveJson {
+            uci,
+            san,
+            fen: pos.to_fen(),
+        });
+    }
+    Ok(GameJson {
+        header: HeaderJson::from(header),
+        start_fen: g.start.to_fen(),
+        moves,
+        pgn: g.to_pgn(),
+        annotated: g
+            .annotated_pgn
+            .as_deref()
+            .and_then(|text| sq_pgn::read_games(text).first().map(game_tree_json)),
+        db_path: db.dir().display().to_string(),
+        truncated: g.truncated,
+    })
 }
 
 fn full_path(path: &str) -> Result<PathBuf, String> {
@@ -594,12 +683,33 @@ impl App {
             }
             "import_pgn_text_into" => {
                 let a: IntoArgs = parse(args)?;
-                to_json(self.import_pgn_text_into(&a.path, &a.name, &a.text)?)
+                to_json(self.import_pgn_text_into(&a.path, &a.name, &a.text, a.sync)?)
             }
+            "rename_database" => to_json(self.rename_database(&parse(args)?)?),
+            "delete_games" => to_json(self.delete_games(&parse(args)?, true)?),
+            "restore_games" => to_json(self.delete_games(&parse(args)?, false)?),
+            "database_pgn" => self.database_pgn(&parse::<PathArg>(args)?.path),
+            "find_players" => to_json(self.find_players(&parse(args)?)?),
+            "player_tree" => to_json(self.player_tree(&parse(args)?)?),
+            "player_report" => to_json(self.player_report(&parse(args)?)?),
+            "mark_games" => to_json(self.mark_games(&parse(args)?)?),
+            "set_marks" => to_json(self.set_marks(parse(args)?)?),
+            "list_labels" => to_json(self.list_labels(&parse::<PathArg>(args)?.path)?),
+            "rename_label" => to_json(self.rename_label(&parse(args)?)?),
+            "browse_names" => to_json(self.browse_names(&parse(args)?)?),
+            "rename_named" => to_json(self.rename_named(&parse(args)?)?),
+            "set_named" => to_json(self.set_named(parse(args)?)?),
+            "find_duplicates" => to_json(self.find_duplicates(&parse(args)?)?),
+            "similar_names" => to_json(self.similar_names(&parse(args)?)?),
+            "rename_players" => to_json(self.rename_players(&parse(args)?)?),
+            "set_players" => to_json(self.set_players(parse(args)?)?),
+            "update_game" => to_json(self.update_game(&parse(args)?)?),
+            "update_game_details" => to_json(self.update_game_details(parse(args)?)?),
             "own_database_path" => Ok(json!(
                 self.own_database_path(&parse::<NameArg>(args)?.name)?
             )),
             "search_games" => to_json(self.search_games(parse(args)?)?),
+            "pattern_at" => to_json(self.pattern_at(&parse(args)?)?),
             "load_game" => {
                 let a: IdArgs = parse(args)?;
                 to_json(self.load_game(a.id)?)
@@ -640,6 +750,14 @@ impl App {
                 to_json(self.puzzles(&a)?)
             }
             "puzzle_move" => to_json(puzzle_move(parse(args)?)?),
+            "puzzle_store" => to_json(self.puzzle_store()?),
+            "stored_puzzles" => to_json(self.stored_puzzles(&parse(args)?)?),
+            "add_puzzles" => to_json(self.add_puzzles(&parse(args)?)?),
+            "stop_puzzles" => {
+                self.stop_puzzles();
+                Ok(Value::Null)
+            }
+            "remove_puzzles" => to_json(self.remove_puzzles()?),
             other => Err(format!("unknown command '{other}'")),
         }
     }
@@ -741,7 +859,9 @@ impl App {
                 || db.dir().display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
+            named: false,
             games: s.games,
+            deleted: db.deleted_games().len() as u64,
             players: s.players,
             events: s.events,
             annotated: s.annotated,
@@ -815,9 +935,12 @@ impl App {
     /// A database's summary, as the interface shows it.
     fn describe(&self, db: &Database) -> Result<DbInfo, String> {
         let mut info = App::db_info(db)?;
-        // The folder of a bundled database is named by its id; the name it
-        // has for the user is the one it ships with.
-        if let Some(b) = self.builtin_at(db.dir()) {
+        // A name the user gave it comes first. The folder of a bundled
+        // database is named by its id; its name is the one it ships with.
+        if let Some(name) = db.name().map_err(|e| e.to_string())? {
+            info.name = name;
+            info.named = true;
+        } else if let Some(b) = self.builtin_at(db.dir()) {
             info.name = b.name.into();
         }
         Ok(info)
@@ -1102,7 +1225,9 @@ impl App {
     /// Imports PGN text, for platforms where the interface reads the file
     /// itself (phones, tablets and the browser preview).
     pub fn import_pgn_text(&self, name: &str, text: &str) -> Result<ImportReport, String> {
-        self.with_db("importing games", |db| self.import_text_on(db, name, text))
+        self.with_db("importing games", |db| {
+            self.import_text_on(db, name, text, false)
+        })
     }
 
     fn import_text_on(
@@ -1110,10 +1235,15 @@ impl App {
         db: &mut Database,
         name: &str,
         text: &str,
+        sync: bool,
     ) -> Result<ImportReport, String> {
         let _progress = self.start_import(name);
+        let options = ImportOptions {
+            skip_deleted: sync,
+            ..ImportOptions::default()
+        };
         let stats = db
-            .import_pgn_bytes(text.as_bytes(), &ImportOptions::default(), &mut |s| {
+            .import_pgn_bytes(text.as_bytes(), &options, &mut |s| {
                 self.report_import(name, s)
             })
             .map_err(|e| e.to_string())?;
@@ -1131,12 +1261,14 @@ impl App {
     /// Adds PGN text to the database in the folder `path`, creating it when
     /// it is not there yet. It need not be the open database, which is left
     /// as it is: this is how games reach a database that is not the main one
-    /// (the games played on Lichess, say).
+    /// (the games played on Lichess, say). With `sync`, games the user
+    /// deleted from it are left out.
     fn import_pgn_text_into(
         &self,
         path: &str,
         name: &str,
         text: &str,
+        sync: bool,
     ) -> Result<ImportReport, String> {
         let dir = full_path(path)?;
         let mut open = self.lock_db()?;
@@ -1145,18 +1277,19 @@ impl App {
             // would fight over its index).
             Some(db) if same_folder(db.dir(), &dir) => {
                 let _busy = self.busy("importing games");
-                self.import_text_on(db, name, text)
+                self.import_text_on(db, name, text, sync)
             }
             _ => {
                 drop(open);
                 let mut db = Database::open(&dir).map_err(|e| e.to_string())?;
-                self.import_text_on(&mut db, name, text)
+                self.import_text_on(&mut db, name, text, sync)
             }
         }
     }
 
     /// Where the program keeps databases of its own making (the games played
-    /// on Lichess, say): a folder named after `name`.
+    /// on Lichess, say): a folder named after `name`, or the one that was
+    /// so named before the user renamed it.
     fn own_database_path(&self, name: &str) -> Result<String, String> {
         let (dir, _) = self
             .catalog_paths()
@@ -1169,7 +1302,9 @@ impl App {
         if clean.is_empty() || clean.len() > 40 {
             return Err("That is not a name a database folder can have.".into());
         }
-        Ok(dir.join(format!("{clean}.sqdb")).display().to_string())
+        let folder = App::folder_with_role(&dir, &clean)
+            .unwrap_or_else(|| dir.join(format!("{clean}.sqdb")));
+        Ok(folder.display().to_string())
     }
 
     /// Adds every game of the database in `path` to the open one. Games
@@ -1192,14 +1327,14 @@ impl App {
             let started = Instant::now();
             let (mut games, mut duplicates, mut errors) = (0u64, 0u64, 0u64);
             let mut chunk = String::new();
-            let total = from.game_count() as u32;
+            let total = from.last_game_id();
             let mut id = 1u32;
             loop {
                 let last = id > total;
                 if !last {
                     // A game that cannot be read is left out, not fatal.
-                    if let Ok(g) = from.game(id) {
-                        chunk.push_str(&g.to_pgn());
+                    if let Ok(text) = from.marked_pgn(id) {
+                        chunk.push_str(&text);
                         chunk.push('\n');
                     }
                     id += 1;
@@ -1252,10 +1387,10 @@ impl App {
                 .map_err(|e| format!("Could not create {}: {e}", target.display()))?;
             let mut out = std::io::BufWriter::new(file);
             let mut games = 0u64;
-            for id in 1..=db.game_count() as u32 {
-                if let Ok(g) = db.game(id) {
+            for id in 1..=db.last_game_id() {
+                if let Ok(text) = db.marked_pgn(id) {
                     use std::io::Write;
-                    out.write_all(g.to_pgn().as_bytes())
+                    out.write_all(text.as_bytes())
                         .and_then(|()| out.write_all(b"\n"))
                         .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
                     games += 1;
@@ -1294,7 +1429,7 @@ impl App {
             black: nonempty(a.black),
             player: nonempty(a.player),
             event: nonempty(a.event),
-            site: None,
+            site: nonempty(a.site),
             result,
             min_elo: a.min_elo,
             year_from: a.year_from,
@@ -1303,6 +1438,14 @@ impl App {
             position,
             deep: false,
             material,
+            pattern: match &a.pattern {
+                Some(p) => Some(pattern_of(p)?).filter(|p| !p.is_empty()),
+                None => None,
+            },
+            comment: nonempty(a.comment),
+            annotated: a.annotated.unwrap_or(false),
+            label: nonempty(a.label),
+            min_stars: a.min_stars.filter(|&n| n > 0),
             // In the order they were added, oldest first, the first page is all
             // that is needed; in any other, every match must be known to find the
             // ones that come first.
@@ -1311,7 +1454,32 @@ impl App {
         };
         self.with_db("searching games", |db| {
             let started = Instant::now();
-            let mut r = db.search(&query).map_err(|e| e.to_string())?;
+            // A search that replays every game is kept until another one:
+            // its pages, its sorting and the list a game was opened from
+            // are the same games.
+            let slow = query.pattern.is_some() || query.material.is_some();
+            let whole = Query {
+                limit: None,
+                ..query.clone()
+            };
+            let marks = db.marks_revision().map_err(|e| e.to_string())?;
+            let revision = (db.revision(), marks);
+            let key = format!("{} {revision:?} {whole:?}", db.dir().display());
+            let kept = slow
+                .then(|| lock(&self.last_scan).clone())
+                .flatten()
+                .filter(|(k, _)| *k == key);
+            let mut r = match kept {
+                Some((_, r)) => r,
+                None => {
+                    let query = if slow { &whole } else { &query };
+                    let r = db.search(query).map_err(|e| e.to_string())?;
+                    if slow {
+                        *lock(&self.last_scan) = Some((key, r.clone()));
+                    }
+                    r
+                }
+            };
             db.sort_ids(&mut r.ids, sort, descending)
                 .map_err(|e| e.to_string())?;
             let page: Vec<u32> = if all_ids {
@@ -1342,35 +1510,17 @@ impl App {
         })
     }
 
-    fn load_game(&self, id: u32) -> Result<GameJson, String> {
-        self.with_db("loading a game", |db| {
-            let g = db.game(id).map_err(|e| e.to_string())?;
-            let header = db
-                .headers(&[id])
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .next()
-                .ok_or("game not found")?;
-            let mut pos = g.start.clone();
-            let mut moves = Vec::with_capacity(g.moves.len());
-            for &m in &g.moves {
-                let san = pos.san(m);
-                let uci = pos.uci(m);
-                pos.play(m);
-                moves.push(MoveJson {
-                    uci,
-                    san,
-                    fen: pos.to_fen(),
-                });
-            }
-            Ok(GameJson {
-                header: HeaderJson::from(header),
-                start_fen: g.start.to_fen(),
-                moves,
-                pgn: g.to_pgn(),
-                truncated: g.truncated,
-            })
+    /// The position in which a game first shows what a pattern describes.
+    fn pattern_at(&self, a: &PatternAtArgs) -> Result<Value, String> {
+        let pattern = pattern_of(&a.pattern)?;
+        self.with_db("reading a game", |db| {
+            let ply = db.pattern_ply(a.id, &pattern).map_err(|e| e.to_string())?;
+            Ok(json!({ "ply": ply }))
         })
+    }
+
+    fn load_game(&self, id: u32) -> Result<GameJson, String> {
+        self.with_db("loading a game", |db| game_json_of(db, id))
     }
 
     fn tree(&self, pos: &Position) -> Result<TreeJson, String> {
@@ -2004,6 +2154,60 @@ done
             json!({ "name": "x.pgn", "text": "[White \"E\"]\n\n1. e4 *\n" }),
         )
         .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_opponent_can_be_prepared_for() {
+        let root = std::env::temp_dir().join(format!("sq-opponent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = App::new();
+        let path = root.join("db");
+        app.call("open_database", json!({ "path": path, "create": true }))
+            .unwrap();
+        let text = "[White \"A\"]\n[Black \"Doe, Jane\"]\n[Date \"2025.01.01\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n\n\
+                    [White \"B\"]\n[Black \"Jane Doe\"]\n[Date \"2020.01.01\"]\n[Result \"1/2-1/2\"]\n\n1. e4 c5 1/2-1/2\n";
+        app.call("import_pgn_text", json!({ "name": "x.pgn", "text": text }))
+            .unwrap();
+        // While another database is the open one, too.
+        app.call(
+            "open_database",
+            json!({ "path": root.join("other"), "create": true }),
+        )
+        .unwrap();
+        let found = app
+            .call("find_players", json!({ "path": path, "text": "doe" }))
+            .unwrap();
+        assert_eq!(found[0].as_array().unwrap().len(), 2, "{found}");
+        let names = json!(["Doe, Jane", "Jane Doe"]);
+        let e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+        let tree = |extra: Value| {
+            let mut args = json!({ "path": path, "names": names, "side": "b", "fen": e4 });
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            app.call("player_tree", args).unwrap()
+        };
+        let all = tree(json!({}));
+        assert_eq!(all["record"]["score"], 25.0);
+        assert_eq!(all["moves"].as_array().unwrap().len(), 2);
+        assert_eq!(all["games"][0]["date"], "2025.01.01");
+        assert_eq!(tree(json!({ "year_from": 2024 }))["moves"][0]["san"], "e5");
+        let report = |line: Value, side: &str| {
+            app.call(
+                "player_report",
+                json!({ "path": path, "names": names, "side": side, "lines": [line] }),
+            )
+        };
+        let r = report(json!(["e2e4", "e7e5", "g1f3", "g8f6"]), "b").unwrap();
+        assert_eq!(r["meetings"][0]["known"], 3);
+        assert_eq!(r["meetings"][0]["leaves"]["san"], "Nc6");
+        assert!(report(json!(["e2e5"]), "b").is_err());
+        assert!(report(json!([]), "x").is_err());
+        // The same games as one text, for a backup.
+        let pgn = app.call("database_pgn", json!({ "path": path })).unwrap();
+        assert_eq!(pgn["games"], 2);
+        assert!(pgn["pgn"].as_str().unwrap().contains("Nc6"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3327,10 +3531,46 @@ done
         assert_eq!(nodes[0]["san"], "e4");
         assert_eq!(nodes[0]["nags"][0], 1);
         assert_eq!(nodes[0]["comment"], "Best");
+        assert_eq!(game["intro"], "");
         // c5 is a sibling of e5, both after e4.
         assert_eq!(nodes[1]["parent"], nodes[0]["id"]);
         assert_eq!(nodes[2]["parent"], nodes[0]["id"]);
         assert_eq!(nodes[2]["san"], "c5");
         assert!(r["games"][0]["errors"].as_array().unwrap().is_empty());
+        // What is said before the first move is not about that move.
+        let r = app
+            .call("parse_pgn", json!({ "text": "{Before} 1. e4 {After} *" }))
+            .unwrap();
+        assert_eq!(r["games"][0]["intro"], "Before");
+        assert_eq!(r["games"][0]["nodes"][0]["comment"], "After");
+    }
+
+    #[test]
+    fn a_stored_game_opens_with_its_comments_and_variations() {
+        let dir = std::env::temp_dir().join(format!("sq-app-annotated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = App::new();
+        app.call("open_database", json!({ "path": dir, "create": true }))
+            .unwrap();
+        let text = "[White \"A\"]\n[Black \"B\"]\n[Result \"*\"]\n\n1. e4 {Best} e5 (1... c5 {Sicilian}) 2. Nf3 *\n\n\
+                    [White \"C\"]\n[Black \"D\"]\n[Result \"*\"]\n\n1. d4 d5 *\n";
+        app.call(
+            "import_pgn_text",
+            json!({ "name": "two.pgn", "text": text }),
+        )
+        .unwrap();
+        let g = app.call("load_game", json!({ "id": 1 })).unwrap();
+        assert_eq!(g["moves"].as_array().unwrap().len(), 3);
+        let nodes = g["annotated"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 4, "{g}");
+        assert_eq!(nodes[0]["comment"], "Best");
+        assert!(nodes.iter().any(|n| n["comment"] == "Sicilian"));
+        // The game says which database it is from, as `database_info` does.
+        let info = app.call("database_info", json!({})).unwrap();
+        assert_eq!(g["db_path"], info["path"]);
+        // A plain game has nothing more to say than its moves.
+        let plain = app.call("load_game", json!({ "id": 2 })).unwrap();
+        assert!(plain["annotated"].is_null());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

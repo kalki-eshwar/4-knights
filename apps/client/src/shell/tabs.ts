@@ -4,7 +4,7 @@
 // and reading back); App.tsx holds the state and tabs.tsx draws it.
 
 import type { Color, GameHeader, Line } from '../types';
-import type { GTree } from './gametree';
+import { compact, type GTree, mainline, movesOf } from './gametree';
 import type { Notes } from '../annotations';
 import type { RoundGame } from './broadcasts';
 
@@ -62,6 +62,11 @@ export interface Snapshot {
   header?: GameHeader;
   title?: string;
   orientation: Color;
+  /** A database game: which one (see `Line`). */
+  dbPath?: string;
+  origin?: string;
+  /** The user changed it, and the changes are kept nowhere else (those of a database game are). */
+  own?: boolean;
 }
 
 export interface Tab {
@@ -71,7 +76,7 @@ export interface Tab {
   module?: string;
   /** A database tab: the folder of the database it shows (the main database while it is in front). */
   dbPath?: string;
-  /** The ribbon shown with it (a `SectionId` of the app). */
+  /** The section whose tools are shown with it (a `SectionId` of the app). */
   section?: string | null;
   /** A game tab: what it was opened with (`version` counts the times it was replaced). */
   line?: Line;
@@ -80,6 +85,12 @@ export interface Tab {
   list?: GameList;
   /** A game opened from a broadcast round. */
   round?: RoundList;
+  /** A game tab: what is on it exists nowhere else, so no other game may take its place. */
+  own?: boolean;
+  /** A game tab: the tab the game was opened from, to go back to. */
+  from?: string;
+  /** A screen tab: the screens it was on before, the latest last. */
+  trail?: Place[];
 }
 
 export const homeTab = (): Tab => ({ id: HOME_ID, kind: 'home' });
@@ -96,6 +107,40 @@ export function newGameId(): string {
 /** The tabs with `tab` added at the end; a screen that is already open is not added twice. */
 export function withTab(tabs: Tab[], tab: Tab): Tab[] {
   return tabs.some((t) => t.id === tab.id) ? tabs : [...tabs, tab];
+}
+
+/** The tabs after the folder of a database moved from `from` to `to`; `idOf` gives a tab's new id for its old one. */
+export function movedTabs(tabs: Tab[], from: string, to: string): { tabs: Tab[]; idOf: (id: string) => string } {
+  const idOf = (id: string) => (id === databaseTabId(from) ? databaseTabId(to) : id);
+  const at = <T extends { dbPath?: string }>(x: T): T => (x.dbPath === from ? { ...x, dbPath: to } : x);
+  return {
+    idOf,
+    tabs: tabs.map((t) => ({
+      ...at(t),
+      id: idOf(t.id),
+      ...(t.line ? { line: at(t.line) } : {}),
+      ...(t.snap ? { snap: at(t.snap) } : {}),
+      ...(t.list ? { list: at(t.list) } : {}),
+      ...(t.trail ? { trail: t.trail.map(at) } : {}),
+      ...(t.from ? { from: idOf(t.from) } : {}),
+    })),
+  };
+}
+
+/** The tabs after games of a database got another number (`null`: deleted), so that their lists step to games that are there. */
+export function renumberedTabs(tabs: Tab[], dbPath: string, changed: Map<number, number | null>): Tab[] {
+  return tabs.map((t) => {
+    const list = t.list;
+    if (!list?.ids || list.dbPath !== dbPath || !list.ids.some((id) => changed.has(id))) return t;
+    const shown = list.ids[list.index];
+    const ids = list.ids.map((id) => (changed.has(id) ? changed.get(id)! : id)).filter((id): id is number => id !== null);
+    const gone = list.ids.length - ids.length;
+    // A deleted game still shown keeps its place: the next one steps in there.
+    const now = changed.has(shown) ? changed.get(shown)! : shown;
+    const before = list.ids.slice(0, Math.max(0, list.index)).filter((id) => changed.get(id) !== null).length;
+    const index = list.index < 0 ? -1 : now === null ? Math.max(0, before - 1) : before;
+    return { ...t, list: { ...list, ids, index, total: list.total === null ? null : list.total - gone } };
+  });
 }
 
 /** `id` moved to place `to` of the tabs (Home stays first, so the least is 1). */
@@ -204,6 +249,8 @@ interface SavedGame {
   header?: GameHeader;
   title?: string;
   orientation: Color;
+  dbPath?: string;
+  origin?: string;
 }
 
 interface SavedTab {
@@ -215,10 +262,13 @@ interface SavedTab {
   game?: SavedGame;
   list?: { query: Record<string, unknown>; fen?: string; label?: string; dbPath: string; index: number; total: number | null };
   round?: { tourId: string; tourName: string; roundId: string; roundName: string; key: string; index: number };
+  own?: boolean;
 }
 
 export interface SavedTabs {
   v: 1;
+  /** Whether the tabs say which games are the user's own. */
+  own?: true;
   active: string;
   tabs: SavedTab[];
 }
@@ -236,10 +286,11 @@ export function saveTabs(tabs: Tab[], active: string): SavedTabs {
         id: t.id,
         kind: 'game',
         game: s
-          ? { startFen: s.startFen, tree: s.tree, notes: s.notes, cur: s.cur, header: s.header, title: s.title, orientation: s.orientation }
-          : { startFen: l!.startFen, tree: l!.imported?.tree ?? { nodes: [] }, notes: l!.imported?.notes ?? {}, cur: l!.cur ?? 0, header: l!.header, title: l!.title, orientation: l!.orientation ?? 'w' },
+          ? { startFen: s.startFen, tree: s.tree, notes: s.notes, cur: s.cur, header: s.header, title: s.title, orientation: s.orientation, dbPath: s.dbPath, origin: s.origin }
+          : { startFen: l!.startFen, tree: l!.imported?.tree ?? { nodes: [] }, notes: l!.imported?.notes ?? {}, cur: l!.cur ?? 0, header: l!.header, title: l!.title, orientation: l!.orientation ?? 'w', dbPath: l!.dbPath, origin: l!.origin },
         list: t.list ? { query: t.list.query, fen: t.list.fen, label: t.list.label, dbPath: t.list.dbPath, index: t.list.index, total: t.list.total } : undefined,
         round: t.round ? { tourId: t.round.tourId, tourName: t.round.tourName, roundId: t.round.roundId, roundName: t.round.roundName, key: t.round.key, index: t.round.index } : undefined,
+        own: t.own || undefined,
       });
     }
   }
@@ -250,15 +301,15 @@ export function saveTabs(tabs: Tab[], active: string): SavedTabs {
     const a = out.find((t) => t.id === active);
     if (a && !kept.includes(a)) kept = [a, ...kept.slice(1)];
   }
-  return { v: 1, active, tabs: kept };
+  return { v: 1, own: true, active, tabs: kept };
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isStr = (x: unknown): x is string => typeof x === 'string';
 const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x);
 
-/** Whether `t` is a game tree that the board can open: nodes numbered in order, linked both ways. */
-export function validTree(t: unknown): t is GTree {
+/** Whether the nodes of `t` are numbered in order and every child knows its parent. Moves may still hang loose. */
+function linkedTree(t: unknown): t is GTree {
   if (!isObj(t) || !Array.isArray(t.nodes) || t.nodes.length === 0 || t.nodes.length > 20000) return false;
   const nodes = t.nodes as unknown[];
   for (let i = 0; i < nodes.length; i++) {
@@ -275,29 +326,31 @@ export function validTree(t: unknown): t is GTree {
       if (!isObj(child) || child.parent !== i) return false;
     }
   }
-  // Every move node must hang from its parent's children, or it is lost to the board.
-  for (let i = 1; i < nodes.length; i++) {
-    const parent = nodes[(nodes[i] as { parent: number }).parent] as { children: number[] };
-    if (!parent.children.includes(i)) return false;
-  }
   return true;
 }
+
+/** Whether `t` is a game tree that the board can open: linked both ways, with every move reachable from the start. */
+export const validTree = (t: unknown): t is GTree => linkedTree(t) && compact(t).tree === t;
 
 function validHeader(h: unknown): h is GameHeader {
   return isObj(h) && isStr(h.white) && isStr(h.black) && isStr(h.result);
 }
 
 function restoreGame(g: unknown): SavedGame | null {
-  if (!isObj(g) || !isStr(g.startFen) || !validTree(g.tree)) return null;
-  const cur = isInt(g.cur) && g.cur >= 0 && g.cur < g.tree.nodes.length ? g.cur : 0;
+  if (!isObj(g) || !isStr(g.startFen) || !linkedTree(g.tree)) return null;
+  // Older versions left deleted moves in the tree, hanging loose: the game is fine without them.
+  const { tree, at } = compact(g.tree);
+  const cur = isInt(g.cur) && g.cur >= 0 && g.cur < g.tree.nodes.length ? at(g.cur) : 0;
   return {
     startFen: g.startFen,
-    tree: g.tree,
+    tree,
     notes: isObj(g.notes) ? (g.notes as Notes) : {},
     cur,
     header: validHeader(g.header) ? g.header : undefined,
     title: isStr(g.title) ? g.title : undefined,
     orientation: g.orientation === 'b' ? 'b' : 'w',
+    dbPath: isStr(g.dbPath) && g.dbPath ? g.dbPath : undefined,
+    origin: isStr(g.origin) ? g.origin : undefined,
   };
 }
 
@@ -322,12 +375,15 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
         version: 1,
         line: {
           startFen: g.startFen,
-          moves: [],
+          // The screens that work on "the game on the board" read these.
+          moves: movesOf(g.tree, mainline(g.tree)),
           header: g.header,
           title: g.title,
           orientation: g.orientation,
           cur: g.cur,
           imported: { tree: g.tree, notes: g.notes },
+          dbPath: g.dbPath,
+          origin: g.origin,
         },
       };
       const l = r.list;
@@ -341,6 +397,8 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
           index: isInt(l.index) ? l.index : -1,
           total: isInt(l.total) ? l.total : null,
         };
+        // A tab kept by a version that did not say: its game is from its list's database.
+        if (tab.line && !tab.line.dbPath && l.dbPath) tab.line.dbPath = l.dbPath;
       }
       const b = r.round;
       if (isObj(b) && isStr(b.tourId) && isStr(b.roundId) && b.tourId && b.roundId) {
@@ -356,6 +414,8 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
           readAt: 0,
         };
       }
+      // Kept by a version that did not say: a game from nowhere may be the user's own.
+      tab.own = r.own === true || (raw.own !== true && !g.dbPath && !tab.round && g.tree.nodes.length > 1);
       tabs.push(tab);
       seen.add(r.id);
     }
@@ -363,3 +423,80 @@ export function restoreTabs(raw: unknown, screens: readonly string[], sections: 
   const active = isStr(raw.active) && seen.has(raw.active) ? raw.active : HOME_ID;
   return { tabs, active };
 }
+
+// ------------------------------------------------------- where things open
+
+/** A screen, and the database it shows: what a screen tab is on. */
+export interface Place {
+  module: string;
+  dbPath?: string;
+  section?: string | null;
+}
+
+/** How many screens back a tab remembers. */
+const MAX_TRAIL = 20;
+
+const placeOf = (t: Tab): Place => ({ module: t.module ?? '', dbPath: t.dbPath, section: t.section });
+/** The same screen; the Database screen is another one for each database (one that names none is for any). */
+const samePlace = (a: Place, b: Place) => a.module === b.module && (a.module !== 'database' || !a.dbPath || !b.dbPath || a.dbPath === b.dbPath);
+
+/** An id for a new tab on `p`. A tab keeps its id when it moves on, so the plain one can be taken. */
+function freeId(tabs: Tab[], p: Place): string {
+  const plain = p.module === 'database' && p.dbPath ? databaseTabId(p.dbPath) : screenId(p.module);
+  let id = plain;
+  for (let n = 2; tabs.some((t) => t.id === id); n++) id = `${plain}#${n}`;
+  return id;
+}
+
+/**
+ * Opens a screen: in the tab that shows it already; else in place of the
+ * screen in the tab `here` (or the last screen tab, when `here` is Home or a
+ * game), which remembers where it was; or in a tab of its own, with `newTab`
+ * or when no screen is open.
+ */
+export function openPlace(tabs: Tab[], here: string, place: Place, newTab: boolean): { tabs: Tab[]; active: string } {
+  const isHere = (t: Tab) => t.id === here;
+  const shows = tabs.filter((t) => t.kind === 'screen' && samePlace(placeOf(t), place));
+  const found = shows.find(isHere) ?? shows[0];
+  if (found) {
+    const section = place.section === undefined ? found.section : place.section;
+    const dbPath = found.dbPath ?? place.dbPath;
+    const same = found.section === section && found.dbPath === dbPath;
+    return { active: found.id, tabs: same ? tabs : tabs.map((t) => (t === found ? { ...t, section, dbPath } : t)) };
+  }
+  const screens = tabs.filter((t) => t.kind === 'screen');
+  const target = newTab ? undefined : (screens.find(isHere) ?? screens[screens.length - 1]);
+  if (!target) {
+    const id = freeId(tabs, place);
+    return { active: id, tabs: [...tabs, { id, kind: 'screen', ...place }] };
+  }
+  const was = placeOf(target);
+  const trail = [...(target.trail ?? []).filter((p) => !samePlace(p, place) && !samePlace(p, was)), was].slice(-MAX_TRAIL);
+  return { active: target.id, tabs: tabs.map((t) => (t === target ? { id: t.id, kind: 'screen', ...place, trail } : t)) };
+}
+
+/** Where "back" goes from a tab: the screen it was on before, or the tab its game was opened from. */
+export function backFrom(tabs: Tab[], id: string): { place: Place } | { tab: string } | null {
+  const t = tabs.find((x) => x.id === id);
+  if (t?.kind === 'game') return t.from && t.from !== HOME_ID && tabs.some((x) => x.id === t.from) ? { tab: t.from } : null;
+  const place = t?.trail?.[t.trail.length - 1];
+  return place ? { place } : null;
+}
+
+/** The tabs with `id` back on the screen it was on before. */
+export function wentBack(tabs: Tab[], id: string): Tab[] {
+  return tabs.map((t) => (t.id === id && t.trail?.length ? { id, kind: 'screen', ...t.trail[t.trail.length - 1], trail: t.trail.slice(0, -1) } : t));
+}
+
+/**
+ * The game tab whose board another game may take the place of: the last one
+ * used, unless what is on it exists nowhere else (moves or notes the user
+ * made, a game they played or pasted). `null`: open a new tab.
+ */
+export function boardToReuse(tabs: Tab[], preferred: string | null): Tab | null {
+  const free = (t: Tab) => t.kind === 'game' && !t.own;
+  return tabs.find((t) => t.id === preferred && free(t)) ?? [...tabs].reverse().find(free) ?? null;
+}
+
+/** Whether a click asks for a new tab, as in a browser: with Command on a Mac, with Ctrl elsewhere. */
+export const asksForTab = (e: { metaKey: boolean; ctrlKey: boolean }, mac: boolean): boolean => (mac ? e.metaKey : e.ctrlKey);

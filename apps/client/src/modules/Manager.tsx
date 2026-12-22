@@ -91,25 +91,32 @@ export function Manager({ shell }: { shell: Shell }) {
   return (
     <div className="page">
       <h1>Databases</h1>
-      <p className="lead">Click a database to open it. It gets a tab of its own, so you can keep several open and switch between them.</p>
+      <p className="lead">Click a database to open it.</p>
 
-      <div className="db-actions">
+      <div className="db-group">
         <button className="button primary" onClick={shell.openDatabase} disabled={!!busy}>
           <RIcon name="folder" size={18} /> Open a database…
         </button>
         <button className="button" onClick={shell.newDatabase} disabled={!!busy}>
           <RIcon name="plus" size={18} /> New database…
         </button>
-        <button className="button" onClick={addPgn} disabled={!db || !!busy}>
-          <RIcon name="import" size={18} /> Add games from PGN…
-        </button>
-        <button className="button" onClick={mergeFolder} disabled={!db || !!busy}>
-          <RIcon name="layers" size={18} /> Merge a database folder…
-        </button>
-        <button className="button" onClick={exportAll} disabled={!db || db.games === 0 || !!busy} title="Save every game of the main database as a PGN file">
-          <RIcon name="export" size={18} /> Export the main database…
-        </button>
       </div>
+      {db && (
+        <div className="db-group" role="group" aria-label={`For ${db.name}`}>
+          <span className="muted small">
+            For <strong>{db.name}</strong>, the main one:
+          </span>
+          <button className="button" onClick={addPgn} disabled={!!busy}>
+            <RIcon name="import" size={18} /> Add games from PGN…
+          </button>
+          <button className="button" onClick={mergeFolder} disabled={!!busy}>
+            <RIcon name="layers" size={18} /> Merge a database folder…
+          </button>
+          <button className="button" onClick={exportAll} disabled={db.games === 0 || !!busy} title="Save all its games as a PGN file">
+            <RIcon name="export" size={18} /> Export as PGN…
+          </button>
+        </div>
+      )}
       {busy && (
         <p className="muted" role="status">
           {busy}
@@ -161,7 +168,7 @@ export function Manager({ shell }: { shell: Shell }) {
                   </span>
                 </button>
                 <span className="db-buttons">
-                  <button className="button" onClick={() => setEditing(d)} disabled={!!busy} title="Change its name and icon">
+                  <button className="button" onClick={() => setEditing(d)} disabled={!!busy} title="Rename it or change its icon">
                     Edit
                   </button>
                   {!main && (

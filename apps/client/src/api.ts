@@ -43,15 +43,34 @@ function errorText(e: unknown): string {
 }
 
 /**
- * Commands that can take minutes on a big database: an import, opening or
- * catching up with a database whose index needs repair, a search or a
- * puzzle hunt through every game, and (on phones) waiting for the database
- * to open at start-up. They have no time limit. Database commands that
+ * Commands that can take minutes on a big database: an import, a merge or an
+ * export, opening or catching up with a database whose index needs repair, a
+ * search or a puzzle hunt through every game, and (on phones) waiting for the
+ * database to open at start-up; and waiting for the person to sign in to
+ * Lichess in the browser, which stops by itself. They have no time limit. Database commands that
  * find another one running answer "busy" within seconds.
  */
 const UNLIMITED = new Set([
   'import_pgn',
   'import_pgn_text',
+  'import_pgn_text_into',
+  'rename_database',
+  'delete_games',
+  'restore_games',
+  'update_game',
+  'update_game_details',
+  'find_duplicates',
+  'similar_names',
+  'rename_players',
+  'mark_games',
+  'set_marks',
+  'rename_label',
+  'browse_names',
+  'rename_named',
+  'set_named',
+  'set_players',
+  'merge_database',
+  'export_database',
   'catalog_install',
   'catalog_add',
   'open_database',
@@ -59,10 +78,15 @@ const UNLIMITED = new Set([
   'search_games',
   'puzzles',
   'startup_error',
+  'oauth_wait',
+  'add_puzzles',
 ]);
 
 /** How long any other command may take. The slowest, an analysis, stops itself after 30 s. */
 const TIME_LIMIT_MS = 90_000;
+
+/** The time limit of a command in milliseconds, or null if it has none. */
+export const timeLimit = (cmd: string): number | null => (UNLIMITED.has(cmd) ? null : TIME_LIMIT_MS);
 
 function noAnswer(cmd: string, ms: number): Error {
   return new Error(`The ${cmd} request got no answer in ${Math.round(ms / 1000)} s.`);
@@ -75,19 +99,40 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const SLOW_MS = 700;
 /** Commands that run all the time or have a progress display of their own. */
-const QUIET = new Set(['analyse', 'import_progress', 'game_state', 'position', 'play', 'bot_move', 'engine_options']);
+const QUIET = new Set(['analyse', 'import_progress', 'game_state', 'position', 'play', 'bot_move', 'engine_options', 'oauth_wait', 'puzzle_store', 'add_puzzles']);
 const LABELS: Record<string, string> = {
   search_games: 'Searching the games',
   tree: 'Reading the opening tree',
   import_pgn: 'Importing games',
   import_pgn_text: 'Importing games',
+  import_pgn_text_into: 'Importing games',
   catalog_install: 'Setting up the database',
   catalog_add: 'Adding the games',
   merge_database: 'Merging databases',
   export_database: 'Exporting games',
   open_database: 'Opening the database',
   load_game: 'Loading the game',
+  rename_database: 'Renaming the database',
+  delete_games: 'Deleting games',
+  restore_games: 'Bringing the games back',
+  update_game: 'Saving the game',
+  update_game_details: 'Saving the game',
+  find_players: 'Looking for the player',
+  player_tree: 'Reading the player’s games',
+  player_report: 'Comparing the player’s openings',
+  database_pgn: 'Gathering your games',
+  find_duplicates: 'Looking for duplicate games',
+  similar_names: 'Comparing the names',
+  rename_players: 'Changing the names',
+  set_players: 'Changing the names',
+  rename_named: 'Changing the names',
+  set_named: 'Changing the names',
+  browse_names: 'Counting the names',
+  mark_games: 'Marking the games',
+  set_marks: 'Marking the games',
+  rename_label: 'Changing the tag',
   parse_pgn: 'Reading the game',
+  stored_puzzles: 'Choosing a puzzle',
   engine_probe: 'Checking the engine',
   stats: 'Gathering statistics',
 };
@@ -123,7 +168,7 @@ export async function call<T>(cmd: string, args: object = {}): Promise<T> {
 }
 
 async function run<T>(cmd: string, args: object): Promise<T> {
-  const limit = UNLIMITED.has(cmd) ? null : TIME_LIMIT_MS;
+  const limit = timeLimit(cmd);
   if (inNativeApp) {
     const { invoke } = await import('@tauri-apps/api/core');
     let timer: ReturnType<typeof setTimeout> | undefined;

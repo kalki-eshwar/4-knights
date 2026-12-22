@@ -2,8 +2,8 @@
 // kept with the node's path (the moves that lead to it) and written into
 // PGN. Games from a database remember their annotations between visits.
 
-import { storageGet, storageSet } from './chess';
-import type { GTree } from './shell/gametree';
+import { storageGet, storageKeep } from './chess';
+import { keyOf, type GTree } from './shell/gametree';
 
 /** Colours of arrows and highlights, as in PGN's %cal and %csl commands. */
 export type ShapeColor = 'G' | 'R' | 'B' | 'Y';
@@ -45,6 +45,13 @@ export const SYMBOLS: { id: string; text: string; nag: number; label: string }[]
   { id: 'tempo', text: '\u27f3', nag: 140, label: 'With the idea' },
 ];
 
+/** The notes whose move is still in the tree (`notes` itself when all are). */
+export function notesIn(tree: GTree, notes: Notes): Notes {
+  const keys = new Set(tree.nodes.map((n) => keyOf(tree, n.id)));
+  const left = Object.entries(notes).filter(([k]) => keys.has(k));
+  return left.length === Object.keys(notes).length ? notes : Object.fromEntries(left);
+}
+
 export const symbolText = (id: string): string => SYMBOLS.find((s) => s.id === id)?.text ?? '';
 
 export const isEmptyNote = (n: Note): boolean => !n.symbol && !n.comment.trim() && n.shapes.length === 0;
@@ -67,18 +74,34 @@ export function toggleShape(shapes: Shape[], s: Shape): Shape[] {
 
 // ---- Keeping the annotations of a database game between visits ----
 
-interface Saved {
+export interface SavedGame {
   tree: GTree;
   notes: Notes;
+  /** The database game these belong to (`originOf`): its number alone could come to mean another game. */
+  origin?: string;
 }
 
-export function loadSaved(key: string): Saved | null {
-  return storageGet<Record<string, Saved>>('sq.annotated', {})[key] ?? null;
+/** Keeps the notes of a database's games with it when its folder moves. False when the device had no room. */
+export function moveSaved(from: string, to: string): boolean {
+  const all = storageGet<Record<string, SavedGame>>('sq.annotated', {});
+  const mine = Object.entries(all).filter(([k]) => k.startsWith(`${from}#`) && /^\d+$/.test(k.slice(from.length + 1)));
+  if (!mine.length) return true;
+  for (const [k, v] of mine) {
+    delete all[k];
+    all[`${to}${k.slice(from.length)}`] = v;
+  }
+  return storageKeep('sq.annotated', all);
 }
 
-export function save(key: string, data: Saved | null) {
-  const all = storageGet<Record<string, Saved>>('sq.annotated', {});
+export function loadSaved(key: string): SavedGame | null {
+  return storageGet<Record<string, SavedGame>>('sq.annotated', {})[key] ?? null;
+}
+
+/** Keeps `data` (or forgets it, for null). False when the device had no room for it. */
+export function save(key: string, data: SavedGame | null): boolean {
+  const all = storageGet<Record<string, SavedGame>>('sq.annotated', {});
+  if (!data && !(key in all)) return true;
   if (data) all[key] = data;
   else delete all[key];
-  storageSet('sq.annotated', all);
+  return storageKeep('sq.annotated', all);
 }

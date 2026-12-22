@@ -17,6 +17,11 @@ export function scoreCp(cp: number | null, mate: number | null, fen: string): nu
   return Math.max(-CLAMP, Math.min(CLAMP, cp ?? 0));
 }
 
+/** The score of a position the move `san` led to, if that ended the game by mate: an engine has nothing to say there. */
+export function mateScore(san: string | undefined, fen: string): number | null {
+  return san?.endsWith('#') ? scoreCp(null, 0, fen) : null;
+}
+
 /** The chance of winning, 0 to 100, for a centipawn score (Lichess's curve). */
 export function winPercent(cp: number): number {
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
@@ -27,6 +32,12 @@ export function classifyLoss(loss: number): MoveClass {
   if (loss >= 100) return 'mistake';
   if (loss >= 50) return 'inaccuracy';
   return 'ok';
+}
+
+/** How long a game is, as players count: a move is one by each side ("39 moves", not 77). */
+export function countMoves(plies: number, startFen: string): string {
+  const n = Math.ceil((plies + (turnOf(startFen) === 'b' ? 1 : 0)) / 2);
+  return `${n} ${n === 1 ? 'move' : 'moves'}`;
 }
 
 export interface ReviewedMove {

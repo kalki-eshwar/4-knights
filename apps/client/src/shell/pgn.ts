@@ -56,8 +56,9 @@ export function buildTreePgn(opts: {
   /** The comment text for a node: shapes first, then the words. */
   const commentOf = (id: number): string => {
     const note = opts.notes[keyOf(t, id)];
-    if (!note) return '';
-    const text = `${shapeCommands(note.shapes)}${note.shapes.length && note.comment.trim() ? ' ' : ''}${note.comment.trim().replace(/[{}]/g, '')}`;
+    const commands = `${note ? shapeCommands(note.shapes) : ''}${t.nodes[id].extra?.commands ?? ''}`;
+    const words = note?.comment.trim().replace(/[{}]/g, '') ?? '';
+    const text = `${commands}${commands && words ? ' ' : ''}${words}`;
     return text ? ` {${text}}` : '';
   };
 
@@ -74,7 +75,8 @@ export function buildTreePgn(opts: {
       const note = opts.notes[keyOf(t, id)];
       const sym = SYMBOLS.find((x) => x.id === note?.symbol);
       const san = t.nodes[id].move!.san + (sym && sym.nag <= 6 ? sym.id : '');
-      const nag = sym && sym.nag > 6 ? ` $${sym.nag}` : '';
+      const others = (t.nodes[id].extra?.nags ?? []).filter((n) => n !== sym?.nag);
+      const nag = [...(sym && sym.nag > 6 ? [sym.nag] : []), ...others].map((n) => ` $${n}`).join('');
       const label = white ? `${number}. ` : forceNumber ? `${number}... ` : '';
       const comment = commentOf(id);
       parts.push(`${label}${san}${nag}${comment}`);
@@ -93,6 +95,9 @@ export function buildTreePgn(opts: {
       first = false;
     }
   };
+  // What is said about the starting position comes before the first move.
+  const intro = commentOf(0).trim();
+  if (intro) parts.push(intro);
   line(0, undefined, 0, !startWhite);
   parts.push(result);
   // The opening and closing brackets stick to their neighbours.

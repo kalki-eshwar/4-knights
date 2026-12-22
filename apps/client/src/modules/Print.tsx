@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import type { Shell } from '../App';
 import { Diagram } from '../components/Diagram';
+import { placeText } from '../shell/place';
 import { START_FEN, turnOf } from '../chess';
 
 export function Print({ shell }: { shell: Shell }) {
@@ -63,7 +64,7 @@ export function Print({ shell }: { shell: Shell }) {
         <h2 className="paper-title">
           {h?.white || 'White'} – {h?.black || 'Black'} {h?.result ? ` ${h.result}` : ''}
         </h2>
-        <p className="paper-sub">{[h?.event, h?.site, h?.date].filter((v) => v && v !== '?').join(' · ')}</p>
+        <p className="paper-sub">{[h?.event, placeText(h?.site), h?.date].filter((v) => v && v !== '?').join(' · ')}</p>
         <div className="paper-diagrams">
           {diagrams.map((d, i) => (
             <Diagram key={i} fen={d.fen} size={170} caption={d.caption} />

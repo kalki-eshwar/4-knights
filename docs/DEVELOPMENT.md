@@ -102,7 +102,7 @@ packages: `npm --prefix apps/client run test:unit`.
 
 One app runs everywhere. The interface calls Rust through one Tauri
 command, `api(cmd, args)`, which runs `sq_app::App::call` off the UI
-thread. On phones (narrow screens) the sidebar becomes a bottom tab bar,
+thread. On phones (narrow screens) the sections become a bottom tab bar,
 and the app keeps its games in a "My games" database in its own storage.
 
 Games (Play and Online) share one layout, `components/GameLayout.tsx`. On
@@ -211,8 +211,16 @@ downloaded for the first time unasked.
 
 `apps/client/src/shell/tabs.ts` holds the plain logic (open, close, reorder,
 step through a list of games, save and restore); `App.tsx` holds the state.
-Home is always the first tab. A screen tab is one per screen, except the database
-screen, which is one per database (`databaseTabId(path)`, `Tab.dbPath`): the tab in front
+Home is always the first tab. Unless *Settings > General > Open things in new tabs*
+is on (or the click is with Cmd, Ctrl elsewhere), a screen opens in place of the
+one in the tab (`openPlace`), which keeps a trail for Back, and a game opens on
+the board used last (`boardToReuse`), except when that holds work kept nowhere
+else (`Tab.own`). So a tab's id does not say which screen it shows: read
+`Tab.module`. Screens left this way stay mounted (`alive` in `App.tsx`), so a
+game being played there goes on. The tools of each section are in
+`shell/sections.ts`, the pinned ones in `shell/toolbar.ts`.
+
+The Database screen is another place for each database (`Tab.dbPath`): the tab in front
 decides which database is the main one (the backend keeps one open), and `App.tsx` opens
 the database of the tab that comes to the front. A game tab has
 its own analysis board (`modules/Analysis.tsx`), and "the game on the board"

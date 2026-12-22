@@ -103,8 +103,27 @@ export function applyEvent(game: LiveGame | null, ev: LichessEvent, me: string, 
 
 export const isOver = (status: string): boolean => status !== 'created' && status !== 'started';
 
-/** Whose turn it is. */
-export const turnOf = (g: LiveGame): Color => (g.moves.length % 2 === 0 ? 'w' : 'b');
+/** Whose turn it is (a game set up from a position may begin with Black). */
+export const turnOf = (g: LiveGame): Color => ((g.moves.length % 2 === 0) === (g.startFen.split(' ')[1] !== 'b') ? 'w' : 'b');
+
+/**
+ * Whether you may move on the board now. `shown` is the moves the board has
+ * worked out so far and `sending` is true while a move of yours is on its way:
+ * in both cases the board can be a move ahead of or behind Lichess, and the
+ * moves it would allow are your opponent's.
+ */
+export function canMove(g: LiveGame, shown: readonly string[], sending: boolean): boolean {
+  if (!g.you || isOver(g.status) || sending || turnOf(g) !== g.you) return false;
+  return shown.length === g.moves.length && shown.every((m, i) => m === g.moves[i]);
+}
+
+/**
+ * Whether a game that Lichess says has started opens by itself. It never
+ * takes the place of a game being played; one announced before (Lichess
+ * lists every game again when the connection comes back) was already opened
+ * or offered; and a correspondence game can wait in the lobby.
+ */
+export const opensItself = (a: { playing: boolean; announced: boolean; speed: string }): boolean => !a.playing && !a.announced && a.speed !== 'correspondence';
 
 /** Milliseconds left on `side`'s clock at `now`. Lichess starts the clocks
  *  only after both sides have moved. */

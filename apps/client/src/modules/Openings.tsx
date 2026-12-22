@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { fetchHeaders, yearOf } from '../shell/headers';
+import { lineOfGame } from '../shell/storedGame';
 import type { GameHeader, GameJson } from '../types';
 
 const GROUPS: [string, string][] = [
@@ -72,7 +73,7 @@ export function Openings({ shell }: { shell: Shell }) {
   async function open(id: number) {
     try {
       const g = await call<GameJson>('load_game', { id });
-      shell.openInAnalysis({ startFen: g.start_fen, moves: g.moves, header: g.header });
+      shell.openInAnalysis(lineOfGame(g));
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     }

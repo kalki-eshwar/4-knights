@@ -3,6 +3,7 @@
 
 import { useState } from 'react';
 import type { Shell } from '../App';
+import { Diagram } from '../components/Diagram';
 import { readTextFiles, saveText } from '../api';
 import { bookKey, isBook, isBuiltinBook, useBooks, type BookMove } from '../books';
 
@@ -75,9 +76,10 @@ export function Books({ shell }: { shell: Shell }) {
           </p>
           {book ? (
             <>
-              <h2>Book moves here</h2>
+              <h2>Book moves for the position on the analysis board</h2>
+              <Diagram fen={shell.boardFen} size={150} />
               {moves.length === 0 ? (
-                <p className="muted">The book has nothing for the position on the analysis board.</p>
+                <p className="muted">The book has nothing for this position.</p>
               ) : (
                 <table className="report">
                   <tbody>
@@ -88,8 +90,11 @@ export function Books({ shell }: { shell: Shell }) {
                         </td>
                         <td>{m.games.toLocaleString()} games</td>
                         <td className="bar-cell">
-                          <div className="weight-bar" style={{ width: `${Math.max(3, m.weight)}%` }}>
-                            {m.weight.toFixed(0)}%
+                          <div className="share">
+                            <div>
+                              <div className="weight-bar" style={{ width: `${Math.max(3, m.weight)}%` }} />
+                            </div>
+                            <span>{m.weight.toFixed(0)}%</span>
                           </div>
                         </td>
                       </tr>

@@ -241,7 +241,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     }
   };
 
-  // A game opens in its own tab that steps through the whole round, whichever game of the list it was.
+  // A game opens on a board that steps through the whole round, whichever game of the list it was.
   const open = (g: RoundGame) => {
     if (!detail || !round || !games) return;
     void shell.openRound(

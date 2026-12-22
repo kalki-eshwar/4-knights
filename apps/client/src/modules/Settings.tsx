@@ -4,7 +4,8 @@
 
 import type { Shell, Theme } from '../App';
 import { useEffect, useRef, useState } from 'react';
-import { inDesktopApp, inNativeApp, isMobile, pickFolder } from '../api';
+import { inDesktopApp, inNativeApp, isMobile, pickFolder, readTextFiles, saveText } from '../api';
+import { makeBackup, readBackup, restoreBackup, summary, type Backup } from '../shell/backup';
 import { storageGet, storageSet } from '../chess';
 import { setPref, usePref } from '../shell/prefs';
 import { DEFAULT_LAYOUT, setLayout, usePaneLayout } from '../shell/paneLayout';
@@ -12,9 +13,11 @@ import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { Icon } from '../components/Icon';
 import { Switch } from '../components/Switch';
+import { usePhone } from '../shell/usePhone';
 import { ShortcutSettings } from '../components/ShortcutSettings';
 import { checkForUpdates, contentDue, installAppUpdate, installContent, restartApp, setAutoInstall, useUpdates, type Offer } from '../updates';
 import { ExternalLink } from '../components/ExternalLink';
+import { EngineList } from './Engines';
 import { Markdown } from '../components/Markdown';
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -23,7 +26,7 @@ const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ];
 
-type Group = 'appearance' | 'engines' | 'lichess' | 'updates' | 'about';
+type Group = 'appearance' | 'engines' | 'lichess' | 'backup' | 'updates' | 'about';
 
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
@@ -33,6 +36,7 @@ export function Settings({ shell }: { shell: Shell }) {
     { id: 'appearance', label: 'General' },
     { id: 'engines', label: 'Engines' },
     { id: 'lichess', label: 'Lichess' },
+    { id: 'backup', label: 'Backup' },
     { id: 'updates', label: 'Updates', badge: waiting, hidden: !inNativeApp },
     { id: 'about', label: 'About' },
   ];
@@ -54,6 +58,7 @@ export function Settings({ shell }: { shell: Shell }) {
           {group === 'appearance' && <Appearance shell={shell} />}
           {group === 'engines' && <Engines shell={shell} />}
           {group === 'lichess' && <LichessSettings shell={shell} />}
+          {group === 'backup' && <BackupSettings shell={shell} />}
           {group === 'updates' && inNativeApp && <Updates />}
           {group === 'about' && <About shell={shell} />}
         </div>
@@ -102,10 +107,103 @@ function LichessSettings({ shell }: { shell: Shell }) {
   );
 }
 
+function BackupSettings({ shell }: { shell: Shell }) {
+  const [busy, setBusy] = useState<'save' | 'restore' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<{ name: string; backup: Backup } | null>(null);
+  const has = found && summary(found.backup);
+  const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+  async function save() {
+    setBusy('save');
+    setError(null);
+    try {
+      const { backup, skipped } = await makeBackup(shell.known);
+      if (await saveText(`4knights-backup-${backup.made.slice(0, 10)}.json`, JSON.stringify(backup))) {
+        if (skipped.length) shell.notify(`Backup saved, without ${skipped.join(' and ')}: too many games for one file. Export ${skipped.length === 1 ? 'it' : 'them'} as PGN.`, 'info');
+        else shell.notify('Backup saved', 'success');
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function choose() {
+    setError(null);
+    setFound(null);
+    try {
+      const [file] = await readTextFiles('.json,application/json', false);
+      if (file) setFound({ name: file.name, backup: readBackup(file.text) });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function restore() {
+    if (!found) return;
+    setBusy('restore');
+    setError(null);
+    try {
+      await restoreBackup(found.backup, shell);
+      // Every screen reads what was put in place when it starts.
+      window.location.reload();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="settings-card">
+      <h2>Backup</h2>
+      <Row title="Save a backup" hint="One file with your repertoire, training progress, opponents, books and settings, and the games in My games, Lichess and Opponents. Other databases are not in it: export those as PGN. Neither are your sign-ins.">
+        <button className="button" onClick={() => void save()} disabled={busy !== null}>
+          {busy === 'save' ? 'Saving…' : 'Save a backup…'}
+        </button>
+      </Row>
+      <Row title="Bring a backup back" hint="On this computer or another one. You see what is in the file before anything changes.">
+        <button className="button" onClick={() => void choose()} disabled={busy !== null}>
+          Choose a file…
+        </button>
+      </Row>
+      {has && found && (
+        <div className="settings-confirm" role="group" aria-label="Bring back this backup">
+          <p>
+            <strong>{found.name}</strong>
+            {found.backup.made && ` from ${new Date(found.backup.made).toLocaleDateString()}`}: {count(has.lines, 'repertoire line', 'repertoire lines')}, {count(has.opponents, 'opponent', 'opponents')} and{' '}
+            {count(has.games, 'game', 'games')}.
+          </p>
+          <p className="muted small">
+            The repertoire, progress and settings in it take the place of the ones here. Games are added to your databases; none is deleted. If you may want what is here now, save a backup of it first.
+          </p>
+          <div className="panel-actions">
+            <button className="button primary" onClick={() => void restore()} disabled={busy !== null}>
+              {busy === 'restore' ? 'Bringing it back…' : 'Replace and restart'}
+            </button>
+            <button className="button ghost" onClick={() => setFound(null)} disabled={busy !== null}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <p className="settings-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Appearance({ shell }: { shell: Shell }) {
   const [shortcuts, setShortcuts] = useState(false);
   const [restore, setRestore] = useState(() => storageGet<boolean>('sq.tabs.restore', true));
   const turnDot = usePref('turnDot');
+  const newTabs = usePref('newTabs');
+  const feel = usePref('feel');
+  const phone = usePhone();
   const panes = usePaneLayout();
   const notationView = usePref('notationView');
   return (
@@ -117,6 +215,20 @@ function Appearance({ shell }: { shell: Shell }) {
           {THEMES.map((t) => (
             <button key={t.id} role="radio" aria-checked={shell.theme === t.id} className={shell.theme === t.id ? 'active' : ''} onClick={() => shell.setTheme(t.id)}>
               {t.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row title="Feel" hint="Weighty: buttons press in, screens and lists settle into place, and the number of games found runs up. Just as fast. It changes at once, so try both.">
+        <div className="segmented small" role="radiogroup" aria-label="Feel">
+          {(
+            [
+              ['light', 'Light'],
+              ['weighty', 'Weighty'],
+            ] as const
+          ).map(([f, text]) => (
+            <button key={f} role="radio" aria-checked={feel === f} className={feel === f ? 'active' : ''} onClick={() => setPref('feel', f)}>
+              {text}
             </button>
           ))}
         </div>
@@ -160,6 +272,14 @@ function Appearance({ shell }: { shell: Shell }) {
     </div>
     <div className="settings-card">
       <h2>Tabs</h2>
+      {!phone && (
+        <Row
+          title="Open things in new tabs"
+          hint={`Off, a screen or a game opens in place of the one you were on, and Back takes you there again. A board with your own moves or notes is never replaced. Hold ${/Mac/.test(navigator.userAgent) ? '⌘' : 'Ctrl'} while you click to open just that in a new tab.`}
+        >
+          <Switch on={newTabs} onChange={(on) => setPref('newTabs', on)} label="Open things in new tabs" />
+        </Row>
+      )}
       <Row title="Reopen my tabs when 4Knights starts" hint="The games and screens that were open come back as they were, with their variations and notes. After an update restart they always come back.">
         <Switch
           on={restore}
@@ -231,11 +351,8 @@ function Engines({ shell }: { shell: Shell }) {
   return (
     <div className="settings-card">
       <h2>Engines</h2>
-      <Row title="Analysis engine" hint="Choose which engine analyses, and add others.">
-        <button className="button" onClick={() => shell.go('engines', 'play')}>
-          <RIcon name="cog" size={18} /> Manage
-        </button>
-      </Row>
+      <p className="muted small">Switch on the ones to use on the analysis board. With more than one, they analyse side by side.</p>
+      <EngineList shell={shell} />
       {inDesktopApp && (
         <Row title="Tablebases" hint={syzygy || 'A folder of Syzygy files, used by the engines you add. The Tablebases screen needs none.'}>
           <button

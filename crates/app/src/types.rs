@@ -46,6 +46,9 @@ pub struct IntoArgs {
     pub path: String,
     pub name: String,
     pub text: String,
+    /// Games the user deleted from the database are not added again.
+    #[serde(default)]
+    pub sync: bool,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +177,7 @@ pub struct SearchArgs {
     pub black: Option<String>,
     pub player: Option<String>,
     pub event: Option<String>,
+    pub site: Option<String>,
     pub result: Option<String>,
     pub min_elo: Option<u16>,
     pub year_from: Option<u16>,
@@ -181,9 +185,19 @@ pub struct SearchArgs {
     pub eco: Option<String>,
     pub fen: Option<String>,
     pub material: Option<String>,
+    /// A kind of position, or something that happens in the game.
+    pub pattern: Option<PatternArgs>,
+    /// Text in a comment.
+    pub comment: Option<String>,
+    /// Only games with comments, symbols or variations.
+    pub annotated: Option<bool>,
+    /// A tag the user gave the game.
+    pub label: Option<String>,
+    /// At least this many stars.
+    pub min_stars: Option<u8>,
     /// What to put the games in order by: `white`, `white_elo`, `black`,
-    /// `black_elo`, `elo` (both ratings), `result`, `date`, `event`, `eco`
-    /// or `moves`. Empty keeps the order they were added in.
+    /// `black_elo`, `elo` (both ratings), `result`, `date`, `event`, `eco`,
+    /// `moves`, `site`, `round` or `stars`. Empty keeps the order they were added in.
     pub sort: Option<String>,
     /// Largest or latest first.
     pub descending: Option<bool>,
@@ -194,11 +208,39 @@ pub struct SearchArgs {
     pub limit: Option<usize>,
 }
 
+/// See `sq_db::Pattern`. Everything left out is not asked for.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PatternArgs {
+    /// By square ("e4"): piece letters, `.`, `+` or `-`.
+    pub squares: std::collections::BTreeMap<String, String>,
+    /// By piece letter ("Q" for White's queens): fewest and most.
+    pub material: std::collections::BTreeMap<char, (u8, u8)>,
+    pub balance: Option<(i32, i32)>,
+    pub features: Vec<String>,
+    pub events: Vec<String>,
+    pub lasting: Option<u16>,
+    pub move_from: Option<u16>,
+    pub move_to: Option<u16>,
+    pub either_color: bool,
+    pub mirrored: bool,
+}
+
+#[derive(Deserialize)]
+pub struct PatternAtArgs {
+    pub id: u32,
+    pub pattern: PatternArgs,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct DbInfo {
     pub path: String,
     pub name: String,
+    /// Whether `name` is one the user gave it, stored in the database.
+    pub named: bool,
     pub games: u64,
+    /// Games the user deleted, which can still be brought back.
+    pub deleted: u64,
     pub players: u64,
     pub events: u64,
     pub annotated: u64,
@@ -235,6 +277,9 @@ pub struct HeaderJson {
     pub result: String,
     pub eco: Option<String>,
     pub plies: u32,
+    /// The user's own stars (0 for none) and tags.
+    pub stars: u8,
+    pub labels: Vec<String>,
 }
 
 impl From<GameHeader> for HeaderJson {
@@ -252,6 +297,8 @@ impl From<GameHeader> for HeaderJson {
             round: h.round,
             eco: h.eco,
             plies: h.plies,
+            stars: h.marks.stars,
+            labels: h.marks.labels,
         }
     }
 }
@@ -281,6 +328,12 @@ pub struct GameJson {
     pub start_fen: String,
     pub moves: Vec<MoveJson>,
     pub pgn: String,
+    /// The game as `parse_pgn` reads it, with its variations, symbols and
+    /// comments; null for a game stored without any.
+    pub annotated: Option<serde_json::Value>,
+    /// The folder of the database the game was read from: with its id this
+    /// says which game it is, whatever database is open later.
+    pub db_path: String,
     pub truncated: bool,
 }
 

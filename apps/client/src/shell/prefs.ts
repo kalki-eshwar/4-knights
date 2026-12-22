@@ -1,4 +1,4 @@
-// Small choices the user makes in Settings (or the ribbon), kept on this
+// Small choices the user makes in Settings (or on the bar), kept on this
 // device and shared by every screen: whose turn it is on the board, how the
 // notation is laid out, and whether annotation mode is on.
 
@@ -16,6 +16,12 @@ export interface Prefs {
   trainerMode: 'lines' | 'book';
   /** Games played on Lichess are kept in a database of their own. */
   lichessSync: boolean;
+  /** Everything opens in a tab of its own, instead of in place of what is there. */
+  newTabs: boolean;
+  /** Puzzles may be asked of Lichess one by one, when the set on this device has none (or there is no set). */
+  livePuzzles: boolean;
+  /** How the app moves: quick and light, or with some weight. */
+  feel: 'light' | 'weighty';
 }
 
 export const PREF_KEYS: Record<keyof Prefs, string> = {
@@ -24,14 +30,18 @@ export const PREF_KEYS: Record<keyof Prefs, string> = {
   annotate: 'sq.annotate',
   trainerMode: 'sq.trainer.mode',
   lichessSync: 'sq.lichess.sync',
+  newTabs: 'sq.tabs.new',
+  feel: 'sq.feel',
+  livePuzzles: 'sq.puzzles.live',
 };
 
-export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true };
+export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, feel: 'light', livePuzzles: false };
 
 /** A stored value made sound: anything unexpected is the default. */
 export function cleanPref<K extends keyof Prefs>(key: K, raw: unknown): Prefs[K] {
   if (key === 'notationView') return (raw === 'sheet' ? 'sheet' : 'moves') as Prefs[K];
   if (key === 'trainerMode') return (raw === 'book' ? 'book' : 'lines') as Prefs[K];
+  if (key === 'feel') return (raw === 'weighty' ? 'weighty' : 'light') as Prefs[K];
   return (typeof raw === 'boolean' ? raw : DEFAULT_PREFS[key]) as Prefs[K];
 }
 
@@ -45,6 +55,9 @@ function load(): Prefs {
     annotate: cleanPref('annotate', storageGet<unknown>(PREF_KEYS.annotate, null)),
     trainerMode: cleanPref('trainerMode', storageGet<unknown>(PREF_KEYS.trainerMode, null)),
     lichessSync: cleanPref('lichessSync', storageGet<unknown>(PREF_KEYS.lichessSync, null)),
+    newTabs: cleanPref('newTabs', storageGet<unknown>(PREF_KEYS.newTabs, null)),
+    livePuzzles: cleanPref('livePuzzles', storageGet<unknown>(PREF_KEYS.livePuzzles, null)),
+    feel: cleanPref('feel', storageGet<unknown>(PREF_KEYS.feel, null)),
   };
 }
 

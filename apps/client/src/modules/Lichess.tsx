@@ -28,6 +28,7 @@ import {
   exportGame,
   ongoing,
   type Ongoing,
+  ongoingRow,
   playMove,
   type Account,
   type Pairing,
@@ -41,7 +42,7 @@ import {
 } from '../shell/lichessPlay';
 import { userGames } from '../shell/lichess';
 import { cancelSignIn, revokeToken, signInWithLichess } from '../shell/lichessAuth';
-import { applyEvent, clockLeft, endText, isOver, type LiveGame, resultOf, speedOf, turnOf, type LichessEvent } from '../shell/lichessGame';
+import { applyEvent, canMove, clockLeft, endText, isOver, type LiveGame, opensItself, resultOf, speedOf, turnOf, type LichessEvent } from '../shell/lichessGame';
 import { archive, lastSynced, syncEnabled, syncGames } from '../shell/lichessSync';
 import { usePref } from '../shell/prefs';
 import type { Color, ImportReport, MoveJson, PlayResult, PositionJson } from '../types';
@@ -300,6 +301,8 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   const [seeking, setSeeking] = useState<string | null>(null);
   const [sent, setSent] = useState<{ id: string; to: string } | null>(null);
   const [games, setGames] = useState<Ongoing[]>([]);
+  // The games Lichess says are going on, for changing between them during one.
+  const [started, setStarted] = useState<Ongoing[]>([]);
   // Why the last thing asked of Lichess did not work, shown where it was asked.
   const [problem, setProblem] = useState('');
   const [streamProblem, setStreamProblem] = useState('');
@@ -321,9 +324,15 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   const [now, setNow] = useState(() => performance.now());
   const gameRef = useRef<LiveGame | null>(null);
   const activeId = useRef('');
+  /** Every game Lichess has said has started. */
+  const announced = useRef(new Set<string>());
+  /** The games going on before the last one was asked for. */
+  const before = useRef<Set<string> | null>(null);
   const gameCtl = useRef<AbortController | null>(null);
   const seekCtl = useRef<AbortController | null>(null);
   gameRef.current = game;
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
 
   const notifyError = useCallback((e: unknown) => {
     if ((e as Error).name === 'AbortError') return;
@@ -352,7 +361,13 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
             await streamGame(token, id, (ev) => setGame((g) => applyEvent(g, ev, me, performance.now())), ctl.signal);
             wait = 500;
           } catch (e) {
-            if (ctl.signal.aborted || e instanceof AuthError) return;
+            if (ctl.signal.aborted) return;
+            if (e instanceof AuthError) {
+              // This game cannot be shown, so it is not in the way of another.
+              activeId.current = '';
+              notifyError(e);
+              return;
+            }
           }
           // The stream ends when the game does, or when the connection drops.
           if (ctl.signal.aborted || (gameRef.current && isOver(gameRef.current.status))) return;
@@ -361,7 +376,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
         }
       })();
     },
-    [token, me],
+    [token, me, notifyError],
   );
 
   // Your account's events: games starting, challenges coming in.
@@ -369,8 +384,21 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
     let stop = false;
     const ctl = new AbortController();
     const onEvent = (ev: LichessEvent) => {
-      if (ev.type === 'gameStart') openGame(String(ev.game?.gameId ?? ev.game?.id ?? ''));
-      else if (ev.type === 'challenge' && ev.challenge && ev.challenge.direction !== 'out') {
+      if (ev.type === 'gameStart') {
+        const g = ongoingRow(ev.game ?? {});
+        if (!g) return;
+        setStarted((l) => [...l.filter((x) => x.id !== g.id), g]);
+        // A challenge that is accepted becomes the game with the same id.
+        setIncoming((l) => l.filter((x) => x.id !== g.id));
+        const known = announced.current.has(g.id);
+        announced.current.add(g.id);
+        const playing = !!activeId.current && !(gameRef.current && isOver(gameRef.current.status));
+        if (opensItself({ playing, announced: known, speed: g.speed })) openGame(g.id);
+        else if (playing && !known && g.id !== activeId.current) shellRef.current.notify(`Your game against ${g.opponent} has started too. Open it from the list of your other games.`, 'info');
+      } else if (ev.type === 'gameFinish') {
+        const id = ongoingRow(ev.game ?? {})?.id;
+        setStarted((l) => l.filter((x) => x.id !== id));
+      } else if (ev.type === 'challenge' && ev.challenge && ev.challenge.direction !== 'out') {
         const c = ev.challenge;
         const row: Incoming = {
           id: String(c.id),
@@ -394,6 +422,9 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
           await streamEvents(token, onEvent, ctl.signal, () => {
             setOnline(true);
             setStreamProblem('');
+            // Lichess now sends every challenge and game that is still there.
+            setIncoming([]);
+            setStarted([]);
             wait = 1000;
           });
         } catch (e) {
@@ -432,8 +463,11 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
         const list = await ongoing(token);
         if (stop) return;
         setGames(list);
-        // Asked for a game and one has begun: go to it.
-        if (list.length && (seekingRef.current || sentRef.current)) openGame(list[0].id);
+        // Asked for a game and one has begun that was not there before: go to it.
+        const asked = !!(seekingRef.current || sentRef.current);
+        const fresh = list.find((g) => before.current && !before.current.has(g.id) && g.speed !== 'correspondence');
+        if (asked && fresh) openGame(fresh.id);
+        else if (!asked || !before.current) before.current = new Set(list.map((g) => g.id));
       } catch (e) {
         if (!stop && e instanceof AuthError) onSignOut();
       }
@@ -494,7 +528,8 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
   // A move from lichess replaces the one shown at once.
   useEffect(() => setPending(null), [game?.moves.length]);
 
-  const ucis = game ? (pending && pending.ply === game.moves.length ? [...game.moves, pending.uci] : game.moves) : [];
+  const sending = !!game && !!pending && !isOver(game.status) && pending.ply === game.moves.length;
+  const ucis = game ? (sending ? [...game.moves, pending.uci] : game.moves) : [];
   const replay = useReplay(game?.startFen ?? '', ucis);
 
   function startSeek(minutes: number, increment: number) {
@@ -523,6 +558,12 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
     }
   }
 
+  /** Accepts or declines a challenge, which is then no longer waiting. */
+  const answer = (send: (token: string, id: string) => Promise<void>, id: string) =>
+    void send(token, id)
+      .then(() => setIncoming((l) => l.filter((c) => c.id !== id)))
+      .catch(notifyError);
+
   // ---------- The game ----------
   if (game) {
     const total = replay.moves.length;
@@ -531,10 +572,17 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
     const over = isOver(game.status);
     const orientation: Color = game.you === 'b' ? 'b' : 'w';
     const shownFen = shownPly === 0 ? game.startFen : replay.moves[shownPly - 1].fen;
-    const myTurn = !!game.you && !over && turnOf(game) === game.you && live;
+    const myTurn =
+      live &&
+      canMove(
+        game,
+        replay.moves.map((m) => m.uci),
+        sending,
+      );
     const last = shownPly > 0 ? replay.moves[shownPly - 1] : null;
     const result = over ? resultOf(game) : null;
     const shownResult = result === '1/2-1/2' ? '½-½' : result;
+    const others = started.filter((g) => g.id !== game.id);
     const opponent = game.you === 'w' ? game.black : game.you === 'b' ? game.white : null;
 
     const side = (c: Color): PlayerSide => {
@@ -550,12 +598,13 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
 
     async function userMove(uci: string) {
       const g = gameRef.current;
-      if (!g || !myTurn) return;
-      setPending({ ply: g.moves.length, uci });
+      if (!g || !myTurn || pendingRef.current) return;
+      pendingRef.current = { ply: g.moves.length, uci };
+      setPending(pendingRef.current);
       try {
         await playMove(token, g.id, uci);
       } catch (e) {
-        setPending(null);
+        if (activeId.current === g.id) setPending(null);
         notifyError(e);
       }
     }
@@ -604,7 +653,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
           primary: true,
           disabled: total === 0,
           onClick: () =>
-            shell.openInAnalysis({
+            shell.openInAnalysis({ own: true,
               orientation,
               startFen: game.startFen,
               moves: replay.moves,
@@ -675,6 +724,26 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
               <ExternalLink className="link small" href={`https://lichess.org/${game.id}`}>
                 Open this game on lichess.org
               </ExternalLink>
+              {game.speed === 'correspondence' && !over && game.you && (
+                <button className="link small" onClick={backToLobby}>
+                  Back to the lobby
+                </button>
+              )}
+              {others.length > 0 && (
+                <div className="lc-other-games" role="group" aria-label="Your other games in progress">
+                  <strong>Your other games</strong>
+                  {others.map((g) => (
+                    <div key={g.id} className="lc-game-row">
+                      <span>
+                        {g.opponent} {g.rating ? `(${g.rating})` : ''} · {cap(g.speed || 'game')}
+                      </span>
+                      <button className="button small" onClick={() => openGame(g.id)}>
+                        Open
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           }
         />
@@ -904,10 +973,10 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
                     {!c.standard && <span className="muted small"> · not standard chess</span>}
                   </span>
                   <span className="incoming-actions">
-                    <button className="button primary" disabled={!c.standard} onClick={() => void acceptChallenge(token, c.id).catch(notifyError)}>
+                    <button className="button primary" disabled={!c.standard} onClick={() => answer(acceptChallenge, c.id)}>
                       Accept
                     </button>
-                    <button className="button ghost" onClick={() => void declineChallenge(token, c.id).catch(notifyError)}>
+                    <button className="button ghost" onClick={() => answer(declineChallenge, c.id)}>
                       Decline
                     </button>
                   </span>

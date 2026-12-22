@@ -61,7 +61,11 @@ fn bad_ids_and_arguments_fail_clearly() {
     for id in ["0", "2"] {
         let out = sq(&["show", db, id]);
         assert!(!out.status.success());
-        assert!(stderr(&out).contains("has 1 games"), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("numbered from 1 to 1"),
+            "{}",
+            stderr(&out)
+        );
     }
     let out = sq(&["show", db, "-1"]);
     assert!(!out.status.success());
@@ -105,4 +109,46 @@ fn bench_keeps_its_database_only_in_a_new_or_empty_folder() {
     );
     assert_eq!(std::fs::read_to_string(&precious).unwrap(), "keep me");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn puzzle_sets_are_made_from_the_collection() {
+    let dir = scratch("puzzle-sets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = |id: &str| {
+        format!(
+            "{id},q3k1nr/1pp1nQpp/3p4/1P2p3/4P3/B1PP1b2/B5PP/5K2 b k - 0 17,e8d7 a2e6 d7d8 f7f8,1760,80,83,72,mate,x\n"
+        )
+    };
+    let file = dir.join("all.csv");
+    let text = "PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes,GameUrl\n"
+        .to_owned()
+        + &row("a")
+        + &row("b")
+        + &row("c");
+    std::fs::write(&file, text).unwrap();
+    let out = dir.join("sets");
+    let r = sq(&[
+        "puzzle-sets",
+        file.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "--sizes",
+        "2,50",
+    ]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    let lines = |name: &str| {
+        std::fs::read_to_string(out.join(name))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!((lines("puzzles-2.csv"), lines("puzzles-all.csv")), (3, 4));
+    assert!(!out.join("puzzles-50.csv").exists());
+    let sets = std::fs::read_to_string(out.join("sets.json")).unwrap();
+    let sets: serde_json::Value = serde_json::from_str(&sets).unwrap();
+    assert_eq!(
+        sets[1],
+        serde_json::json!({ "file": "puzzles-all.csv", "puzzles": 3 })
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -44,7 +44,7 @@ export function useCatalog(): { list: CatalogEntry[]; reload: () => Promise<void
   return { list, reload };
 }
 
-const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+export const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
 
 export function BundledDatabases({ shell }: { shell: Shell }) {
   const { list, reload } = useCatalog();

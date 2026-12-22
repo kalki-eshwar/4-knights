@@ -85,6 +85,17 @@ enum Command {
         #[arg(long, default_value_t = 64)]
         seed: u64,
     },
+    /// Make the ready-made puzzle sets the apps download, from the puzzle
+    /// file of lichess.org (see content/README.md).
+    PuzzleSets {
+        /// lichess_db_puzzle.csv.zst, or `-` to read it from a pipe.
+        collection: PathBuf,
+        /// The folder for the sets.
+        out: PathBuf,
+        /// How many puzzles in each; one with all of them comes last.
+        #[arg(long, value_delimiter = ',', default_value = "100000,300000,1000000")]
+        sizes: Vec<u64>,
+    },
     /// Measure move generation, import and query speed on synthetic games.
     Bench {
         #[arg(long, default_value_t = 100_000)]
@@ -140,6 +151,51 @@ impl PositionArgs {
 
 /// "12.e4" -> "e4", "3..." -> "": only digits followed by dots are a move
 /// number, so castling written "0-0" stays as it is.
+/// Writes `puzzles-<how many>.csv` for each size, `puzzles-all.csv`, and
+/// `sets.json`, which says how many each has.
+fn puzzle_sets(collection: &std::path::Path, out: &std::path::Path, sizes: &[u64]) -> Result<()> {
+    let from: Box<dyn std::io::Read> = if collection.as_os_str() == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(
+            std::fs::File::open(collection)
+                .with_context(|| format!("opening {}", collection.display()))?,
+        )
+    };
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut names: Vec<(u64, String)> = sizes
+        .iter()
+        .map(|n| (*n, format!("puzzles-{n}.csv")))
+        .collect();
+    names.push((u64::MAX, "puzzles-all.csv".into()));
+    let mut sets: Vec<(u64, Box<dyn Write>)> = Vec::new();
+    for (most, name) in &names {
+        let file = std::fs::File::create(out.join(name))?;
+        sets.push((*most, Box::new(std::io::BufWriter::new(file))));
+    }
+    let got = sq_db::pack_puzzles(from, &mut sets)?;
+    drop(sets);
+    let all = *got.last().unwrap_or(&0);
+    if all == 0 {
+        bail!("there are no puzzles in it");
+    }
+    let mut made = Vec::new();
+    for ((most, name), n) in names.iter().zip(got) {
+        // A size the collection does not reach is no set of its own.
+        if *most != u64::MAX && all <= *most {
+            std::fs::remove_file(out.join(name))?;
+            continue;
+        }
+        println!("{name}: {n} puzzles");
+        made.push(serde_json::json!({ "file": name, "puzzles": n }));
+    }
+    std::fs::write(
+        out.join("sets.json"),
+        serde_json::to_string_pretty(&serde_json::Value::from(made))?,
+    )?;
+    Ok(())
+}
+
 fn strip_move_number(word: &str) -> &str {
     let digits = word.trim_start_matches(|c: char| c.is_ascii_digit());
     if digits.len() < word.len() && digits.starts_with('.') {
@@ -219,6 +275,11 @@ impl SearchArgs {
             position: self.position.position()?,
             deep: self.deep,
             material,
+            pattern: None,
+            comment: None,
+            annotated: false,
+            label: None,
+            min_stars: None,
             limit: Some(self.limit),
         })
     }
@@ -243,9 +304,9 @@ fn main() -> Result<()> {
         Command::Export { db, out, filters } => export(db, out, filters),
         Command::Show { db, id } => {
             let db = open_existing(&db)?;
-            let count = db.game_count();
-            if id == 0 || u64::from(id) > count {
-                bail!("there is no game {id}: the database has {count} games, numbered from 1");
+            let last = db.last_game_id();
+            if id == 0 || id > last {
+                bail!("there is no game {id}: the database's games are numbered from 1 to {last}");
             }
             print!("{}", db.game(id)?.to_pgn());
             Ok(())
@@ -262,6 +323,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Perft { depth, fen, divide } => run_perft(depth, fen, divide),
+        Command::PuzzleSets {
+            collection,
+            out,
+            sizes,
+        } => puzzle_sets(&collection, &out, &sizes),
         Command::Gen { out, games, seed } => {
             let started = Instant::now();
             // Written a chunk at a time: a million games is about 700 MB of

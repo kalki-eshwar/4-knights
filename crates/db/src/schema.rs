@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS annotations (
     game_id INTEGER PRIMARY KEY REFERENCES games(id),
     pgn TEXT NOT NULL
 );
+-- What the user marks games with (see marks.rs). Added later, too.
+CREATE TABLE IF NOT EXISTS labels (
+    game_id INTEGER NOT NULL,
+    label TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (game_id, label)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS labels_label ON labels(label);
+CREATE TABLE IF NOT EXISTS stars (game_id INTEGER PRIMARY KEY, stars INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS games_white ON games(white);
 CREATE INDEX IF NOT EXISTS games_black ON games(black);
 CREATE INDEX IF NOT EXISTS games_event ON games(event);

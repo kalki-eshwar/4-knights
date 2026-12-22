@@ -140,7 +140,7 @@ export function BookTrainer({ shell, active, modeSwitch }: { shell: Shell; activ
         />
       </div>
       <div className="trainer-side">
-        <h1>Opening trainer</h1>
+        <h1>Practise</h1>
         {modeSwitch}
         <label className="trainer-field">
           Opening book

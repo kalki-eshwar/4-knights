@@ -3,16 +3,15 @@
 
 import { useSyncExternalStore } from 'react';
 import { storageGet, storageSet } from './chess';
+import { practised, type Learned } from './shell/schedule';
 import type { Color, MoveJson } from './types';
 
-export interface RepLine {
+export interface RepLine extends Learned {
   id: string;
   name: string;
   /** The side the user plays. */
   color: Color;
   moves: MoveJson[];
-  tries: number;
-  correct: number;
 }
 
 let lines: RepLine[] = storageGet<RepLine[]>('sq.repertoire', []);
@@ -36,11 +35,17 @@ export function useRepertoire() {
     add(name: string, color: Color, moves: MoveJson[]) {
       set([...lines, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, color, moves, tries: 0, correct: 0 }]);
     },
-    remove(id: string) {
+    /** Takes a line out; the answer puts it back where it was. */
+    remove(id: string): () => void {
+      const at = lines.findIndex((l) => l.id === id);
+      const gone = lines[at];
       set(lines.filter((l) => l.id !== id));
+      return () => {
+        if (gone && !lines.some((l) => l.id === id)) set([...lines.slice(0, at), gone, ...lines.slice(at)]);
+      };
     },
     record(id: string, clean: boolean) {
-      set(lines.map((l) => (l.id === id ? { ...l, tries: l.tries + 1, correct: l.correct + (clean ? 1 : 0) } : l)));
+      set(lines.map((l) => (l.id === id ? practised(l, clean) : l)));
     },
   };
 }

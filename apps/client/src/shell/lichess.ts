@@ -75,16 +75,47 @@ export async function masters(fen: string): Promise<Explorer> {
   return r.json();
 }
 
-/** A player's public games as PGN: the latest `max`, or those played since `since` (ms since 1970), oldest first. */
-export async function userGames(name: string, max: number, since?: number): Promise<string> {
-  const user = name.trim();
-  if (!/^[A-Za-z0-9_-]{2,30}$/.test(user)) throw new Error('That is not a Lichess user name.');
-  const range = since ? `&since=${Math.max(0, Math.floor(since))}&sort=dateAsc` : '';
-  const r = await get(`https://lichess.org/api/games/user/${user}?max=${max}&clocks=true&opening=true${range}`, 'application/x-chess-pgn');
-  if (r.status === 404) throw new Error(`There is no Lichess user called ${user}.`);
+/** The earliest `since` that Lichess takes: the start of 2013. */
+const FIRST_DAY = 1356998400070;
+
+/** A player's finished public games as PGN: the latest `max`, or the first `max` that started at `since` (ms since 1970) or later, oldest first. */
+export const userGames = (name: string, max: number, since?: number, onText?: (soFar: string) => void): Promise<string> =>
+  gamesOf(name, `max=${max}&clocks=true&opening=true${since === undefined ? '' : `&since=${Math.max(FIRST_DAY, Math.floor(since))}&sort=dateAsc`}`, onText);
+
+/** The games a player has not finished yet, as PGN without the moves. */
+export const unfinishedGames = (name: string): Promise<string> => gamesOf(name, 'ongoing=true&finished=false&moves=false');
+
+/** One game as PGN, or null if Lichess does not have it (it was aborted, say). */
+export async function publicGame(id: string): Promise<string | null> {
+  const r = await get(`https://lichess.org/game/export/${encodeURIComponent(id)}?clocks=true&opening=true`, 'application/x-chess-pgn');
+  if (r.status === 404) return null;
   if (r.status === 429) throw new Error('Lichess asks for a pause. Try again in a minute.');
   if (!r.ok) throw new Error(`Lichess answered ${r.status}.`);
   return r.text();
+}
+
+async function gamesOf(name: string, query: string, onText?: (soFar: string) => void): Promise<string> {
+  const user = name.trim();
+  if (!/^[A-Za-z0-9_-]{2,30}$/.test(user)) throw new Error('That is not a Lichess user name.');
+  const r = await get(`https://lichess.org/api/games/user/${user}?${query}`, 'application/x-chess-pgn');
+  if (r.status === 404) throw new Error(`There is no Lichess user called ${user}.`);
+  if (r.status === 429) throw new Error('Lichess asks for a pause. Try again in a minute.');
+  if (!r.ok) throw new Error(`Lichess answered ${r.status}.`);
+  if (!onText || !r.body) return r.text();
+  // Lichess sends the games slowly, one after another: say how far it is.
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let told = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    text += decoder.decode(value, { stream: true });
+    if (Date.now() - told > 500) {
+      told = Date.now();
+      onText(text);
+    }
+  }
 }
 
 export function pieceCount(fen: string): number {

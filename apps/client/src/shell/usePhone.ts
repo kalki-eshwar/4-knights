@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-/** A phone-sized screen: narrow, or a phone held sideways (too short for a ribbon). */
+/** A phone-sized screen: narrow, or a phone held sideways (too short for the bars). */
 const QUERY = '(max-width: 760px), (orientation: landscape) and (max-height: 520px)';
 
 export function usePhone(): boolean {

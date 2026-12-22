@@ -28,9 +28,17 @@ jobs:
         with:
           node-version: 22
       - name: Build content.json
-        run: >
-          node apps/client/scripts/content-manifest.mjs content/packs.json content/files
-          "https://github.com/$GITHUB_REPOSITORY/releases/download/content" out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The puzzle sets, once the Puzzles workflow has made them.
+          more=()
+          if gh release view puzzles >/dev/null 2>&1; then
+            gh release download puzzles --pattern puzzles.json --dir "$RUNNER_TEMP"
+            more=("$RUNNER_TEMP/puzzles.json")
+          fi
+          node apps/client/scripts/content-manifest.mjs content/packs.json content/files \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/content" out "${more[@]}"
       - name: Sign it
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

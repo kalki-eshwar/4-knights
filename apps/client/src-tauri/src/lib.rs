@@ -3,7 +3,10 @@
 //! interface calls a single command, `api`, with a command name and JSON
 //! arguments; the work runs off the UI thread.
 
+mod chesscom;
 mod content;
+mod puzzles;
+mod weekly;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -65,6 +68,11 @@ fn needs_no_database(cmd: &str) -> bool {
             | "analyse"
             | "bot_move"
             | "puzzle_move"
+            | "puzzle_store"
+            | "stored_puzzles"
+            | "add_puzzles"
+            | "stop_puzzles"
+            | "remove_puzzles"
     )
 }
 
@@ -174,6 +182,10 @@ pub fn run() {
         .manage(Arc::new(Startup::default()))
         .setup(|app| {
             let startup = Arc::clone(&app.state::<Arc<Startup>>());
+            if let Ok(data) = app.path().app_data_dir() {
+                let state = app.state::<Arc<App>>();
+                state.set_puzzle_store(data.join("puzzles.sqlite"));
+            }
             set_up_bundled_databases(app.handle(), Arc::clone(&app.state::<Arc<App>>()));
             // Phones and tablets have no folders to choose from: games live
             // in one database inside the app's own storage.
@@ -203,6 +215,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             api,
+            chesscom::chesscom_games,
+            weekly::weekly_latest,
+            weekly::weekly_issue,
+            puzzles::puzzles_fetch,
+            puzzles::puzzle_sets,
+            puzzles::puzzles_install,
             content::content_list,
             content::content_install
         ])

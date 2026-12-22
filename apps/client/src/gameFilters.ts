@@ -14,6 +14,9 @@ export const SORTS: { key: string; label: string; first: 'asc' | 'desc' }[] = [
   { key: 'event', label: 'Event', first: 'asc' },
   { key: 'result', label: 'Result', first: 'asc' },
   { key: 'eco', label: 'ECO', first: 'asc' },
+  { key: 'site', label: 'Place', first: 'asc' },
+  { key: 'round', label: 'Round', first: 'asc' },
+  { key: 'stars', label: 'Stars', first: 'desc' },
 ];
 
 export interface PaneFilters {

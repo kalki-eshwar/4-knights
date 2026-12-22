@@ -5,11 +5,20 @@
 
 import type { MoveJson } from '../types';
 
+/** What a PGN says about a move that the board has no place for, kept so that saving the game does not lose it. */
+export interface Extra {
+  /** Symbols besides the one shown. */
+  nags?: number[];
+  /** Clock times and engine scores: `[%clk 0:03:00][%eval 0.2]`. */
+  commands?: string;
+}
+
 export interface TNode {
   id: number;
   move: MoveJson | null;
   parent: number;
   children: number[];
+  extra?: Extra;
 }
 
 export interface GTree {
@@ -34,6 +43,23 @@ export function addMove(t: GTree, at: number, m: MoveJson): { tree: GTree; id: n
   nodes[at] = { ...nodes[at], children: [...nodes[at].children, id] };
   nodes.push({ id, move: m, parent: at, children: [] });
   return { tree: { nodes }, id };
+}
+
+/** `t` with what `from` keeps besides each move, where `t` has nothing of its own. */
+export function withExtras(t: GTree, from: GTree): GTree {
+  if (t === from || !from.nodes.some((n) => n.extra)) return t;
+  const nodes = t.nodes.slice();
+  const walk: [number, number][] = [[0, 0]];
+  while (walk.length) {
+    const [mine, theirs] = walk.pop()!;
+    const extra = from.nodes[theirs].extra;
+    if (extra && !nodes[mine].extra) nodes[mine] = { ...nodes[mine], extra };
+    for (const c of from.nodes[theirs].children) {
+      const same = nodes[mine].children.find((x) => nodes[x].move?.uci === from.nodes[c].move?.uci);
+      if (same !== undefined) walk.push([same, c]);
+    }
+  }
+  return { nodes };
 }
 
 /** Node ids from the first move down to `id` (the root is not included). */
@@ -61,13 +87,34 @@ export function lineThrough(t: GTree, id: number): number[] {
 
 export const isMain = (t: GTree, id: number): boolean => pathTo(t, id).every((n) => t.nodes[t.nodes[n].parent].children[0] === n);
 
-/** Takes `id` and everything after it out of the tree; returns the node to stand on. */
+/** The tree with only the nodes that can be reached from its start, numbered in order; `at` gives the new number of an old one. */
+export function compact(t: GTree): { tree: GTree; at: (id: number) => number } {
+  const kept = new Set<number>([0]);
+  const walk = [0];
+  while (walk.length) {
+    for (const c of t.nodes[walk.pop()!].children) {
+      if (kept.has(c)) continue;
+      kept.add(c);
+      walk.push(c);
+    }
+  }
+  if (kept.size === t.nodes.length) return { tree: t, at: (id) => id };
+  const now = new Map([...kept].sort((a, b) => a - b).map((id, i) => [id, i]));
+  const nodes = [...now].map(([id, i]) => {
+    const n = t.nodes[id];
+    return { ...n, id: i, parent: id === 0 ? -1 : now.get(n.parent)!, children: n.children.map((c) => now.get(c)!) };
+  });
+  return { tree: { nodes }, at: (id) => now.get(id) ?? 0 };
+}
+
+/** Takes `id` and everything after it out of the tree; returns the node to stand on. The nodes left are numbered anew. */
 export function remove(t: GTree, id: number): { tree: GTree; at: number } {
   if (id === 0) return { tree: t, at: 0 };
   const parent = t.nodes[id].parent;
   const nodes = t.nodes.slice();
   nodes[parent] = { ...nodes[parent], children: nodes[parent].children.filter((c) => c !== id) };
-  return { tree: { nodes }, at: parent };
+  const left = compact({ nodes });
+  return { tree: left.tree, at: left.at(parent) };
 }
 
 /** Makes the variation holding `id` the main line at the place it branches. Returns null if there is nothing to promote. */

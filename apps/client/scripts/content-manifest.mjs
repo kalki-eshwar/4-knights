@@ -1,5 +1,5 @@
 // Builds content.json from content/packs.json:
-//   node content-manifest.mjs <packs.json> <files folder> <release url> <out folder>
+//   node content-manifest.mjs <packs.json> <files folder> <release url> <out folder> [more packs.json …]
 // Files given as `path` are copied to the output folder (the workflow uploads
 // them to the release); files given as `url` are downloaded to be hashed.
 // Every file gets its sha256 and size filled in.
@@ -9,10 +9,10 @@ import { join, basename } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 
-const [packsFile, filesDir, releaseUrl, out] = process.argv.slice(2);
+const [packsFile, filesDir, releaseUrl, out, ...more] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 
-const KINDS = ['games', 'book', 'engine'];
+const KINDS = ['games', 'book', 'engine', 'puzzles'];
 const PLATFORMS = ['darwin-aarch64', 'darwin-x86_64', 'windows-x86_64', 'windows-aarch64', 'linux-x86_64', 'linux-aarch64'];
 const SAFE = /^[A-Za-z0-9._ -]{1,100}$/;
 
@@ -28,9 +28,10 @@ async function fetchTo(url, path) {
   await pipeline(Readable.fromWeb(res.body), createWriteStream(path));
 }
 
-const source = JSON.parse(readFileSync(packsFile, 'utf8'));
+const source = [packsFile, ...more].flatMap((f) => JSON.parse(readFileSync(f, 'utf8')).packs);
 const packs = [];
-for (const p of source.packs) {
+for (const p of source) {
+  if (packs.some((x) => x.id === p.id)) throw new Error(`Pack ${p.id} is there twice.`);
   if (!SAFE.test(p.id) || !SAFE.test(p.version)) throw new Error(`Pack ${p.id}: id and version may use letters, digits, . _ - and space only.`);
   if (!KINDS.includes(p.kind)) throw new Error(`Pack ${p.id}: kind must be one of ${KINDS.join(', ')}.`);
   if (!p.files?.length) throw new Error(`Pack ${p.id}: no files.`);
@@ -55,7 +56,8 @@ for (const p of source.packs) {
     if (!f.path) (await import('node:fs')).rmSync(local);
   }
   if (p.database !== undefined && !(p.kind === 'games' && SAFE.test(p.database))) throw new Error(`Pack ${p.id}: database is only for games packs and must be a short name.`);
-  packs.push({ id: p.id, name: p.name, description: p.description ?? '', kind: p.kind, ...(p.database ? { database: p.database } : {}), version: p.version, files });
+  if ((p.kind === 'puzzles') !== Number.isInteger(p.puzzles) || p.puzzles < 1) throw new Error(`Pack ${p.id}: puzzles is how many a puzzles pack has, and only for those.`);
+  packs.push({ id: p.id, name: p.name, description: p.description ?? '', kind: p.kind, ...(p.database ? { database: p.database } : {}), version: p.version, ...(p.puzzles ? { puzzles: p.puzzles } : {}), files });
 }
 writeFileSync(join(out, 'content.json'), JSON.stringify({ format: 1, packs }, null, 2));
 console.log(`content.json: ${packs.length} pack(s)`);

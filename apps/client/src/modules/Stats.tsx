@@ -105,7 +105,7 @@ function ResultBar({ w, d, b, total }: { w: number; d: number; b: number; total:
 function Table({ rows }: { rows: Bucket[] }) {
   if (rows.length === 0) return <p className="muted">No dated games.</p>;
   return (
-    <table className="report stats">
+    <table className="report tally">
       <tbody>
         {rows.map((r) => (
           <tr key={r.label}>

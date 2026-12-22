@@ -1,10 +1,12 @@
 // A dialog to change what a database is called and what it is for. The kind
-// sets its icon everywhere (the list of databases, its tab, the ribbon).
+// sets its icon everywhere (the list of databases, its tab, the top bar).
 
 import { useState } from 'react';
 import type { Shell } from '../App';
-import { KINDS, MAX_NAME, cleanName, kindOf, nameOf, type DbKind, type KnownDb } from '../shell/databases';
+import { inMobileApp } from '../api';
+import { KINDS, MAX_NAME, cleanName, folderMatches, kindOf, nameOf, type DbKind, type KnownDb } from '../shell/databases';
 import { RIcon } from './Art';
+import { useCatalog } from './BundledDatabases';
 import { Modal } from './Modal';
 
 interface Props {
@@ -14,13 +16,22 @@ interface Props {
 }
 
 export function EditDatabase({ shell, db, onClose }: Props) {
-  const [name, setName] = useState(db.label ?? '');
+  const [name, setName] = useState(nameOf(db));
   const [kind, setKind] = useState<DbKind>(kindOf(db));
+  const [saving, setSaving] = useState(false);
   const clean = cleanName(name);
+  // The program finds these by their folder, so only their name changes.
+  const fixed = useCatalog().list.some((e) => e.path === db.path) || inMobileApp;
+  // Also for a name from before renaming reached the folder.
+  const rename = !!clean && (clean !== nameOf(db) || (!!db.label && !fixed && !folderMatches(db.path, clean)));
 
-  const save = () => {
-    // Left empty (or the folder's own name), it goes back to the default name.
-    shell.editDatabase(db.path, { label: clean && clean !== db.name ? clean : null, kind });
+  const save = async () => {
+    if (!clean || saving) return;
+    setSaving(true);
+    const path = rename ? await shell.renameDatabase(db.path, clean) : db.path;
+    setSaving(false);
+    if (path === null) return;
+    shell.editDatabase(path, { kind });
     onClose();
   };
 
@@ -35,8 +46,8 @@ export function EditDatabase({ shell, db, onClose }: Props) {
           <button className="button ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="button primary" onClick={save}>
-            Save
+          <button className="button primary" onClick={() => void save()} disabled={!clean || saving}>
+            {saving ? 'Saving…' : 'Save'}
           </button>
         </>
       }
@@ -45,15 +56,21 @@ export function EditDatabase({ shell, db, onClose }: Props) {
         className="edit-database-form"
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void save();
         }}
       >
         <label className="field-row">
           <span>Name</span>
-          <input value={name} maxLength={MAX_NAME} placeholder={db.name} onChange={(e) => setName(e.target.value)} autoFocus />
+          <input value={name} maxLength={MAX_NAME} onChange={(e) => setName(e.target.value)} autoFocus />
         </label>
         <p className="muted small">
-          {clean ? `Shown as “${clean}”.` : `Shown as “${db.name}”.`} Only the name in the app changes; the folder keeps its name.
+          {!clean
+            ? 'Give the database a name.'
+            : fixed
+              ? 'The folder keeps its name, as 4Knights finds this database by it.'
+              : rename
+                ? 'The folder on disk is renamed too. Your notes and open tabs stay with it.'
+                : 'Renaming it renames the folder on disk too.'}
         </p>
 
         <fieldset className="kind-picker">
@@ -77,7 +94,7 @@ export function EditDatabase({ shell, db, onClose }: Props) {
           <p className="muted small">{KINDS.find((k) => k.id === kind)?.about}</p>
         </fieldset>
         <p className="muted small" title={db.path}>
-          {nameOf(db) !== db.name ? `Folder: ${db.name}. ` : ''}
+          Folder:{' '}
           {db.path}
         </p>
       </form>

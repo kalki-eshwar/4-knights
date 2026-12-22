@@ -141,7 +141,7 @@ export function Match({ shell }: { shell: Shell }) {
           <>
             <p className="notation small">{writeMoves(moves)}</p>
             <p>
-              <button className="button" onClick={() => shell.openInAnalysis({ startFen: START_FEN, moves, header: undefined, title: 'Engine match' })}>
+              <button className="button" onClick={() => shell.openInAnalysis({ own: true, startFen: START_FEN, moves, header: undefined, title: 'Engine match' })}>
                 Study it
               </button>
               <button className="button" onClick={() => saveText('match.pgn', pgn).catch((e) => shell.notify((e as Error).message, 'error'))}>

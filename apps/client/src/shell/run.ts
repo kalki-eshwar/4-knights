@@ -2,10 +2,9 @@ import type { Shell } from '../App';
 import { getPrefs, setPref } from './prefs';
 import type { SectionId, Target } from './sections';
 
-/** Does what a ribbon item or home chip says, from within `section`. */
+/** Does what a tool or home chip says, from within `section`. */
 export function runTarget(shell: Shell, target: Target, section: SectionId): void {
   if ('module' in target) shell.go(target.module, section);
-  else if ('soon' in target) shell.goSoon(target.soon, section);
   else if (target.action === 'openDatabase') void shell.openDatabase();
   else if (target.action === 'newDatabase') void shell.newDatabase();
   else if (target.action === 'settings') shell.go('settings');
@@ -14,6 +13,7 @@ export function runTarget(shell: Shell, target: Target, section: SectionId): voi
   else if (target.action === 'paste') void shell.pasteFromClipboard(section);
   else if (target.action === 'savePgn') void shell.saveGame();
   else if (target.action === 'saveToDatabase') void shell.saveToDatabase();
+  else if (target.action === 'saveAsNewGame') void shell.saveToDatabase(true);
   else if (target.action === 'buildBook') shell.openBuildBook();
   else if (target.action === 'openLichessGames') void shell.openOwnDatabase('lichess');
   else if (target.action === 'openMyGames') void shell.openOwnDatabase('mine');

@@ -35,7 +35,7 @@ const MERGE_FACTOR: u64 = 2;
 /// How long opening or catching up waits for another program that holds
 /// the lock (rebuilding the index, say) before answering that the database
 /// is busy. Imports and rebuilds wait as long as it takes.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Held while `meta2.bin` or the index segments are read from disk or
 /// changed, so programs sharing a database (the app and `sq`, say) take
@@ -61,6 +61,11 @@ pub struct Database {
     pub(crate) segments: Vec<Segment>,
     pub(crate) indexed_upto: u32,
     pub(crate) interners: Option<Interners>,
+    /// How many of `meta`'s games are deleted.
+    pub(crate) deleted: u64,
+    /// The count of changes to stored games (`edits` in the `info` table)
+    /// that `meta` includes: another program's change raises it.
+    pub(crate) edits: i64,
 }
 
 /// One stored game with its main line decoded.
@@ -211,6 +216,8 @@ impl Database {
             segments: Vec::new(),
             indexed_upto: 0,
             interners: None,
+            deleted: 0,
+            edits: 0,
         };
         let lock = db.lock_disk(Some(LOCK_WAIT))?;
         db.sync(&lock)?;
@@ -220,7 +227,7 @@ impl Database {
     /// Takes the lock on this database's caches (see [`DiskLock`]), waiting
     /// at most `wait` for another program to let it go (or for as long as
     /// it takes, given `None`).
-    fn lock_disk(&self, wait: Option<Duration>) -> Result<DiskLock> {
+    pub(crate) fn lock_disk(&self, wait: Option<Duration>) -> Result<DiskLock> {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -257,10 +264,13 @@ impl Database {
     /// covers. If loading fails the database keeps what it had; if indexing
     /// fails it leaves out the games not indexed (a later refresh indexes
     /// them), so it never counts games its index cannot find.
-    fn sync(&mut self, lock: &DiskLock) -> Result<()> {
+    pub(crate) fn sync(&mut self, lock: &DiskLock) -> Result<()> {
+        let edits = self.stored_edits()?;
         let meta = self.current_meta(lock)?;
         let (segments, indexed_upto) = self.load_segments(lock, meta.len() as u32)?;
         self.meta = meta;
+        self.edits = edits;
+        self.count_deleted();
         self.segments = segments;
         self.indexed_upto = indexed_upto;
         if !self.index_unchanged() {
@@ -268,7 +278,7 @@ impl Database {
         }
         self.remove_unlisted(lock)?;
         if let Err(e) = self.index_missing(lock) {
-            self.meta.truncate(self.indexed_upto as usize);
+            self.forget_unindexed();
             return Err(e);
         }
         Ok(())
@@ -286,8 +296,61 @@ impl Database {
         self.dir.join("games.sqlite")
     }
 
+    /// How many games there are, not counting deleted ones.
     pub fn game_count(&self) -> u64 {
-        self.meta.len() as u64
+        self.meta.len() as u64 - self.deleted
+    }
+
+    /// The highest number a game has. Games are numbered from 1; the
+    /// numbers of deleted games are not used again.
+    pub fn last_game_id(&self) -> u32 {
+        self.meta.len() as u32
+    }
+
+    pub(crate) fn count_deleted(&mut self) {
+        self.deleted = self.meta.iter().filter(|m| m.is_deleted()).count() as u64;
+    }
+
+    pub(crate) fn forget_unindexed(&mut self) {
+        self.meta.truncate(self.indexed_upto as usize);
+        self.count_deleted();
+    }
+
+    pub(crate) fn is_deleted(&self, id: u32) -> bool {
+        self.deleted > 0
+            && (id as usize)
+                .checked_sub(1)
+                .and_then(|i| self.meta.get(i))
+                .is_some_and(GameMeta::is_deleted)
+    }
+
+    /// `where_sql` (a condition on `games`) for the games not deleted.
+    pub(crate) fn live(&self, where_sql: &str) -> String {
+        if self.deleted == 0 {
+            where_sql.to_owned()
+        } else {
+            format!("({where_sql}) AND flags & {} = 0", flags::DELETED)
+        }
+    }
+
+    /// A number that changes with every change to stored games.
+    pub fn revision(&self) -> (u64, i64) {
+        (self.meta.len() as u64, self.edits)
+    }
+
+    pub(crate) fn stored_edits(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT CAST(value AS INTEGER) FROM info WHERE key = 'edits'")?
+            .query_row([], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// There while stored games are being changed. Found under the lock, it
+    /// was left by a crash part way, when `meta2.bin` may lack the change.
+    pub(crate) fn changing_path(&self) -> PathBuf {
+        self.dir.join("meta2.changing")
     }
 
     pub(crate) fn max_game_id(&self) -> Result<u32> {
@@ -302,10 +365,13 @@ impl Database {
     /// written again) if it does not hold exactly one record for each.
     /// Every write of the file happens under the lock and leaves it a true
     /// record of the first games stored, so its size is all there is to
-    /// check.
+    /// check, unless a change to it was cut short (`changing_path`).
     fn current_meta(&self, _lock: &DiskLock) -> Result<Vec<GameMeta>> {
         let max_id = self.max_game_id()? as usize;
-        if meta::byte_len(&self.meta_path())? == (max_id * meta::RECORD_LEN) as u64 {
+        let changing = self.changing_path();
+        if !changing.exists()
+            && meta::byte_len(&self.meta_path())? == (max_id * meta::RECORD_LEN) as u64
+        {
             return Ok(meta::load(&self.meta_path())?);
         }
         let mut records = vec![GameMeta::default(); max_id];
@@ -335,6 +401,7 @@ impl Database {
         meta::write_all(&self.meta_path(), &records)?;
         // The records of earlier versions, now replaced by these.
         remove_file(&self.dir.join(meta::OLD_FILE_NAME));
+        remove_file(&changing);
         Ok(records)
     }
 
@@ -351,6 +418,7 @@ impl Database {
             // these games, say), or a write was cut short: take it as it is
             // now, or rebuild it from the games, which include these.
             self.meta = self.current_meta(&lock)?;
+            self.count_deleted();
         }
         Ok(())
     }
@@ -516,7 +584,7 @@ impl Database {
         self.write_segment(&lock, postings, upto)?;
         if let Err(e) = self.index_missing(&lock) {
             // As in `sync`: never count games the index cannot find.
-            self.meta.truncate(self.indexed_upto as usize);
+            self.forget_unindexed();
             return Err(e);
         }
         Ok(())
@@ -673,7 +741,7 @@ impl Database {
     /// Indexes stored games that no segment covers yet (after a crash, an
     /// interrupted import, or games another program has stored but not yet
     /// indexed).
-    fn index_missing(&mut self, lock: &DiskLock) -> Result<()> {
+    pub(crate) fn index_missing(&mut self, lock: &DiskLock) -> Result<()> {
         let total = self.meta.len() as u32;
         let mut postings = Vec::new();
         let mut from = self.indexed_upto + 1;
@@ -737,14 +805,20 @@ impl Database {
     /// it wrote, merged or rebuilt. Returns whether anything had changed.
     /// On failure the database keeps what it had.
     pub fn refresh(&mut self) -> Result<bool> {
-        let games_changed = self.max_game_id()? as usize != self.meta.len();
-        let all_indexed = self.indexed_upto as usize == self.meta.len();
-        if !games_changed && all_indexed && self.index_unchanged() {
+        if self.up_to_date()? {
             return Ok(false);
         }
         let lock = self.lock_disk(Some(LOCK_WAIT))?;
         self.sync(&lock)?;
         Ok(true)
+    }
+
+    /// Whether nothing on disk is newer than what this database has loaded.
+    pub(crate) fn up_to_date(&self) -> Result<bool> {
+        Ok(self.max_game_id()? as usize == self.meta.len()
+            && self.stored_edits()? == self.edits
+            && self.indexed_upto as usize == self.meta.len()
+            && self.index_unchanged())
     }
 
     /// Catches up with other writers before an import. Names and duplicate
@@ -753,6 +827,11 @@ impl Database {
     /// the database is loaded or kept in memory for importing.
     pub(crate) fn prepare_for_import(&mut self) -> Result<()> {
         self.refresh()?;
+        self.prepare_names();
+        Ok(())
+    }
+
+    pub(crate) fn prepare_names(&mut self) {
         if self.interners.is_none() {
             self.interners = Some(Interners {
                 players: Interner::new("players"),
@@ -760,7 +839,6 @@ impl Database {
                 sites: Interner::new("sites"),
             });
         }
-        Ok(())
     }
 
     pub fn game(&self, id: u32) -> Result<GameRecord> {
@@ -777,9 +855,9 @@ impl Database {
                  JOIN events e ON e.id = g.event
                  JOIN sites s ON s.id = g.site
                  LEFT JOIN annotations a ON a.game_id = g.id
-                 WHERE g.id = ?1",
+                 WHERE g.id = ?1 AND g.flags & ?2 = 0",
             )?
-            .query_row([id], |r| {
+            .query_row([id, u32::from(flags::DELETED)], |r| {
                 Ok((
                     (
                         r.get::<_, String>(0)?,
@@ -846,10 +924,10 @@ impl Database {
 
     pub fn stats(&self) -> Result<Stats> {
         let mut s = Stats {
-            games: self.meta.len() as u64,
+            games: self.game_count(),
             ..Stats::default()
         };
-        for m in &self.meta {
+        for m in self.meta.iter().filter(|m| !m.is_deleted()) {
             match m.result {
                 GameResult::WhiteWins => s.white_wins += 1,
                 GameResult::BlackWins => s.black_wins += 1,
@@ -892,7 +970,8 @@ impl Database {
     /// Ids of games matching an SQL filter on the `games` table.
     pub(crate) fn sql_ids(&self, where_sql: &str, params: &[Value]) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT id FROM games WHERE {where_sql} ORDER BY id"
+            "SELECT id FROM games WHERE {} ORDER BY id",
+            self.live(where_sql)
         ))?;
         let rows = stmt.query_map(params_from_iter(params.iter()), |r| r.get::<_, u32>(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -908,8 +987,10 @@ impl Database {
         per_game: impl Fn(u32, &Position, &[u8]) -> Option<T> + Sync,
     ) -> Result<Vec<T>> {
         let path = self.sqlite_path();
-        let sql =
-            format!("SELECT id, start_fen, moves, flags FROM games WHERE {where_sql} ORDER BY id");
+        let sql = format!(
+            "SELECT id, start_fen, moves, flags FROM games WHERE {} ORDER BY id",
+            self.live(where_sql)
+        );
         type Row = (u32, Option<String>, Vec<u8>, u8);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Row>>(4);
         std::thread::scope(|scope| {
@@ -970,7 +1051,7 @@ pub(crate) fn start_position(fen: Option<&str>, game_flags: u8) -> Option<Positi
 /// Deletes a cache file. One that cannot be deleted (already gone, or kept
 /// open by another program on Windows) is harmless: it is not loaded, its
 /// number is not used again, and the next open tries again.
-fn remove_file(path: &Path) {
+pub(crate) fn remove_file(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 

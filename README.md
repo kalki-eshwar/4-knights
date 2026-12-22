@@ -46,7 +46,9 @@
       <img src="docs/screenshots/database.png" alt="Database search">
       <h3>Search millions of games</h3>
       Search by player, colour, event, result, rating, year, ECO, material or exact position.
+      Find pawn structures, typical endings and sacrifices with the advanced search.
       Look up a player's record and rating history, or a tournament's standings.
+      Remove duplicate games and merge different spellings of a name.
       Import PGN (also <code>.zst</code> and <code>.gz</code>) at tens of thousands of games a second.
     </td>
     <td width="50%" valign="top">
@@ -61,7 +63,7 @@
       <img src="docs/screenshots/notation.png" alt="Notation with variations">
       <h3>Notation that keeps up</h3>
       Variations, comments and annotation symbols, a scoresheet view, arrows and highlights on the board,
-      and PGN in and out. Game review, deep analysis and printing to PDF are a click away.
+      and PGN in and out. Game review can annotate a game for you, with better lines and the first new move. Deep analysis and printing to PDF are a click away.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/play.png" alt="Play against the computer">
@@ -74,8 +76,9 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/puzzles.png" alt="Puzzles">
       <h3>Train</h3>
-      Puzzles with hints and progress tracking, puzzles found in your own games, an opening trainer,
-      endgame drills, repertoires and opening books built from your database.
+      Puzzles by theme at your level, puzzles found in your own games, a repertoire whose lines come back when
+      they are due, preparation for an opponent, guess-the-move on master games, endgame drills, and opening books
+      built from your database.
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -88,6 +91,8 @@
     </td>
   </tr>
 </table>
+
+See [everything 4Knights does, and what is still missing](docs/FEATURES.md).
 
 ## Download
 

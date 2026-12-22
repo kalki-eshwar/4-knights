@@ -1,14 +1,17 @@
-// Tactics trainer: mate puzzles from the built-in set or mined from the
-// open database. Every puzzle is proved by the exact mate solver, and any
+// Puzzles: by theme (see ThemePuzzles), or mate puzzles from the built-in
+// set or mined from the open database. Every puzzle is proved by the exact mate solver, and any
 // move that still forces mate in time counts as correct.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { storageGet, storageSet } from '../chess';
 import { Board } from '../components/Board';
 import { Icon } from '../components/Icon';
 import { GUARD_MS } from '../components/tapGuard';
+import { usePuzzles } from '../shell/puzzles';
+import { lineOfGame } from '../shell/storedGame';
+import { ThemePuzzles } from './ThemePuzzles';
 import type { GameJson, MoveJson, PlayResult, PositionJson, Puzzle, PuzzleMoveResult } from '../types';
 
 type Source = 'starter' | 'database';
@@ -40,8 +43,38 @@ function loadProgress(): Progress {
   };
 }
 
+/** The puzzles: by theme from Lichess, or checkmates that need no internet. */
 export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
-  const [source, setSource] = useState<Source>('starter');
+  const [source, setSource] = useState<'themes' | Source>('themes');
+  const sources: ['themes' | Source, string, string][] = [
+    ['themes', 'By theme', 'Puzzles from Lichess, at your level; without the internet once you keep a set on this device'],
+    ['starter', 'Classic mates', 'Mating patterns; works without internet'],
+    ['database', 'My database', shell.db ? `Checkmates from ${shell.db.name}` : 'Open a database first'],
+  ];
+  const sourceSwitch = (
+    <div className="segmented small" role="radiogroup" aria-label="Which puzzles">
+      {sources.map(([id, label, about]) => (
+        <button key={id} role="radio" aria-checked={source === id} className={source === id ? 'active' : ''} disabled={id === 'database' && !shell.db} title={about} onClick={() => setSource(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  // A theme picked on another screen brings its puzzles to the front.
+  const theme = usePuzzles().theme;
+  const known = useRef(theme);
+  useEffect(() => {
+    if (known.current !== theme) setSource('themes');
+    known.current = theme;
+  }, [theme]);
+  return source === 'themes' ? (
+    <ThemePuzzles shell={shell} active={active} sourceSwitch={sourceSwitch} />
+  ) : (
+    <Mates key={source} shell={shell} active={active} source={source} onNoDatabase={() => setSource('starter')} sourceSwitch={sourceSwitch} />
+  );
+}
+
+function Mates({ shell, active, source, onNoDatabase, sourceSwitch }: { shell: Shell; active: boolean; source: Source; onNoDatabase: () => void; sourceSwitch: ReactNode }) {
   const [puzzles, setPuzzles] = useState<Puzzle[]>([]);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -122,12 +155,11 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
     if (minedFrom.current === dbPath) return;
     minedFrom.current = dbPath;
     if (source !== 'database') return;
-    const next: Source = dbPath ? 'database' : 'starter';
-    setSource(next);
     loadSeq.current++; // drop a load still running for the old database
     setLoading(false);
     setPuzzles([]);
-    if (active) load(next);
+    if (!dbPath) onNoDatabase();
+    else if (active) load(source);
   }, [dbPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reset the board for a new puzzle.
@@ -321,31 +353,7 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
 
       <div className="side-column">
         <div className="panel">
-          <div className="panel-head">
-            <strong>Puzzles</strong>
-            <div className="segmented small">
-              <button
-                className={source === 'starter' ? 'active' : ''}
-                onClick={() => {
-                  setSource('starter');
-                  load('starter');
-                }}
-              >
-                Classic patterns
-              </button>
-              <button
-                className={source === 'database' ? 'active' : ''}
-                disabled={!shell.db}
-                title={shell.db ? `Mate finishes from ${shell.db.name}` : 'Open a database first'}
-                onClick={() => {
-                  setSource('database');
-                  load('database');
-                }}
-              >
-                From my database
-              </button>
-            </div>
-          </div>
+          {sourceSwitch}
 
           {loading && <p className="muted small">Finding puzzles…</p>}
           {!loading && puzzle && (
@@ -412,7 +420,7 @@ export function Tactics({ shell, active }: { shell: Shell; active: boolean }) {
                     onClick={settled(async () => {
                       try {
                         const g = await call<GameJson>('load_game', { id: puzzle.game_id });
-                        shell.openInAnalysis({ startFen: g.start_fen, moves: g.moves, header: g.header });
+                        shell.openInAnalysis(lineOfGame(g));
                       } catch (e) {
                         shell.notify((e as Error).message, 'error');
                       }

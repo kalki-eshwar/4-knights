@@ -10,7 +10,8 @@ use crate::db::Database;
 use crate::encode::decode_moves;
 use crate::error::Result;
 use crate::import::format_date;
-use crate::meta::GameResult;
+use crate::marks::Marks;
+use crate::meta::{GameResult, flags};
 use crate::query::Query;
 
 /// Header fields of one game, without its moves.
@@ -29,6 +30,8 @@ pub struct GameHeader {
     pub result: GameResult,
     pub eco: Option<String>,
     pub plies: u32,
+    /// The user's own tags and stars.
+    pub marks: Marks,
 }
 
 impl GameHeader {
@@ -38,7 +41,8 @@ impl GameHeader {
 }
 
 impl Database {
-    /// Headers for the given ids, in the same order (missing ids skipped).
+    /// Headers for the given ids, in the same order (missing and deleted
+    /// games skipped).
     pub fn headers(&self, ids: &[u32]) -> Result<Vec<GameHeader>> {
         let mut found: HashMap<u32, GameHeader> = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
@@ -51,7 +55,8 @@ impl Database {
                  JOIN players pb ON pb.id = g.black
                  JOIN events e ON e.id = g.event
                  JOIN sites s ON s.id = g.site
-                 WHERE g.id IN ({marks})"
+                 WHERE g.id IN ({marks}) AND g.flags & {} = 0",
+                flags::DELETED
             ))?;
             let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
                 Ok(GameHeader {
@@ -67,11 +72,17 @@ impl Database {
                     result: GameResult::from_code(r.get(9)?),
                     eco: r.get(10)?,
                     plies: r.get(11)?,
+                    marks: Marks::default(),
                 })
             })?;
             for row in rows {
                 let h = row?;
                 found.insert(h.id, h);
+            }
+        }
+        for (id, marks) in self.marks(ids)? {
+            if let Some(h) = found.get_mut(&id) {
+                h.marks = marks;
             }
         }
         Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
@@ -115,6 +126,10 @@ pub enum SortBy {
     Event,
     Eco,
     Moves,
+    Site,
+    /// By the number: "3.12" is board 12 of round 3.
+    Round,
+    Stars,
 }
 
 impl std::str::FromStr for SortBy {
@@ -133,6 +148,9 @@ impl std::str::FromStr for SortBy {
             "event" => SortBy::Event,
             "eco" => SortBy::Eco,
             "moves" | "plies" => SortBy::Moves,
+            "site" => SortBy::Site,
+            "round" => SortBy::Round,
+            "stars" => SortBy::Stars,
             other => return Err(format!("Cannot sort by \"{other}\".")),
         })
     }
@@ -175,6 +193,13 @@ impl Database {
             SortBy::Date => ("NULLIF(g.date, 0)", ""),
             SortBy::Eco => ("g.eco", ""),
             SortBy::Moves => ("g.ply_count", ""),
+            SortBy::Site => ("s.name", "JOIN sites s ON s.id = g.site"),
+            SortBy::Round => (
+                "NULLIF(CAST(g.round AS INTEGER) * 10000 + CASE WHEN instr(g.round, '.') > 0
+                 THEN CAST(substr(g.round, instr(g.round, '.') + 1) AS INTEGER) ELSE 0 END, 0)",
+                "",
+            ),
+            SortBy::Stars => ("st.stars", "LEFT JOIN stars st ON st.game_id = g.id"),
         };
         let mut keys: HashMap<u32, SortKey> = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {

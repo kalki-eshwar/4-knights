@@ -50,13 +50,17 @@ pub struct Pack {
     #[serde(default)]
     pub description: String,
     /// `games` (a PGN file, optionally .zst or .gz), `book` (a 4knights-book
-    /// JSON file) or `engine` (a UCI engine program; desktop only).
+    /// JSON file), `engine` (a UCI engine program; desktop only) or
+    /// `puzzles` (offered on the Puzzles screen: see `puzzles.rs`).
     pub kind: String,
     /// For `games`: the database it is added to (`ocd`, the Open Chess
     /// Database); without it the games go into the user's own database.
     #[serde(default)]
     pub database: Option<String>,
     pub version: String,
+    /// For `puzzles`: how many there are.
+    #[serde(default)]
+    pub puzzles: u64,
     pub files: Vec<File_>,
 }
 
@@ -192,6 +196,20 @@ fn fetch_signed_manifest(url: &str, public_key: &str) -> Result<Manifest, String
         return Err("The content list is from a newer 4Knights; update the app first.".into());
     }
     Ok(manifest)
+}
+
+/// The ready-made sets of puzzles, each with its one file.
+pub fn puzzle_packs() -> Result<Vec<(Pack, File_)>, String> {
+    let manifest = fetch_signed_manifest(MANIFEST_URL, PUBLIC_KEY)?;
+    Ok(puzzle_packs_of(manifest))
+}
+
+fn puzzle_packs_of(manifest: Manifest) -> Vec<(Pack, File_)> {
+    let usable = |p: &Pack| p.kind == "puzzles" && (1..sq_app::MOST_PUZZLES).contains(&p.puzzles);
+    let packs = manifest.packs.into_iter().filter(usable);
+    packs
+        .filter_map(|p| p.files.first().cloned().map(|f| (p, f)))
+        .collect()
 }
 
 /// Downloads `file` to `dest`, reporting progress and checking its hash.
@@ -382,6 +400,7 @@ mod tests {
             kind: "games".into(),
             database: None,
             version: "1".into(),
+            puzzles: 0,
             files,
         }
     }
@@ -421,6 +440,21 @@ mod tests {
     fn unknown_kinds_are_not_offered() {
         assert!(kind_allowed("games") && kind_allowed("book"));
         assert!(!kind_allowed("script"));
+    }
+
+    #[test]
+    fn puzzle_sets_are_offered_apart_from_the_rest() {
+        // They are not for the list in Settings, which would import them as something else.
+        assert!(!kind_allowed("puzzles"));
+        let set = |kind: &str, puzzles| Pack {
+            kind: kind.into(),
+            puzzles,
+            ..pack(vec![file(None)])
+        };
+        let packs = vec![set("games", 5), set("puzzles", 0), set("puzzles", 100)];
+        let found = puzzle_packs_of(Manifest { format: 1, packs });
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.puzzles, 100);
     }
 
     #[test]

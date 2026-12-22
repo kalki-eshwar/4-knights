@@ -13,6 +13,7 @@ import { screenInfo } from '../shell/screens';
 import { HOME_ID, lineFen, lineLength, tabTitle, type Tab } from '../shell/tabs';
 import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
 import { TAGLINE } from '../logo';
+import { placeText } from '../shell/place';
 
 interface Props {
   shell: Shell;
@@ -55,7 +56,7 @@ function Preview({ tab, shell }: { tab: Tab; shell: Shell }) {
   const header = tab.snap?.header ?? tab.line?.header;
   const fen = tab.snap?.fen ?? (tab.line ? lineFen(tab.line) : '');
   const meta = header
-    ? [header.event, header.site, header.date, header.round && `Round ${header.round}`, header.eco].filter((x) => x && !/^[?.\s]*$/.test(x)).join(' · ')
+    ? [header.event, placeText(header.site), header.date, header.round && `Round ${header.round}`, header.eco].filter((x) => x && !/^[?.\s]*$/.test(x)).join(' · ')
     : '';
   const plies = tab.snap?.plies ?? (tab.line ? lineLength(tab.line) : 0);
   const at = tab.snap ? tab.snap.tree.nodes[tab.snap.cur] : null;
@@ -281,7 +282,7 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, pre
               ) : dbTab ? (
                 <RIcon name={kindInfo((() => { const k = knownAt(shell, t.dbPath ?? shell.db?.path); return k ? kindOf(k) : 'general'; })()).icon} size={16} />
               ) : (
-                <RIcon name="layers" size={16} />
+                <RIcon name={screenInfo(t.module ?? '').icon} size={16} />
               )}
               <span className="tab-title">{label}</span>
               {!home && (

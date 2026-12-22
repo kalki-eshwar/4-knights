@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reconcileEngines } from './engines';
 import { call, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
-import { samePosition, START_FEN, storageGet, storageSet } from './chess';
+import { START_FEN, storageGet, storageSet } from './chess';
 import { BoardSettings } from './components/BoardSettings';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PhoneBar, PhoneTabs, ToolsSheet } from './components/Phone';
@@ -18,7 +18,9 @@ import { Analysis } from './modules/Analysis';
 import { Engines } from './modules/Engines';
 import { Export } from './modules/Export';
 import { Match } from './modules/Match';
+import { OnlineGames } from './modules/OnlineGames';
 import { Openings } from './modules/Openings';
+import { Opponent } from './modules/Opponent';
 import { Players } from './modules/Players';
 import { Books } from './modules/Books';
 import { Deep } from './modules/Deep';
@@ -26,26 +28,35 @@ import { Eco } from './modules/Eco';
 import { Endgames } from './modules/Endgames';
 import { Lichess } from './modules/Lichess';
 import { CloudAnalysis, Crowd, Tablebases } from './modules/Lookups';
+import { Browse } from './modules/Browse';
+import { Cleanup } from './modules/Cleanup';
 import { Manager } from './modules/Manager';
 import { Motifs } from './modules/Motifs';
 import { Reference } from './modules/Reference';
 
+import { moveSaved, type Notes } from './annotations';
+import type { Details } from './shell/details';
+import { Replay } from './modules/Replay';
 import { Print } from './modules/Print';
 import { Prepare } from './modules/Prepare';
 import { Repertoire } from './modules/Repertoire';
 import { Review } from './modules/Review';
 import { Stats } from './modules/Stats';
 import { Tournaments } from './modules/Tournaments';
+import { Weekly } from './modules/Weekly';
 import { Trainer } from './modules/Trainer';
 import { Broadcasts } from './modules/Broadcasts';
 import { Settings } from './modules/Settings';
-import { Soon } from './modules/Soon';
+import { NewGame } from './modules/NewGame';
+import { screenInfo } from './shell/screens';
+import type { ModuleId } from './shell/modules';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
-import { lastGameTab, afterClose, databaseTabId, HOME_ID, homeTab, indexInList, moveTab, newGameId, restoreTabs, roundIndexOf, saveTabs, screenId, stepIndex, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
+import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
 import { fetchRound, fetchTour, splitGames } from './shell/broadcasts';
-import { mainline, movesOf } from './shell/gametree';
+import { mainline, movesOf, type GTree } from './shell/gametree';
+import { lineOfGame } from './shell/storedGame';
 import { buildTreePgn } from './shell/pgn';
-import { edit as editKnown, forget, kindOf, loadKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
+import { edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
 import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
 import { buildPgn } from './shell/pgn';
@@ -55,53 +66,43 @@ import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
 import { WorkBar } from './components/WorkBar';
 import { comboFromEvent, owner } from './shortcuts';
-import { getPrefs, setPref } from './shell/prefs';
+import { getPrefs, setPref, usePref } from './shell/prefs';
 import { DatabaseView } from './modules/Database';
 import { Home } from './modules/Home';
 import { Online } from './modules/Online';
 import { Play } from './modules/Play';
 import { Tactics } from './modules/Tactics';
-import type { Color, DbInfo, GameJson, ImportReport, Info, Line, SearchReport } from './types';
+import type { GameMarks, MarkChange } from './shell/marks';
+import type { Color, DbInfo, GameJson, GameUpdated, ImportReport, Info, Line, SearchReport } from './types';
 
-export type ModuleId =
-  | 'home'
-  | 'database'
-  | 'analysis'
-  | 'play'
-  | 'online'
-  | 'tactics'
-  | 'engines'
-  | 'review'
-  | 'print'
-  | 'export'
-  | 'prepare'
-  | 'repertoire'
-  | 'trainer'
-  | 'players'
-  | 'tournaments'
-  | 'stats'
-  | 'openings'
-  | 'match'
-  | 'lichess'
-  | 'broadcasts'
-  | 'deep'
-  | 'cloud'
-  | 'tablebases'
-  | 'books'
-  | 'eco'
-  | 'endgames'
-  | 'crowd'
-  | 'manager'
-  | 'reference'
-  | 'motifs'
-  | 'settings'
-  | 'soon';
+export type { ModuleId } from './shell/modules';
+/** The detail of a `sq-game-changed` event. */
+export interface ChangedGame {
+  oldId: number;
+  game: GameJson;
+}
+/** Which games to show on the Database screen; what is left out is not asked for. */
+export interface GamesWanted {
+  player?: string;
+  event?: string;
+  site?: string;
+  label?: string;
+}
+/** Sent as `sq-players-renamed` when what is known about these games (names, stars, tags) was changed. */
+export interface RenamedGames {
+  path: string;
+  ids: Set<number>;
+}
+/** A change to the moves and notes of a game. */
+export type GameChange = (g: { tree: GTree; notes: Notes }) => { tree: GTree; notes: Notes };
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Toast {
   id: number;
   kind: 'info' | 'error' | 'success';
   text: string;
+  /** A button in the message, such as Undo. */
+  action?: { label: string; run: () => void };
 }
 
 /** A broadcast round and its games, as the Broadcasts screen hands them over. */
@@ -111,7 +112,7 @@ export interface Shell {
   info: Info | null;
   db: DbInfo | null;
   setDb: (db: DbInfo | null) => void;
-  /** Opens a screen; `section` says which ribbon to show beside it. */
+  /** Opens a screen; `section` says which section's tools to show with it. */
   go: (module: ModuleId, section?: SectionId) => void;
   /** The game or line on the analysis board, for the screens that work on it. */
   boardLine: Line;
@@ -119,13 +120,17 @@ export interface Shell {
   boardFen: string;
   setBoardFen: (fen: string) => void;
   setBoardLine: (line: Line) => void;
-  /** Opens the page for a feature that is not built yet. */
-  goSoon: (feature: string, section?: SectionId) => void;
-  /** Opens a game or line in a new tab. */
+  /** Opens a section at the screen last used in it, or at its first one when it is in front already. */
+  openSection: (section: SectionId) => void;
+  /** Goes back to where the tab in front was before; null when there is nowhere to go. */
+  back: { label: string; go: () => void } | null;
+  /** Opens a game or line on the board: in place of the game there, or in a new tab (see `boardToReuse`). */
   openInAnalysis: (line: Line) => void;
-  /** Opens a database game in a new tab that steps through the games of `seed.query` (the search it was found by). */
+  /** Puts a game on the board and stays on the screen in front, which works on that game. */
+  loadLine: (line: Line) => void;
+  /** Opens a database game on a board that steps through the games of `seed.query` (the search it was found by). */
   openGameFrom: (id: number, seed: GameListSeed) => Promise<void>;
-  /** Opens game `index` of a broadcast round in a new tab that steps through the round's games. */
+  /** Opens game `index` of a broadcast round on a board that steps through the round's games. */
   openRound: (src: RoundSource, index: number) => Promise<void>;
   /** Shows the changelog. */
   openChangelog: () => void;
@@ -135,6 +140,14 @@ export interface Shell {
   playFrom: (fen: string, player: Color) => void;
   /** The game asked for with `playFrom`; `n` changes with every request. */
   playRequest: { fen: string; player: Color; n: number } | null;
+  /** Shows the game in its tab (or in a new one, if that was closed), after its first `ply` half-moves when given. */
+  showMove: (line: Line, ply?: number) => void;
+  /** Shows the game in its tab and changes it there, as if the user had (so it can be undone). */
+  changeGame: (line: Line, change: GameChange) => void;
+  /** The change asked for with `changeGame`; `n` changes with every request. */
+  changeRequest: { change: GameChange; n: number } | null;
+  /** The move asked for with `showMove`; `n` changes with every request. */
+  moveRequest: { ply: number; n: number } | null;
   /** A pane asked for with `showInAnalysis`; `n` changes with every request. */
   paneRequest: { tab: PaneTab; n: number } | null;
   /** Opens the window that builds an opening book from the main database. */
@@ -142,8 +155,34 @@ export interface Shell {
   copyPosition: () => Promise<void>;
   copyGame: () => Promise<void>;
   saveGame: () => Promise<void>;
-  /** Adds the game on the board to the open database. */
-  saveToDatabase: () => Promise<void>;
+  /** Saves the changes to a database game on the board; any other game (or this one too, `asNew`) is added to a database. */
+  saveToDatabase: (asNew?: boolean) => Promise<void>;
+  /** Changes the name of a database and its folder. Where it is now, or null if that failed (the reason has been shown). */
+  renameDatabase: (path: string, name: string) => Promise<string | null>;
+  /** Changes the players, event, date and so on of a stored game. Whether that worked. */
+  saveDetails: (path: string, id: number, d: Details) => Promise<boolean>;
+  /** Deletes games, with a message that can undo it. Whether that worked. */
+  deleteGames: (path: string, ids: number[]) => Promise<boolean>;
+  /** Changes the stars and tags of games, with a message that can undo it. Whether that worked. */
+  markGames: (path: string, ids: number[], change: MarkChange) => Promise<boolean>;
+  /** Tells the app that stars or tags were changed; `before` is what those games had. */
+  marksChanged: (path: string, before: GameMarks[], said: string) => void;
+  /** Opens the main database on these games. */
+  showGames: (wanted: GamesWanted) => void;
+  /** The games asked for with `showGames`; `n` changes with every request. */
+  gamesRequest: { wanted: GamesWanted; n: number } | null;
+  /** Opens a player's record or a tournament's table. */
+  showName: (kind: 'player' | 'event', name: string) => void;
+  /** The name asked for with `showName`; `n` changes with every request. */
+  nameRequest: { kind: 'player' | 'event'; name: string; n: number } | null;
+  /** Brings back every deleted game of a database. */
+  restoreGames: (path: string) => Promise<void>;
+  /** Tells the app that stored games of a database were changed. */
+  databaseChanged: (d: DbInfo) => void;
+  /** Tells the app that a stored game was changed; `oldId` is the number it had. */
+  gameChanged: (oldId: number, r: GameUpdated) => void;
+  /** Changes with every change to stored games. */
+  gamesVersion: number;
   /** Opens what is on the clipboard (a FEN or a PGN) on the analysis board; asks for it in a box when the system will not hand it over. */
   pasteFromClipboard: (section?: SectionId) => Promise<void>;
   /** Opens FEN or PGN text on the analysis board. */
@@ -155,7 +194,7 @@ export interface Shell {
   /** Makes another known database the main one (the search, the opening tree and the games list read it). */
   switchDatabase: (path: string) => Promise<void>;
   forgetDatabase: (path: string) => void;
-  /** Opens a database in a tab of its own (and makes it the main database while that tab is in front). */
+  /** Opens the screen of a database (and makes it the main database while that is in front). */
   openDatabaseTab: (path: string) => void;
   /** Changes the name and kind (so the icon) of a known database. A null name goes back to the default one. */
   editDatabase: (path: string, change: { label?: string | null; kind?: DbKind }) => void;
@@ -163,7 +202,7 @@ export interface Shell {
   openOwnDatabase: (kind: 'lichess' | 'mine') => Promise<void>;
   /** Adds a database to the list of known ones, with a name and kind for it if it has none yet. */
   addKnownDatabase: (info: DbInfo, defaults?: { label?: string; kind?: DbKind }) => void;
-  notify: (text: string, kind?: Toast['kind']) => void;
+  notify: (text: string, kind?: Toast['kind'], action?: Toast['action']) => void;
   openDatabase: () => Promise<void>;
   newDatabase: () => Promise<void>;
   theme: Theme;
@@ -176,13 +215,10 @@ export interface Shell {
   dbError: string | null;
 }
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'manager', 'reference', 'motifs'];
+/** The number of requests from one screen to another so far. */
+let requests = 0;
 
-/** A database game as a line to open, at the half-move where `fen` occurs if it does. */
-function lineOfGame(g: GameJson, fen?: string): Line {
-  const at = fen ? (samePosition(g.start_fen, fen) ? 0 : g.moves.findIndex((m) => samePosition(m.fen, fen)) + 1) : 0;
-  return { startFen: g.start_fen, moves: g.moves, header: g.header, cur: at > 0 ? at : 0 };
-}
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
 
 /** What a tab's board shows, as the game on "the board" for the screens that work on it. */
 function lineOfSnapshot(s: Snapshot): Line {
@@ -192,7 +228,18 @@ function lineOfSnapshot(s: Snapshot): Line {
     header: s.header,
     title: s.title,
     pgn: buildTreePgn({ header: s.header, startFen: s.startFen, tree: s.tree, notes: s.notes }),
+    imported: { tree: s.tree, notes: s.notes },
+    dbPath: s.dbPath,
+    origin: s.origin,
   };
+}
+
+/** A game of a list, at what the search behind the list looked for. */
+async function lineFound(g: GameJson, seed: GameListSeed): Promise<Line> {
+  const line = lineOfGame(g, seed.fen);
+  if (seed.fen || !seed.query.pattern) return line;
+  const at = await call<{ ply: number | null }>('pattern_at', { id: g.header.id, pattern: seed.query.pattern }).catch(() => null);
+  return at?.ply ? { ...line, cur: Math.min(at.ply, g.moves.length) } : line;
 }
 
 /** The screens that can be tabs of their own (Home and the game board are not). */
@@ -229,9 +276,27 @@ export default function App() {
   const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0];
   const module: ModuleId = activeTab.kind === 'home' ? 'home' : activeTab.kind === 'game' ? 'analysis' : (activeTab.module as ModuleId);
   const section: SectionId | null = activeTab.kind === 'home' ? null : ((activeTab.section as SectionId | null) ?? sectionOf(module));
-  const [soon, setSoon] = useState<string | null>(null);
+  /** The screens that are kept running, in front or not: moving on from one must not end a game played there. */
+  const alive = useRef(new Set(initial.tabs.flatMap((t) => t.module ?? [])));
+  /** Whether the click being handled asks for a new tab. */
+  const tabClick = useRef(false);
+  useEffect(() => {
+    const mac = /Mac|iP(hone|ad|od)/.test(navigator.userAgent);
+    const onClick = (e: MouseEvent) => {
+      tabClick.current = asksForTab(e, mac);
+      if (tabClick.current) setTimeout(() => (tabClick.current = false), 0);
+    };
+    window.addEventListener('click', onClick, true);
+    return () => window.removeEventListener('click', onClick, true);
+  }, []);
+  const inNewTab = useCallback(() => !phoneRef.current && (getPrefs().newTabs || tabClick.current), []);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [boardLine, setBoardLine] = useState<Line>({ startFen: START_FEN, moves: [] });
+  const [boardLine, setBoardLine] = useState<Line>(() => {
+    // The last game of the tabs that came back, for the screens that work on
+    // "the game on the board" before its tab is shown again.
+    const t = lastGameTab(initial.tabs, null);
+    return (t && (t.snap ? lineOfSnapshot(t.snap) : t.line)) || { startFen: START_FEN, moves: [] };
+  });
   const [boardFen, setBoardFen] = useState(START_FEN);
   const phone = usePhone();
   const [dbError, setDbError] = useState<string | null>(null);
@@ -248,6 +313,8 @@ export default function App() {
   const [boardPrefs, setBoardPrefs] = useState<BoardPrefs>(loadBoardPrefs);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [paneRequest, setPaneRequest] = useState<{ tab: PaneTab; n: number } | null>(null);
+  const [moveRequest, setMoveRequest] = useState<{ ply: number; n: number } | null>(null);
+  const [changeRequest, setChangeRequest] = useState<{ change: GameChange; n: number } | null>(null);
   const [playRequest, setPlayRequest] = useState<{ fen: string; player: Color; n: number } | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
@@ -261,10 +328,10 @@ export default function App() {
   const [laterVersion, setLaterVersion] = useState<string | null>(null);
   const openBuildBook = useCallback(() => setBuildOpen(true), []);
 
-  const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
+  const notify = useCallback((text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) => {
     const id = ++toastId;
-    setToasts((t) => [...t.slice(-3), { id, kind, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 3500);
+    setToasts((t) => [...t.slice(-3), { id, kind, text, action }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 10_000 : kind === 'error' ? 7000 : 3500);
   }, []);
 
   useEffect(() => {
@@ -328,6 +395,10 @@ export default function App() {
     storageSet('sq.theme', theme);
   }, [theme]);
 
+  const feel = usePref('feel');
+  useEffect(() => {
+    document.documentElement.dataset.feel = feel;
+  }, [feel]);
   useEffect(() => applyBoardPrefs(boardPrefs), [boardPrefs]);
   useEffect(() => {
     // A little after start-up, so it never competes with opening the database.
@@ -348,26 +419,43 @@ export default function App() {
     setBoardFen(l.moves.length ? l.moves[l.moves.length - 1].fen : l.startFen);
   }, []);
 
-  /** Opens a game or line as a new tab to the right of the others and shows it. */
+  /** Shows a game or line on the board: in place of the game there when that loses nothing, else in a new tab. */
   const openGameTab = useCallback(
-    (l: Line, opts: { list?: GameList; round?: RoundList; section?: SectionId } = {}) => {
+    (l: Line, opts: { list?: GameList; round?: RoundList; section?: SectionId; newTab?: boolean } = {}) => {
       const section = opts.section ?? 'analyse';
       // A phone has no tab strip to close tabs from: its one board is reused.
-      const existing = phoneRef.current ? lastGameTab(tabsRef.current, boardTab.current) : null;
+      const existing = phoneRef.current
+        ? lastGameTab(tabsRef.current, boardTab.current)
+        : (opts.newTab ?? inNewTab())
+          ? null
+          : boardToReuse(tabsRef.current, boardTab.current);
+      const here = activeRef.current;
       if (existing) {
-        commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, round: opts.round, section } : t)));
+        const from = here === existing.id ? existing.from : here;
+        commit(tabsRef.current.map((t) => (t.id === existing.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: opts.list, round: opts.round, section, own: l.own, from } : t)));
         setActiveId(existing.id);
         boardTab.current = existing.id;
       } else {
         const id = newGameId();
-        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, round: opts.round, section }));
+        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, list: opts.list, round: opts.round, section, own: l.own, from: here }));
         setActiveId(id);
         boardTab.current = id;
       }
       setBoard(l);
       setToolsOpen(false);
     },
-    [commit, setActiveId, setBoard],
+    [commit, inNewTab, setActiveId, setBoard],
+  );
+
+  /** Opens a screen in the tab in front, or in one of its own (see `openPlace`). */
+  const openScreen = useCallback(
+    (place: Place) => {
+      const r = openPlace(tabsRef.current, activeRef.current, place, inNewTab());
+      alive.current.add(place.module);
+      commit(r.tabs);
+      setActiveId(r.active);
+    },
+    [commit, inNewTab, setActiveId],
   );
 
   const go = useCallback(
@@ -381,42 +469,53 @@ export default function App() {
         if (sec && g.section !== sec) commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, section: sec } : t)));
         return setActiveId(g.id);
       }
-      // The database screen is one tab for each database, so several can be open.
+      // The Database screen is another one for each database.
       const dbPath = m === 'database' ? (dbPathRef.current ?? undefined) : undefined;
-      // Home and Settings have no ribbon; a screen keeps the section it was opened from.
-      const found = dbPath
-        ? tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && (t.dbPath === dbPath || !t.dbPath))
-        : tabsRef.current.find((t) => t.id === screenId(m));
-      const id = found?.id ?? (dbPath ? databaseTabId(dbPath) : screenId(m));
-      const wanted = m === 'settings' ? null : (sec ?? found?.section ?? sectionOf(m));
-      if (!found) commit(withTab(tabsRef.current, { id, kind: 'screen', module: m, dbPath, section: wanted }));
-      else if (found.section !== wanted || (dbPath && !found.dbPath)) {
-        // A database tab kept from before there were one for each takes the database that is open.
-        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, section: wanted, dbPath: t.dbPath ?? dbPath } : t)));
-      }
-      setActiveId(id);
+      // Settings have no section; a screen keeps the one it was opened from.
+      const open = tabsRef.current.find((t) => t.kind === 'screen' && t.module === m);
+      openScreen({ module: m, dbPath, section: m === 'settings' ? null : (sec ?? open?.section ?? sectionOf(m)) });
     },
-    [commit, openGameTab, setActiveId],
+    [commit, openGameTab, openScreen, setActiveId],
   );
 
-  const goSoon = useCallback(
-    (feature: string, sec?: SectionId) => {
-      setSoon(feature);
-      go('soon', sec);
+  // Where each section was last, to come back to; a game being played there goes on meanwhile.
+  const lastIn = useRef<Partial<Record<SectionId, ModuleId>>>({});
+  useEffect(() => {
+    if (section) lastIn.current[section] = module;
+  }, [section, module]);
+  const openSection = useCallback(
+    (id: SectionId) => {
+      const start = SECTIONS.find((x) => x.id === id)!.start;
+      const t = tabsRef.current.find((x) => x.id === activeRef.current);
+      const here = t?.kind === 'game' ? (t.section ?? 'analyse') : (t?.section ?? null);
+      const last = lastIn.current[id];
+      go(here !== id && last && (last === 'analysis' || alive.current.has(last)) ? last : start, id);
     },
     [go],
   );
 
+  const backTo = backFrom(tabs, activeTab.id);
+  const goBack = useCallback(() => {
+    const to = backFrom(tabsRef.current, activeRef.current);
+    if (!to) return false;
+    if ('tab' in to) setActiveId(to.tab);
+    else {
+      alive.current.add(to.place.module);
+      commit(wentBack(tabsRef.current, activeRef.current));
+    }
+    return true;
+  }, [commit, setActiveId]);
+
   /** Puts a game on "the board" without leaving the screen (the screens that work on the game there replace it). */
   const loadLine = useCallback(
     (l: Line) => {
-      const g = lastGameTab(tabsRef.current, boardTab.current);
+      const g = phoneRef.current ? lastGameTab(tabsRef.current, boardTab.current) : boardToReuse(tabsRef.current, boardTab.current);
       if (g) {
-        commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined, round: undefined } : t)));
+        commit(tabsRef.current.map((t) => (t.id === g.id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: undefined, round: undefined, own: l.own } : t)));
         boardTab.current = g.id;
       } else {
         const id = newGameId();
-        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, section: 'analyse' }));
+        commit(withTab(tabsRef.current, { id, kind: 'game', line: l, version: 1, section: 'analyse', own: l.own }));
         boardTab.current = id;
       }
       setBoard(l);
@@ -426,11 +525,38 @@ export default function App() {
 
   const openInAnalysis = useCallback((l: Line) => openGameTab(l), [openGameTab]);
 
+  const showMove = useCallback(
+    (l: Line, ply?: number) => {
+      const same = (moves: { uci: string }[]) => moves.length === l.moves.length && moves.every((m, i) => m.uci === l.moves[i].uci);
+      const t = lastGameTab(tabsRef.current, boardTab.current);
+      const shown = t && (t.snap ? lineOfSnapshot(t.snap) : t.line);
+      if (shown && shown.startFen === l.startFen && same(shown.moves)) {
+        setActiveId(t.id);
+        if (ply !== undefined) setMoveRequest((r) => ({ ply, n: (r?.n ?? 0) + 1 }));
+        return;
+      }
+      const cur = !ply ? 0 : l.imported ? (mainline(l.imported.tree)[ply - 1] ?? 0) : ply;
+      openGameTab({ ...l, cur });
+    },
+    [openGameTab, setActiveId],
+  );
+
+  const changeGame = useCallback(
+    (l: Line, change: GameChange) => {
+      showMove(l);
+      // Once its board is there to take it, also when it had to be opened.
+      window.setTimeout(() => setChangeRequest((r) => ({ change, n: (r?.n ?? 0) + 1 })), 60);
+    },
+    [showMove],
+  );
+
   // A game opened from a list: the game, at the position searched for.
   const openSeq = useRef(0);
   const openGameFrom = useCallback(
     async (id: number, seed: GameListSeed) => {
       const seq = ++openSeq.current;
+      // Asked now: the click is long over when the game has been read.
+      const newTab = inNewTab();
       try {
         // The list is read now, from the database the game came from, in the
         // order it was seen in, so the tab opens already knowing "game 3 of
@@ -441,10 +567,10 @@ export default function App() {
         ]);
         if (seq !== openSeq.current) return;
         const index = all ? all.ids.indexOf(id) : -1;
-        const dbPath = db?.path ?? '';
+        const dbPath = g.db_path;
         const list: GameList | undefined = all && index >= 0 ? { ...seed, dbPath, ids: all.ids, index, total: all.total } : undefined;
         if (all && index < 0) notify('This game is further down its search than the list reaches, so there is no next game.', 'info');
-        openGameTab(lineOfGame(g, seed.fen), { list: list ?? (all ? undefined : { ...seed, dbPath, ids: null, index: -1, total: null }) });
+        openGameTab(await lineFound(g, seed), { newTab, list: list ?? (all ? undefined : { ...seed, dbPath, ids: null, index: -1, total: null }) });
         if (g.truncated) {
           notify(`Game ${id} has an unreadable or illegal move after move ${Math.floor(g.moves.length / 2) + 1}; it opens up to there.`, 'info');
         }
@@ -452,7 +578,7 @@ export default function App() {
         if (seq === openSeq.current) notify((e as Error).message, 'error');
       }
     },
-    [db?.path, notify, openGameTab],
+    [inNewTab, notify, openGameTab],
   );
 
   const closeTab = useCallback(
@@ -462,6 +588,8 @@ export default function App() {
       const next = withoutTab(before, id);
       if (next.length === before.length) return;
       const target = afterClose(before, activeRef.current, id);
+      const closed = before.find((t) => t.id === id)?.module;
+      if (closed && !next.some((t) => t.module === closed)) alive.current.delete(closed);
       commit(next);
       setActiveId(target);
       if (boardTab.current === id) {
@@ -480,8 +608,9 @@ export default function App() {
       const t = tabsRef.current.find((x) => x.id === id);
       const o = t?.snap;
       if (!t) return;
-      if (o && o.tree === snap.tree && o.notes === snap.notes && o.cur === snap.cur && o.fen === snap.fen && o.header === snap.header && o.title === snap.title && o.orientation === snap.orientation && o.startFen === snap.startFen) return;
-      commit(tabsRef.current.map((x) => (x.id === id ? { ...x, snap } : x)));
+      if (o && o.tree === snap.tree && o.notes === snap.notes && o.cur === snap.cur && o.fen === snap.fen && o.header === snap.header && o.title === snap.title && o.orientation === snap.orientation && o.startFen === snap.startFen && o.dbPath === snap.dbPath && o.origin === snap.origin && o.own === snap.own) return;
+      // Once the user's own, it stays so until it is in a database or another game takes its place.
+      commit(tabsRef.current.map((x) => (x.id === id ? { ...x, snap, own: !snap.dbPath && (x.own || snap.own) } : x)));
     },
     [commit],
   );
@@ -501,7 +630,7 @@ export default function App() {
         const g = await call<GameJson>('load_game', { id: list.ids[to] });
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== stepSeq.current || !now?.list) return;
-        const l = lineOfGame(g, list.fen);
+        const l = await lineFound(g, list);
         commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, list: { ...now.list!, index: to } } : t)));
         if (boardTab.current === id) setBoard(l);
       } catch (e) {
@@ -521,14 +650,15 @@ export default function App() {
     async (src: RoundSource, index: number) => {
       const g = src.games?.[index];
       if (!g) return;
+      const newTab = inNewTab();
       try {
         const l = await lineOfRoundGame(g);
-        openGameTab(l, { section: 'analyse', round: { ...src, key: g.key, index, readAt: Date.now() } });
+        openGameTab(l, { newTab, section: 'analyse', round: { ...src, key: g.key, index, readAt: Date.now() } });
       } catch (e) {
         notify((e as Error).message, 'error');
       }
     },
-    [lineOfRoundGame, notify, openGameTab],
+    [inNewTab, lineOfRoundGame, notify, openGameTab],
   );
 
   const roundSeq = useRef(0);
@@ -563,7 +693,7 @@ export default function App() {
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== roundSeq.current || !now?.round) return;
         const round: RoundList = { ...now.round, roundId, roundName, games, key: g.key, index, readAt: Date.now() };
-        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, round } : t)));
+        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, own: false, round } : t)));
         if (boardTab.current === id) setBoard(l);
       } catch (e) {
         if (seq === roundSeq.current) notify((e as Error).message, 'error');
@@ -670,13 +800,9 @@ export default function App() {
   const openDatabaseTab = useCallback(
     (path: string) => {
       setToolsOpen(false);
-      const found = tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && (t.dbPath === path || !t.dbPath));
-      const id = found?.id ?? databaseTabId(path);
-      if (!found) commit(withTab(tabsRef.current, { id, kind: 'screen', module: 'database', dbPath: path, section: 'database' }));
-      else if (!found.dbPath) commit(tabsRef.current.map((t) => (t.id === id ? { ...t, dbPath: path } : t)));
-      setActiveId(id);
+      openScreen({ module: 'database', dbPath: path, section: 'database' });
     },
-    [commit, setActiveId],
+    [openScreen],
   );
 
   const openAt = useCallback(
@@ -721,19 +847,166 @@ export default function App() {
   const forgetDatabase = useCallback(
     (path: string) => {
       setKnown((list) => forget(list, path));
-      const tab = tabsRef.current.find((t) => t.kind === 'screen' && t.module === 'database' && t.dbPath === path);
-      if (tab) closeTab(tab.id);
+      const shown = (p: { module?: string; dbPath?: string }) => p.module === 'database' && p.dbPath === path;
+      const rest = tabsRef.current.map((t) => (t.trail?.some(shown) ? { ...t, trail: t.trail.filter((p) => !shown(p)) } : t));
+      const tab = rest.find((t) => t.kind === 'screen' && shown(t));
+      const back = tab?.trail?.[tab.trail.length - 1];
+      if (back) alive.current.add(back.module);
+      commit(tab && back ? wentBack(rest, tab.id) : rest);
+      if (tab && !back) closeTab(tab.id);
     },
-    [closeTab],
+    [closeTab, commit],
   );
   const editDatabase = useCallback((path: string, change: { label?: string | null; kind?: DbKind }) => setKnown((list) => editKnown(list, path, change)), []);
   const addKnownDatabase = useCallback((info: DbInfo, defaults: { label?: string; kind?: DbKind } = {}) => {
     setKnown((list) => {
       const had = list.find((d) => d.path === info.path);
       const next = remember(list, info);
-      return had?.label || had?.kind ? next : editKnown(next, info.path, defaults);
+      if (had?.label || had?.kind) return next;
+      // The name it was given, stored in it, stays.
+      return editKnown(next, info.path, info.named ? { kind: defaults.kind } : defaults);
     });
   }, []);
+
+  const [gamesVersion, setGamesVersion] = useState(0);
+  /** Takes in a database's summary after its games changed. */
+  const databaseChanged = useCallback((d: DbInfo) => {
+    if (dbPathRef.current === d.path) setDb(d);
+    setKnown((list) => (list.some((k) => k.path === d.path) ? remember(list, d) : list));
+    setGamesVersion((n) => n + 1);
+  }, []);
+  const gameChanged = useCallback(
+    (oldId: number, r: GameUpdated) => {
+      const id = r.game.header.id;
+      if (id !== oldId) commit(renumberedTabs(tabsRef.current, r.database.path, new Map([[oldId, id]])));
+      databaseChanged(r.database);
+      // The boards that show this game take its new players, event and so on.
+      window.dispatchEvent(new CustomEvent<ChangedGame>('sq-game-changed', { detail: { oldId, game: r.game } }));
+    },
+    [commit, databaseChanged],
+  );
+  const saveDetails = useCallback(
+    async (path: string, id: number, d: Details) => {
+      try {
+        gameChanged(id, await call<GameUpdated>('update_game_details', { path, id, ...d }));
+        notify('Game details saved', 'success');
+        return true;
+      } catch (e) {
+        notify(`Could not save the details: ${(e as Error).message}`, 'error');
+        return false;
+      }
+    },
+    [gameChanged, notify],
+  );
+  const marksChanged = useCallback(
+    (path: string, before: GameMarks[], said: string) => {
+      const tell = () => {
+        setGamesVersion((n) => n + 1);
+        window.dispatchEvent(new CustomEvent<RenamedGames>('sq-players-renamed', { detail: { path, ids: new Set(before.map((m) => m.id)) } }));
+      };
+      tell();
+      notify(said, 'success', {
+        label: 'Undo',
+        run: () =>
+          void call('set_marks', { path, marks: before }).then(
+            () => {
+              tell();
+              notify('Undone', 'success');
+            },
+            (e: Error) => notify(`Could not undo it: ${e.message}`, 'error'),
+          ),
+      });
+    },
+    [notify],
+  );
+  const markGames = useCallback(
+    async (path: string, ids: number[], change: MarkChange) => {
+      try {
+        const r = await call<{ undo: GameMarks[] }>('mark_games', { path, ids, ...change });
+        if (r.undo.length) marksChanged(path, r.undo, r.undo.length === 1 ? 'Saved' : `Saved for ${r.undo.length.toLocaleString()} games`);
+        return true;
+      } catch (e) {
+        notify(`Could not save the stars and tags: ${(e as Error).message}`, 'error');
+        return false;
+      }
+    },
+    [marksChanged, notify],
+  );
+  const [gamesRequest, setGamesRequest] = useState<Shell['gamesRequest']>(null);
+  const showGames = useCallback(
+    (wanted: GamesWanted) => {
+      // Counted up for good, so that a screen opened anew can tell an old request.
+      setGamesRequest({ wanted, n: ++requests });
+      go('database', 'database');
+    },
+    [go],
+  );
+  const [nameRequest, setNameRequest] = useState<Shell['nameRequest']>(null);
+  const showName = useCallback(
+    (kind: 'player' | 'event', name: string) => {
+      setNameRequest({ kind, name, n: ++requests });
+      go(kind === 'player' ? 'players' : 'tournaments', 'database');
+    },
+    [go],
+  );
+  const restoreGames = useCallback(
+    async (path: string, ids?: number[]) => {
+      try {
+        const r = await call<{ ids: number[]; database: DbInfo }>('restore_games', { path, ids });
+        databaseChanged(r.database);
+        notify(r.ids.length === 1 ? 'The game is back' : `${r.ids.length.toLocaleString()} games are back`, 'success');
+      } catch (e) {
+        notify(`Could not bring the games back: ${(e as Error).message}`, 'error');
+      }
+    },
+    [databaseChanged, notify],
+  );
+  const deleteGames = useCallback(
+    async (path: string, ids: number[]) => {
+      try {
+        const r = await call<{ ids: number[]; database: DbInfo }>('delete_games', { path, ids });
+        commit(renumberedTabs(tabsRef.current, r.database.path, new Map(r.ids.map((id) => [id, null]))));
+        databaseChanged(r.database);
+        notify(r.ids.length === 1 ? 'Game deleted' : `${r.ids.length.toLocaleString()} games deleted`, 'success', {
+          label: 'Undo',
+          run: () => void restoreGames(path, r.ids),
+        });
+        return true;
+      } catch (e) {
+        notify(`Could not delete: ${(e as Error).message}`, 'error');
+        return false;
+      }
+    },
+    [commit, databaseChanged, notify, restoreGames],
+  );
+
+  const renameDatabase = useCallback(
+    async (path: string, name: string): Promise<string | null> => {
+      try {
+        const r = await call<{ database: DbInfo; folder_renamed: boolean }>('rename_database', { path, name });
+        const d = r.database;
+        // Everything that went by the old folder follows it, in one step:
+        // a tab left behind would look for a folder that is gone.
+        if (d.path !== path) {
+          if (!moveSaved(path, d.path)) {
+            notify('This device has no room left to move your unsaved notes to the new name.', 'error');
+          }
+          const { tabs: next, idOf } = movedTabs(tabsRef.current, path, d.path);
+          commit(next);
+          setActiveId(idOf(activeRef.current));
+          setBoardLine((l) => (l.dbPath === path ? { ...l, dbPath: d.path } : l));
+          if (storageGet<string | null>('sq.lastdb', null) === path) storageSet('sq.lastdb', d.path);
+        }
+        setKnown((list) => movedKnown(list, path, d));
+        setDb((now) => (now && (now.path === path || now.path === d.path) ? d : now));
+        return d.path;
+      } catch (e) {
+        notify((e as Error).message, 'error');
+        return null;
+      }
+    },
+    [commit, notify, setActiveId],
+  );
 
   const openOwnDatabase = useCallback(
     async (kind: 'lichess' | 'mine') => {
@@ -808,7 +1081,13 @@ export default function App() {
   );
 
   const [savePick, setSavePick] = useState(false);
-  const saveToDatabase = useCallback(async () => {
+  const saveToDatabase = useCallback(async (asNew = false) => {
+    if (!asNew) {
+      // A changed database game on the board is saved where it came from.
+      const detail = { id: 'game.update', handled: false };
+      window.dispatchEvent(new CustomEvent('sq-action', { detail }));
+      if (detail.handled) return;
+    }
     if (known.length === 0) {
       notify('Open or create a database first (Database > Open or New). Or save the game as a PGN file.', 'error');
     } else if (known.length === 1) {
@@ -823,7 +1102,7 @@ export default function App() {
     async (text: string): Promise<boolean> => {
       try {
         const got = await readPasted(text);
-        loadLine({ ...got.line, imported: { tree: got.tree, notes: got.notes } });
+        loadLine({ ...got.line, imported: { tree: got.tree, notes: got.notes }, own: true });
         return true;
       } catch (e) {
         notify((e as Error).message, 'error');
@@ -836,7 +1115,7 @@ export default function App() {
     async (text: string, sec?: SectionId) => {
       try {
         const got = await readPasted(text);
-        openGameTab({ ...got.line, imported: { tree: got.tree, notes: got.notes } }, { section: sec });
+        openGameTab({ ...got.line, imported: { tree: got.tree, notes: got.notes }, own: true }, { section: sec });
       } catch (e) {
         notify((e as Error).message, 'error');
       }
@@ -875,14 +1154,16 @@ export default function App() {
   keys.current = (id: string) => {
     const at = (m: ModuleId, sec?: SectionId) => (go(m, sec), true);
     switch (id) {
+      case 'nav.back':
+        return goBack();
       case 'nav.home':
         return at('home');
       case 'nav.play':
-        return at('play', 'play');
+        return openSection('play'), true;
       case 'nav.analyse':
         return at('analysis', 'analyse');
       case 'nav.prepare':
-        return at('tactics', 'prepare');
+        return at('prepare', 'prepare');
       case 'nav.database':
         return at('database', 'database');
       case 'nav.settings':
@@ -925,10 +1206,14 @@ export default function App() {
       if (e.defaultPrevented || e.isComposing) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
+      // Behind a dialog the board is out of reach: a key must not change it.
+      if ([...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((d) => d.getClientRects().length > 0)) return;
       const typing = !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]');
       // Plain keys belong to the box being typed in.
       if (typing && !/^(Mod|Alt|Ctrl|Meta)\+/.test(combo)) return;
       const id = owner(combo);
+      // In a text box undo and redo are the box's own.
+      if (typing && (id === 'notation.undo' || id === 'notation.redo')) return;
       if (id && keys.current(id)) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
@@ -943,11 +1228,16 @@ export default function App() {
     [go],
   );
 
-  /** Whether a screen has a tab: only screens that are open are kept running. */
-  const open = (m: ModuleId) => tabs.some((t) => t.kind === 'screen' && t.module === m);
+  /** Whether a screen is kept running: it was opened, and its tab was not closed while it was in front. */
+  const open = (m: ModuleId) => alive.current.has(m);
 
+  const labelOf = (t: Tab) => tabTitle(t, (m) => screenInfo(m).label, (p) => { const d = known.find((x) => x.path === p); return d && nameOf(d); });
   const shell: Shell = {
     paneRequest,
+    moveRequest,
+    changeRequest,
+    changeGame,
+    showMove,
     playRequest,
     playFrom,
     openBuildBook,
@@ -956,6 +1246,19 @@ export default function App() {
     copyGame,
     saveGame,
     saveToDatabase,
+    renameDatabase,
+    saveDetails,
+    deleteGames,
+    markGames,
+    marksChanged,
+    showGames,
+    gamesRequest,
+    showName,
+    nameRequest,
+    restoreGames,
+    databaseChanged,
+    gameChanged,
+    gamesVersion,
     pasteFromClipboard,
     openText,
     loadText,
@@ -971,12 +1274,16 @@ export default function App() {
     db,
     setDb,
     go,
-    goSoon,
+    openSection,
+    back: backTo
+      ? { label: 'tab' in backTo ? labelOf(tabs.find((t) => t.id === backTo.tab)!) : labelOf({ id: '', kind: 'screen', ...backTo.place }), go: () => void goBack() }
+      : null,
     boardLine,
     boardFen,
     setBoardFen,
     setBoardLine,
     openInAnalysis,
+    loadLine,
     openGameFrom,
     openChangelog,
     notify,
@@ -999,7 +1306,6 @@ export default function App() {
           shell={shell}
           module={module}
           section={section}
-          soon={soon}
           tabBar={
             <TabBar
               shell={shell}
@@ -1072,6 +1378,7 @@ export default function App() {
                 <Analysis
                   shell={shell}
                   line={t.line!}
+                  resume={t.snap ? { ...lineOfSnapshot(t.snap), cur: t.snap.cur, orientation: t.snap.orientation } : undefined}
                   version={t.version ?? 1}
                   active={activeTab.id === t.id}
                   list={t.list}
@@ -1079,6 +1386,7 @@ export default function App() {
                   round={t.round}
                   onMoveInRound={(to) => void moveInRound(t.id, to)}
                   onSnapshot={(snap) => snapshotOf(t.id, snap)}
+                  onClose={() => closeTab(t.id)}
                 />
               </ErrorBoundary>
             </section>
@@ -1122,6 +1430,20 @@ export default function App() {
         <section hidden={module !== 'prepare'} className="module">
           <ErrorBoundary name="prepare">
             <Prepare shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('opponent') && (
+        <section hidden={module !== 'opponent'} className="module">
+          <ErrorBoundary name="opponent">
+            <Opponent shell={shell} active={module === 'opponent'} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('onlinegames') && (
+        <section hidden={module !== 'onlinegames'} className="module">
+          <ErrorBoundary name="onlinegames">
+            <OnlineGames shell={shell} />
           </ErrorBoundary>
         </section>
         )}
@@ -1195,6 +1517,13 @@ export default function App() {
           </ErrorBoundary>
         </section>
         )}
+        {open('replay') && (
+        <section hidden={module !== 'replay'} className="module">
+          <ErrorBoundary name="Guess the move">
+            <Replay shell={shell} active={module === 'replay'} />
+          </ErrorBoundary>
+        </section>
+        )}
         {open('crowd') && (
         <section hidden={module !== 'crowd'} className="module">
           <ErrorBoundary name="crowd">
@@ -1206,6 +1535,27 @@ export default function App() {
         <section hidden={module !== 'manager'} className="module">
           <ErrorBoundary name="manager">
             <Manager shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('cleanup') && (
+        <section hidden={module !== 'cleanup'} className="module">
+          <ErrorBoundary name="Clean up">
+            <Cleanup shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('browse') && (
+        <section hidden={module !== 'browse'} className="module">
+          <ErrorBoundary name="Browse">
+            <Browse shell={shell} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('weekly') && (
+        <section hidden={module !== 'weekly'} className="module">
+          <ErrorBoundary name="Weekly games">
+            <Weekly shell={shell} />
           </ErrorBoundary>
         </section>
         )}
@@ -1272,10 +1622,10 @@ export default function App() {
           </ErrorBoundary>
         </section>
         )}
-        {open('soon') && (
-        <section hidden={module !== 'soon'} className="module">
-          <ErrorBoundary name="Planned feature">
-            <Soon shell={shell} feature={soon} />
+        {open('newgame') && (
+        <section hidden={module !== 'newgame'} className="module">
+          <ErrorBoundary name="New game">
+            <NewGame shell={shell} />
           </ErrorBoundary>
         </section>
         )}
@@ -1312,7 +1662,7 @@ export default function App() {
       )}
       {phone && <PhoneTabs shell={shell} module={module} section={section} onTools={() => setToolsOpen(true)} />}
       {phone && toolsOpen && section && (
-        <ToolsSheet shell={shell} section={section} soon={soon} module={module} onClose={() => setToolsOpen(false)} />
+        <ToolsSheet shell={shell} section={section} module={module} onClose={() => setToolsOpen(false)} />
       )}
 
       {boardSettingsOpen && (
@@ -1323,6 +1673,17 @@ export default function App() {
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
             {t.text}
+            {t.action && (
+              <button
+                className="link"
+                onClick={() => {
+                  setToasts((all) => all.filter((x) => x.id !== t.id));
+                  t.action!.run();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

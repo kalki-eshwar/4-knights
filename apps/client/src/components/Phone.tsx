@@ -1,5 +1,5 @@
 // Phones: a slim app bar, tabs along the bottom and a sheet of tools. The
-// ribbon is a desktop idea; here the same tools are large rows you can hit
+// bar of tools is a desktop idea; here the same tools are large rows you can hit
 // with a thumb.
 
 import type { ModuleId, Shell } from '../App';
@@ -64,7 +64,7 @@ export function PhoneTabs({
         <button
           key={s.id}
           className={`nav-item ${section === s.id ? 'active' : ''}`}
-          onClick={() => shell.go(s.start, s.id)}
+          onClick={() => shell.openSection(s.id)}
           aria-current={section === s.id ? 'page' : undefined}
         >
           <SectionMark id={s.id} size={26} />
@@ -87,13 +87,11 @@ export function PhoneTabs({
 export function ToolsSheet({
   shell,
   section,
-  soon,
   module,
   onClose,
 }: {
   shell: Shell;
   section: SectionId;
-  soon: string | null;
   module: ModuleId;
   onClose: () => void;
 }) {
@@ -115,14 +113,12 @@ export function ToolsSheet({
             <div key={g.label}>
               <div className="sheet-group">{g.label}</div>
               {g.items.flatMap((it) => it.menu ?? [it]).map((item) => {
-                const planned = 'soon' in item.target;
                 const current =
-                  ('module' in item.target && item.target.module === module) ||
-                  ('soon' in item.target && module === 'soon' && item.target.soon === soon);
+                  'module' in item.target && item.target.module === module;
                 return (
                   <button
                     key={item.label}
-                    className={`sheet-row ${planned ? 'planned' : ''} ${current ? 'active' : ''}`}
+                    className={`sheet-row ${current ? 'active' : ''}`}
                     onClick={() => {
                       onClose();
                       runTarget(shell, item.target, sec.id);
@@ -133,7 +129,6 @@ export function ToolsSheet({
                       <strong>{item.label}</strong>
                       <span className="muted small">{item.hint}</span>
                     </span>
-                    {planned && <span className="tag">Soon</span>}
                   </button>
                 );
               })}

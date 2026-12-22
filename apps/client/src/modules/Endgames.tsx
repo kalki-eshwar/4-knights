@@ -121,8 +121,8 @@ export function Endgames({ shell, active }: { shell: Shell; active: boolean }) {
         />
       </div>
       <div className="trainer-side">
-        <h1>Endgame trainer</h1>
-        <label className="form-grid">
+        <h1>Endgames</h1>
+        <label className="form-line">
           Position
           <select value={drill.id} onChange={(e) => void reset(DRILLS.find((d) => d.id === e.target.value)!)}>
             {DRILLS.map((d) => (

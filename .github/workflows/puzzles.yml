@@ -1,0 +1,47 @@
+# Makes the ready-made puzzle sets the apps download, so that every device does
+# not have to fetch them from Lichess: reads the free collection of
+# lichess.org (CC0) once, writes sets of several sizes to the release tagged
+# "puzzles", then has the Content workflow list and sign them.
+#
+# Run it by hand when newer puzzles are wanted.
+
+name: Puzzles
+
+on: workflow_dispatch
+
+concurrency:
+  group: puzzles
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the tool
+        run: cargo build --release -p sq-cli
+      - name: Make the sets
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/all.csv.zst" https://database.lichess.org/lichess_db_puzzle.csv.zst
+          target/release/sq puzzle-sets "$RUNNER_TEMP/all.csv.zst" sets
+          zstd -19 -T0 --rm sets/*.csv
+          node apps/client/scripts/puzzle-packs.mjs sets \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/puzzles" "$(date -u +%Y.%m.%d)"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view puzzles >/dev/null 2>&1 || gh release create puzzles \
+            --title "Puzzles" --notes "Ready-made puzzle sets the apps download, from the free collection of lichess.org (CC0). Published by the Puzzles workflow." --latest=false
+          # The sets first: the list must not name files that are not there.
+          gh release upload puzzles sets/*.csv.zst --clobber
+          gh release upload puzzles sets/puzzles.json --clobber
+          gh workflow run content.yml --ref "$GITHUB_REF_NAME"

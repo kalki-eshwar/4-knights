@@ -1,7 +1,7 @@
 // Database: open or create a database, import PGN, search games and open
 // them on the analysis board.
 
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
 import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
@@ -10,6 +10,14 @@ import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
 import { RIcon } from '../components/Art';
 import { EditDatabase } from '../components/EditDatabase';
+import { Counted } from '../components/Counted';
+import { usePref } from '../shell/prefs';
+import { ColumnsDialog } from '../components/ColumnsDialog';
+import { GameDetails } from '../components/GameDetails';
+import { MarkGames } from '../components/MarkGames';
+import { placeText } from '../shell/place';
+import { columnInfo, loadColumns, saveColumns, shownColumns, type ColumnId } from '../shell/columns';
+import { same, starText, type LabelUse } from '../shell/marks';
 import { kindInfo, kindOf } from '../shell/databases';
 import { PositionEditor } from '../components/PositionEditor';
 import { SORTS } from '../gameFilters';
@@ -21,6 +29,11 @@ interface Filters {
   white: string;
   black: string;
   event: string;
+  site: string;
+  /** One of the user's tags. */
+  label: string;
+  /** At least so many stars. */
+  min_stars: string;
   result: string;
   min_elo: string;
   year_from: string;
@@ -38,6 +51,9 @@ const EMPTY: Filters = {
   white: '',
   black: '',
   event: '',
+  site: '',
+  label: '',
+  min_stars: '',
   result: '',
   min_elo: '',
   year_from: '',
@@ -50,6 +66,10 @@ const EMPTY: Filters = {
 };
 
 const PAGE = 100;
+/** The most games one click selects. */
+const MOST_PICKED = 100_000;
+/** The last request from another screen that was answered. */
+let answered = 0;
 
 /** The width at which the app switches to its phone layout (see styles.css). */
 const NARROW = '(max-width: 760px)';
@@ -75,7 +95,7 @@ function wholeNumber(text: string, label: string, example: string): number | und
   return n;
 }
 
-function args(f: Filters, offset: number) {
+function args(f: Filters, offset: number, limit = PAGE) {
   const from = wholeNumber(f.year_from, 'From', '1990');
   const to = wholeNumber(f.year_to, 'To', '2024');
   if (from !== undefined && to !== undefined && from > to) {
@@ -86,6 +106,9 @@ function args(f: Filters, offset: number) {
     white: f.white,
     black: f.black,
     event: f.event,
+    site: f.site,
+    label: f.label,
+    min_stars: f.min_stars ? Number(f.min_stars) : undefined,
     result: f.result,
     eco: f.eco,
     material: f.material,
@@ -96,7 +119,7 @@ function args(f: Filters, offset: number) {
     year_from: from,
     year_to: to,
     offset,
-    limit: PAGE,
+    limit,
   };
 }
 
@@ -106,10 +129,29 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [report, setReport] = useState<SearchReport | null>(null);
   const [searching, setSearching] = useState(false);
+  const weighty = usePref('feel') === 'weighty';
   const [importing, setImporting] = useState<string | null>(null);
   const [editingPosition, setEditingPosition] = useState(false);
   const [editingDb, setEditingDb] = useState(false);
+  /** The games ticked, while choosing some to change or delete; null when not choosing. */
+  const [picked, setPicked] = useState<Set<number> | null>(null);
+  const [editingGame, setEditingGame] = useState<GameHeader | null>(null);
   const known = shell.known.find((d) => d.path === db?.path) ?? null;
+  const [marking, setMarking] = useState(false);
+  const [chosen, setChosen] = useState(loadColumns);
+  const [choosing, setChoosing] = useState(false);
+  const [labels, setLabels] = useState<LabelUse[]>([]);
+  useEffect(() => {
+    if (!db) return setLabels([]);
+    let stopped = false;
+    call<LabelUse[]>('list_labels', { path: db.path }).then(
+      (l) => !stopped && setLabels(l),
+      () => !stopped && setLabels([]),
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [db?.path, shell.gamesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const [progress, setProgress] = useState<ImportProgress | null>(null);
 
   // While an import runs, ask the app how far it has got. Asking is a
@@ -145,11 +187,17 @@ export function DatabaseView({ shell }: { shell: Shell }) {
 
   // Show the first games whenever a database is opened, with the form
   // cleared so it matches the list.
+  const listed = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    // Only for another database: running again for the same one would undo a
+    // search made since (one asked for from another screen, say).
+    if (listed.current === (db?.path ?? null)) return;
+    listed.current = db?.path ?? null;
     setFilters(EMPTY);
     searched.current = EMPTY;
     setReport(null);
     setSearchError(null);
+    setPicked(null);
     if (db) {
       search(EMPTY, 0);
     } else {
@@ -158,10 +206,53 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     }
   }, [db?.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function search(f: Filters, offset: number) {
+  // Games asked for on another screen (a player, a tournament, a tag).
+  const wanted = shell.gamesRequest;
+  useEffect(() => {
+    if (!db || !wanted || wanted.n <= answered) return;
+    answered = wanted.n;
+    const next = { ...EMPTY, ...wanted.wanted };
+    setFilters(next);
+    if (Object.keys(wanted.wanted).some((k) => k !== 'player')) setMoreFilters(true);
+    search(next, 0);
+  }, [wanted?.n, db?.path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Games were changed, deleted or brought back: the same list again, as far
+  // as it was shown.
+  const seenVersion = useRef(shell.gamesVersion);
+  useEffect(() => {
+    if (seenVersion.current === shell.gamesVersion) return;
+    seenVersion.current = shell.gamesVersion;
+    if (db) search(searched.current, 0, Math.min(1000, Math.max(PAGE, report?.games.length ?? 0)));
+  }, [shell.gamesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (id: number) =>
+    setPicked((p) => {
+      const next = new Set(p);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  /** Ticks every game of the search, shown or not. */
+  async function pickAll() {
+    try {
+      const r = await call<SearchReport>('search_games', { ...args(searched.current, 0), all_ids: true });
+      setPicked(new Set(r.ids.slice(0, MOST_PICKED)));
+      if (r.total > MOST_PICKED) shell.notify(`The first ${MOST_PICKED.toLocaleString()} are selected`, 'info');
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  async function deletePicked() {
+    if (!db || !picked?.size) return;
+    if (await shell.deleteGames(db.path, [...picked])) setPicked(null);
+  }
+
+  async function search(f: Filters, offset: number, limit = PAGE) {
     let query: ReturnType<typeof args>;
     try {
-      query = args(f, offset);
+      query = args(f, offset, limit);
     } catch (e) {
       shell.notify((e as Error).message, 'error');
       return;
@@ -171,7 +262,11 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     try {
       const r = await call<SearchReport>('search_games', query);
       if (id !== requestSeq.current) return;
-      if (offset === 0) searched.current = f;
+      if (offset === 0) {
+        // Another list: what was ticked in the old one may not be in it.
+        if (searched.current !== f) setPicked((p) => (p ? new Set() : p));
+        searched.current = f;
+      }
       setSearchError(null);
       setReport((prev) => {
         if (offset === 0) return r;
@@ -226,7 +321,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     }
   }
 
-  /** Opens a game of the list in a new tab; the tab steps through the games of this search. */
+  /** Opens a game of the list on the board, which steps through the games of this search. */
   function openGame(id: number) {
     const f = searched.current;
     // Paging is not part of the search: the tab reads all the games of it.
@@ -234,10 +329,12 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     void shell.openGameFrom(id, { query, fen: f.fen.trim() || undefined, label: 'Search results' });
   }
 
+  const onRow = (id: number) => (picked ? pick(id) : openGame(id));
+
   function rowKey(e: KeyboardEvent<HTMLTableRowElement>, id: number) {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      openGame(id);
+      onRow(id);
     }
   }
 
@@ -307,10 +404,11 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   );
 
   const decided = db.white_wins + db.draws + db.black_wins || 1;
-  const filtersShown = !narrow || moreFilters;
+  // The ones asked for most are always there; on a phone only the player.
+  const always: (keyof Filters)[] = narrow ? ['player'] : ['player', 'white', 'black', 'event', 'result', 'year_from', 'year_to'];
   // Filters set while folded away still apply, so say how many there are.
   const hiddenSet = (Object.keys(filters) as (keyof Filters)[]).filter(
-    (k) => k !== 'player' && k !== 'sort' && k !== 'order' && filters[k].trim(),
+    (k) => !always.includes(k) && k !== 'sort' && k !== 'order' && filters[k].trim(),
   ).length;
   const elo = (n: number | null) => (n ? <span className="muted small"> {n}</span> : null);
   /** A column heading that puts the list in order by that column. */
@@ -328,6 +426,56 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       </th>
     );
   };
+  const columns = shownColumns(chosen, report?.games ?? []);
+  const cell = (id: ColumnId, g: GameHeader) => {
+    switch (id) {
+      case 'id':
+        return <td className="num muted">{g.id}</td>;
+      case 'white':
+        return <td>{g.white}</td>;
+      case 'white_elo':
+        return <td className="num">{g.white_elo ?? ''}</td>;
+      case 'black':
+        return <td>{g.black}</td>;
+      case 'black_elo':
+        return <td className="num">{g.black_elo ?? ''}</td>;
+      case 'result':
+        return <td className="result">{resultText(g)}</td>;
+      case 'date':
+        return <td>{g.date}</td>;
+      case 'event':
+        return <td className="ellipsis">{g.event}</td>;
+      case 'site':
+        return <td className="ellipsis" title={g.site}>{g.site === '?' ? '' : placeText(g.site)}</td>;
+      case 'round':
+        return <td>{g.round ?? ''}</td>;
+      case 'eco':
+        return <td>{g.eco ?? ''}</td>;
+      case 'moves':
+        return <td className="num">{Math.ceil(g.plies / 2)}</td>;
+      case 'stars':
+        return (
+          <td className="stars" aria-label={g.stars ? `${g.stars} of 5 stars` : undefined}>
+            {starText(g.stars)}
+          </td>
+        );
+      case 'labels':
+        return (
+          <td className="labels" title={g.labels?.join(', ')}>
+            {/* One line a game: the first tag, how many more, and all of them on hover. */}
+            {!!g.labels?.length && <span className="tag">{g.labels[0]}</span>}
+            {(g.labels?.length ?? 0) > 1 && <span className="muted small">+{g.labels!.length - 1}</span>}
+          </td>
+        );
+    }
+  };
+  /** The tick box of a row, while games are being chosen. */
+  const tick = (g: GameHeader) =>
+    picked && (
+      <td className="pick">
+        <input type="checkbox" checked={picked.has(g.id)} onChange={() => pick(g.id)} onClick={(e) => e.stopPropagation()} tabIndex={-1} aria-label={`Select ${g.white} – ${g.black}`} />
+      </td>
+    );
   const resultText = (g: GameHeader) => (g.result === '1/2-1/2' ? '½-½' : g.result);
 
   return (
@@ -355,7 +503,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             <Icon name="import" /> {importing ? 'Importing…' : 'Import PGN'}
           </button>
           {known && (
-            <button className="button" onClick={() => setEditingDb(true)} title="Change its name and icon">
+            <button className="button" onClick={() => setEditingDb(true)} title="Rename it or change its icon">
               <RIcon name="pen" size={16} /> Edit
             </button>
           )}
@@ -385,7 +533,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
 
       <form className="filters" onSubmit={submit}>
         {field('player', 'Player', { placeholder: 'Either colour' })}
-        {filtersShown && (
+        {(!narrow || moreFilters) && (
           <>
             {field('white', 'White')}
             {field('black', 'Black')}
@@ -399,11 +547,40 @@ export function DatabaseView({ shell }: { shell: Shell }) {
                 <option value="0-1">0-1</option>
               </select>
             </label>
-            {field('min_elo', 'Min Elo', { inputMode: 'numeric', placeholder: 'Both' })}
             {field('year_from', 'From', { inputMode: 'numeric', placeholder: 'Year' })}
             {field('year_to', 'To', { inputMode: 'numeric', placeholder: 'Year' })}
+          </>
+        )}
+        {moreFilters && (
+          <>
+            {field('site', 'Place')}
+            {field('min_elo', 'Min Elo', { inputMode: 'numeric', placeholder: 'Both' })}
             {field('eco', 'ECO', { placeholder: 'e.g. B90' })}
             {field('material', 'Material', { placeholder: 'e.g. KRPkr' })}
+            <label className="field">
+              <span>Tag</span>
+              <select value={filters.label} onChange={(e) => setFilters({ ...filters, label: e.target.value })}>
+                <option value="">{labels.length ? 'Any' : 'No tags yet'}</option>
+                {/* A tag asked for that no game has any more still shows what the list is of. */}
+                {filters.label && !labels.some((l) => same(l.label, filters.label)) && <option value={filters.label}>{filters.label}</option>}
+                {labels.map((l) => (
+                  <option key={l.label} value={l.label}>
+                    {l.label} ({l.games.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Stars</span>
+              <select value={filters.min_stars} onChange={(e) => setFilters({ ...filters, min_stars: e.target.value })}>
+                <option value="">Any</option>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 5 ? starText(n) : `${starText(n)} or more`}
+                  </option>
+                ))}
+              </select>
+            </label>
             <div className="field">
               <span>Position</span>
               <div className="pos-filter">
@@ -422,16 +599,6 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             </div>
           </>
         )}
-        {narrow && (
-          <button
-            className="button ghost"
-            type="button"
-            aria-expanded={moreFilters}
-            onClick={() => setMoreFilters(!moreFilters)}
-          >
-            {moreFilters ? 'Fewer filters' : hiddenSet ? `More filters (${hiddenSet} set)` : 'More filters'}
-          </button>
-        )}
         <div className="filter-actions">
           <button className="button primary" type="submit" disabled={searching}>
             <Icon name="search" /> Search
@@ -447,6 +614,14 @@ export function DatabaseView({ shell }: { shell: Shell }) {
             }}
           >
             Clear
+          </button>
+          <button
+            className="button ghost"
+            type="button"
+            aria-expanded={moreFilters}
+            onClick={() => setMoreFilters(!moreFilters)}
+          >
+            {moreFilters ? 'Fewer filters' : hiddenSet ? `More filters (${hiddenSet} set)` : 'More filters'}
           </button>
         </div>
       </form>
@@ -477,13 +652,58 @@ export function DatabaseView({ shell }: { shell: Shell }) {
         {searchError ? (
           <span className="small">Search failed: {searchError}</span>
         ) : report ? (
-          <span className="muted small">
-            {report.total.toLocaleString()} {report.total === 1 ? 'game' : 'games'} · {report.method} ·{' '}
-            {report.ms < 10 ? report.ms.toFixed(1) : Math.round(report.ms)} ms
+          <span className="muted small" title={`Searched ${db.games.toLocaleString()} games in ${report.ms < 10 ? report.ms.toFixed(1) : Math.round(report.ms)} ms (${report.method})`}>
+            <Counted value={report.total} /> {report.total === 1 ? 'game' : 'games'}
+            {weighty && <> · searched {db.games.toLocaleString()} in {report.ms < 10 ? report.ms.toFixed(1) : Math.round(report.ms)} ms</>}
           </span>
         ) : (
           searching && <span className="muted small">Searching…</span>
         )}
+        <div className="pick-actions">
+          {!!db.deleted && !picked && (
+            <button className="button ghost small" type="button" onClick={() => void shell.restoreGames(db.path)} title="Bring back the games you deleted from this database">
+              Bring back {db.deleted.toLocaleString()} deleted
+            </button>
+          )}
+          {picked ? (
+            <>
+              <button
+                className="button small"
+                type="button"
+                disabled={picked.size !== 1}
+                onClick={() => setEditingGame(report?.games.find((g) => picked.has(g.id)) ?? null)}
+                title={picked.size === 1 ? 'Change the players, event, date or result' : 'Choose one game to change its details'}
+              >
+                Edit details…
+              </button>
+              <button className="button small" type="button" onClick={() => void pickAll()} disabled={!report?.total} title="Select every game of this search, also those not shown yet">
+                Select all{report ? ` ${report.total.toLocaleString()}` : ''}
+              </button>
+              <button className="button small" type="button" disabled={picked.size === 0} onClick={() => setMarking(true)} title="Give the games stars and tags of your own">
+                Stars and tags…
+              </button>
+              <button className="button small danger" type="button" disabled={picked.size === 0} onClick={() => void deletePicked()}>
+                Delete{picked.size ? ` ${picked.size.toLocaleString()}` : ''}
+              </button>
+              <button className="button ghost small" type="button" onClick={() => setPicked(null)}>
+                Done
+              </button>
+            </>
+          ) : (
+            <>
+              {!narrow && (
+                <button className="button ghost small" type="button" onClick={() => setChoosing(true)} aria-haspopup="dialog" title="Choose what the list shows">
+                  Columns…
+                </button>
+              )}
+              {!!report?.games.length && (
+                <button className="button ghost small" type="button" onClick={() => setPicked(new Set())} title="Choose games to tag, change or delete">
+                  Select games
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       <div className="table-wrap">
@@ -491,6 +711,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           <thead>
             {narrow ? (
               <tr>
+                {picked && <th className="pick" aria-label="Selected" />}
                 <th>White</th>
                 <th>Black</th>
                 <th>Result</th>
@@ -498,16 +719,11 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               </tr>
             ) : (
               <tr>
-                {head('', '#', 'num')}
-                {head('white', 'White')}
-                {head('white_elo', 'Elo', 'num')}
-                {head('black', 'Black')}
-                {head('black_elo', 'Elo', 'num')}
-                {head('result', 'Result')}
-                {head('date', 'Date')}
-                {head('event', 'Event')}
-                {head('eco', 'ECO')}
-                {head('moves', 'Moves', 'num')}
+                {picked && <th className="pick" aria-label="Selected" />}
+                {columns.map((id) => {
+                  const c = columnInfo(id);
+                  return <Fragment key={id}>{c.sort === null ? <th>{c.head}</th> : head(c.sort, c.head, c.num ? 'num' : '')}</Fragment>;
+                })}
               </tr>
             )}
           </thead>
@@ -516,14 +732,17 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               narrow ? (
                 <tr
                   key={g.id}
-                  onClick={() => openGame(g.id)}
+                  onClick={() => onRow(g.id)}
                   onKeyDown={(e) => rowKey(e, g.id)}
                   tabIndex={0}
-                  title={`${g.event} · ${g.date} — open on the analysis board`}
+                  className={picked?.has(g.id) ? 'picked' : undefined}
+                  title={picked ? undefined : `${g.event} · ${g.date} — open on the analysis board`}
                 >
+                  {tick(g)}
                   <td className="ellipsis">
                     {g.white}
                     {elo(g.white_elo)}
+                    {(g.stars || g.labels?.length) ? <span className="row-marks">{[starText(g.stars), ...(g.labels ?? [])].filter(Boolean).join(' · ')}</span> : null}
                   </td>
                   <td className="ellipsis">
                     {g.black}
@@ -535,21 +754,16 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               ) : (
                 <tr
                   key={g.id}
-                  onClick={() => openGame(g.id)}
+                  onClick={() => onRow(g.id)}
                   onKeyDown={(e) => rowKey(e, g.id)}
                   tabIndex={0}
-                  title="Open on the analysis board"
+                  className={picked?.has(g.id) ? 'picked' : undefined}
+                  title={picked ? undefined : 'Open on the analysis board'}
                 >
-                  <td className="num muted">{g.id}</td>
-                  <td>{g.white}</td>
-                  <td className="num">{g.white_elo ?? ''}</td>
-                  <td>{g.black}</td>
-                  <td className="num">{g.black_elo ?? ''}</td>
-                  <td className="result">{resultText(g)}</td>
-                  <td>{g.date}</td>
-                  <td className="ellipsis">{g.event}</td>
-                  <td>{g.eco ?? ''}</td>
-                  <td className="num">{Math.ceil(g.plies / 2)}</td>
+                  {tick(g)}
+                  {columns.map((id) => (
+                    <Fragment key={id}>{cell(id, g)}</Fragment>
+                  ))}
                 </tr>
               ),
             )}
@@ -573,6 +787,27 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       </div>
 
       {editingDb && known && <EditDatabase shell={shell} db={known} onClose={() => setEditingDb(false)} />}
+      {editingGame && (
+        <GameDetails
+          header={editingGame}
+          note={`Saved to ${db.name}. The moves and notes stay as they are.`}
+          onClose={() => setEditingGame(null)}
+          onSave={(d) => shell.saveDetails(db.path, editingGame.id, d)}
+        />
+      )}
+      {marking && picked && picked.size > 0 && (
+        <MarkGames shell={shell} path={db.path} ids={[...picked]} games={report?.games.filter((g) => picked.has(g.id)) ?? []} onClose={() => setMarking(false)} />
+      )}
+      {choosing && (
+        <ColumnsDialog
+          shown={columns}
+          onChange={(ids) => {
+            setChosen(ids);
+            saveColumns(ids);
+          }}
+          onClose={() => setChoosing(false)}
+        />
+      )}
       {editingPosition && (
         <PositionEditor
           initialFen={filters.fen}

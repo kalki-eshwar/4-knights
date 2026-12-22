@@ -11,6 +11,7 @@ use sq_server::{Config, Counts, Hub};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 struct Server {
@@ -41,9 +42,18 @@ async fn start_default() -> Server {
 
 impl Server {
     async fn client(&self) -> Client {
-        let (ws, _) = connect_async(format!("ws://{}/ws", self.addr))
-            .await
+        self.client_from("127.0.0.1").await
+    }
+
+    /// A client whose address a proxy gives (see `Config::trust_proxy`).
+    async fn client_from(&self, address: &str) -> Client {
+        let mut request = format!("ws://{}/ws", self.addr)
+            .into_client_request()
             .unwrap();
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", address.parse().unwrap());
+        let (ws, _) = connect_async(request).await.unwrap();
         let mut client = Client {
             ws,
             name: String::new(),
@@ -1163,11 +1173,46 @@ async fn wrong_passwords_sent_at_once_are_still_limited() {
         }
     }
     assert_eq!((wrong, paused), (5, 4));
-    // The right password waits too, for now.
+    // From here the right password waits too, for now.
     let mut late = server.client().await;
     late.send(json!({"t": "login", "name": "victim", "password": "the right one"}))
         .await;
     assert!(late.error().await.starts_with("Too many wrong passwords"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guessing_at_a_name_does_not_keep_its_owner_out() {
+    let server = start(Config {
+        trust_proxy: true,
+        ..Config::default()
+    })
+    .await;
+    let mut owner = server.client_from("203.0.113.1").await;
+    owner
+        .send(json!({"t": "register", "name": "victim", "password": "the right one"}))
+        .await;
+    owner.signed_in().await;
+    let mut guesser = server.client_from("203.0.113.2").await;
+    for _ in 0..5 {
+        guesser
+            .send(json!({"t": "login", "name": "victim", "password": "a guess"}))
+            .await;
+        assert_eq!(guesser.error().await, "Wrong name or password.");
+    }
+    guesser
+        .send(json!({"t": "login", "name": "victim", "password": "the right one"}))
+        .await;
+    assert!(
+        guesser
+            .error()
+            .await
+            .starts_with("Too many wrong passwords")
+    );
+    let mut again = server.client_from("203.0.113.1").await;
+    again
+        .send(json!({"t": "login", "name": "victim", "password": "the right one"}))
+        .await;
+    again.signed_in().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

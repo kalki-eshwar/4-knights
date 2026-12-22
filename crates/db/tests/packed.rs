@@ -78,6 +78,15 @@ fn files_made_of_several_parts_are_read_to_the_end() {
     let mut z = zstd(first.as_bytes());
     z.extend(zstd(second.as_bytes()));
     assert_eq!(import_as("zstd-parts", "g.pgn.zst", &z).0, 2);
+    // As `pzstd` packs it: a frame without data before each part.
+    let mut z = Vec::new();
+    for part in [&first, &second] {
+        let frame = zstd(part.as_bytes());
+        z.extend([0x50, 0x2a, 0x4d, 0x18, 4, 0, 0, 0]);
+        z.extend(u32::try_from(frame.len()).unwrap().to_le_bytes());
+        z.extend(frame);
+    }
+    assert_eq!(import_as("pzstd", "g.pgn.zst", &z).0, 2);
     let mut g = gzip(first.as_bytes());
     g.extend(gzip(second.as_bytes()));
     assert_eq!(import_as("gzip-parts", "g.pgn.gz", &g).0, 2);

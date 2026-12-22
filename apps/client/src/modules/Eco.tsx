@@ -1,4 +1,4 @@
-// ECO classification: names the opening of the game on the board and of the
+// Opening codes: names the opening of the game on the board and of the
 // games in the open database, using a table of codes. The table is a free
 // download (lichess-org/chess-openings); it is read once and kept.
 
@@ -75,7 +75,7 @@ export function Eco({ shell }: { shell: Shell }) {
 
   return (
     <div className="page narrow">
-      <h1>ECO classification</h1>
+      <h1>Opening codes</h1>
       {rows.length === 0 ? (
         <>
           <p className="lead">Naming openings needs the ECO table, a free list of {'~'}3,500 named lines.</p>

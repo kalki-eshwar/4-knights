@@ -9,7 +9,7 @@ import { importPgnFile, importSummary } from '../shell/importer';
 const SOURCES: { name: string; size: string; about: string; url: string }[] = [
   { name: 'Lichess monthly games', size: '0.1 to 30 GB a month (.pgn.zst)', about: 'Every rated game played on lichess.org, one file per month and variant.', url: 'https://database.lichess.org/' },
   { name: 'Lichess elite database', size: 'About 100 MB a month', about: 'Games between players rated 2400 and up, filtered from the monthly files.', url: 'https://database.nikonoel.fr/' },
-  { name: 'The Week in Chess (TWIC)', size: 'About 1 MB a week', about: 'Over-the-board games from top events, weekly since 1994.', url: 'https://theweekinchess.com/twic' },
+  { name: 'The Week in Chess (TWIC)', size: 'About 4 MB a week, zipped', about: 'Over-the-board games from top events, weekly since 1994.', url: 'https://theweekinchess.com/twic' },
   { name: 'PGN Mentor', size: 'Small files by player and event', about: 'Games by famous players, world championships and openings.', url: 'https://www.pgnmentor.com/files.html' },
   { name: 'Syzygy tablebases (3 to 6 pieces)', size: 'About 1 GB for 3 to 5, 150 GB for 6', about: 'For engines you add. Choose the folder in Settings.', url: 'https://syzygy-tables.info/' },
 ];

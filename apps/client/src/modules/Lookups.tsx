@@ -58,12 +58,12 @@ export function CloudAnalysis({ shell, active }: { shell: Shell; active: boolean
       {state?.data && (
         <>
           <p className="muted">
-            Depth {state.data.eval.depth} · {state.data.eval.knodes.toLocaleString()} kilonodes
+            Depth {state.data.eval.depth} · {Math.max(1, Math.round(state.data.eval.knodes / 1000)).toLocaleString()} million positions
           </p>
-          <ul className="mistakes">
+          <ul className="mistakes scores">
             {state.data.eval.pvs.map((p, i) => (
               <li key={i}>
-                <strong>{p.mate !== undefined ? `#${p.mate}` : `${(p.cp! / 100).toFixed(2)}`}</strong>
+                <strong>{p.mate !== undefined ? `#${p.mate}` : `${p.cp! > 0 ? '+' : ''}${(p.cp! / 100).toFixed(2)}`}</strong>
                 <span className="notation">{numbered(fen, state.data!.san[i])}</span>
               </li>
             ))}
@@ -93,7 +93,7 @@ export function Tablebases({ shell, active }: { shell: Shell; active: boolean })
   const folder = storageGet<string>('sq.syzygy', '');
   return (
     <div className="page narrow">
-      <Header title="Endgame tablebases" fen={fen} note="Exact results for positions with seven pieces or fewer." />
+      <Header title="Tablebases" fen={fen} note="Exact results for positions with seven pieces or fewer." />
       {!small && <p className="muted">This position has {pieceCount(fen)} pieces. Take it down to seven or fewer on the analysis board.</p>}
       {small && !state && <p className="muted">Looking up…</p>}
       {state?.error && (

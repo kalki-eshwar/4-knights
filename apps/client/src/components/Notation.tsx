@@ -143,8 +143,11 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
   };
 
   const empty0 = tree.nodes[0].children.length === 0;
+  // The comment on the starting position.
+  const intro = notes['']?.comment.trim();
   return (
     <div className="ntree" ref={box}>
+      {intro && <p className="nintro ncomment">{intro}</p>}
       {empty0 ? (
         <p className="muted small">{empty ?? 'No moves yet.'}</p>
       ) : view === 'sheet' ? (
@@ -173,6 +176,8 @@ interface EditorProps {
   onChange: (key: string, note: Note | null) => void;
   onPromote: () => void;
   onDelete: () => void;
+  /** Takes back the last change to the moves or notes; absent when there is none. */
+  onUndo?: () => void;
   pen: boolean;
   setPen: (on: boolean) => void;
   penColor: ShapeColor;
@@ -186,7 +191,7 @@ const POSITION_SYMBOLS = SYMBOLS.filter((s) => s.nag > 6);
 const COLOR_NAME = { G: 'Green', R: 'Red', B: 'Blue', Y: 'Yellow' } as const;
 
 /** The symbols, comment, drawing tools and variation controls for the move the board is on. */
-export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, pen, setPen, penColor, setPenColor, annotate }: EditorProps) {
+export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, onUndo, pen, setPen, penColor, setPenColor, annotate }: EditorProps) {
   const key = keyOf(tree, current);
   const note = notes[key] ?? EMPTY_NOTE;
   const onMove = current !== 0;
@@ -196,7 +201,7 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
     onChange(key, isEmptyNote(next) ? null : next);
   };
   // "Clear all" takes every annotation (symbols, comments and drawings) from
-  // the whole game. It asks once more, as it cannot be undone.
+  // the whole game. It asks once more, as it is a lot to lose by a slip.
   const annotated = Object.keys(notes);
   const [confirmAll, setConfirmAll] = useState(false);
   useEffect(() => {
@@ -305,6 +310,11 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
         {onMove && (
           <button className="button ghost small" onClick={onDelete} title="Delete this move and the moves after it">
             {depthOf(tree, current) > 0 && isMain(tree, current) ? 'Delete from here' : 'Delete variation'}
+          </button>
+        )}
+        {onUndo && (
+          <button className="button ghost small" onClick={onUndo} title="Take back the last change to the moves or notes">
+            Undo
           </button>
         )}
       </div>

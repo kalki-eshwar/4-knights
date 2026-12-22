@@ -618,7 +618,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       text: true,
       disabled: total === 0,
       onClick: () =>
-        shell.openInAnalysis({
+        shell.openInAnalysis({ own: true,
           orientation,
           startFen: game.initialFen,
           moves: game.moves,
@@ -846,7 +846,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     <div className="page online" ref={rootRef}>
       <div className="page-head">
         <div>
-          <h1>Online</h1>
+          <h1>4Knights server</h1>
           <p className="muted">Play people on the 4Knights server, or watch their games.</p>
         </div>
       </div>
@@ -1132,11 +1132,11 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
 
           <div className="panel">
             <div className="panel-head">
-              <strong>Open seeks</strong>
+              <strong>Waiting for an opponent</strong>
               <span className="tag">{lobby.seeks.length}</span>
             </div>
             {!user ? (
-              <p className="muted small">{connected ? 'Sign in to see and post seeks.' : 'Connect to a server first.'}</p>
+              <p className="muted small">{connected ? 'Sign in to see who is waiting, or to ask for a game.' : 'Shown once you are connected.'}</p>
             ) : lobby.seeks.length === 0 ? (
               <p className="muted small">No open seeks. Post one and wait for an opponent.</p>
             ) : (
@@ -1173,7 +1173,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
               <span className="tag">{lobby.games.length}</span>
             </div>
             {!user ? (
-              <p className="muted small">{connected ? 'Sign in to see the games being played.' : 'Connect to a server first.'}</p>
+              <p className="muted small">{connected ? 'Sign in to see the games being played.' : 'Shown once you are connected.'}</p>
             ) : lobby.games.length === 0 ? (
               <p className="muted small">Nobody is playing right now.</p>
             ) : (

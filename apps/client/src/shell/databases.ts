@@ -9,7 +9,7 @@ import { storageGet, storageSet } from '../chess';
 import type { RName } from '../components/Art';
 import type { DbInfo } from '../types';
 
-export type DbKind = 'general' | 'mine' | 'favourites' | 'repertoire' | 'tactics' | 'lichess' | 'masters' | 'reference' | 'study' | 'engine' | 'endgames';
+export type DbKind = 'general' | 'mine' | 'favourites' | 'repertoire' | 'tactics' | 'lichess' | 'masters' | 'reference' | 'study' | 'engine' | 'endgames' | 'opponents';
 
 export interface KindInfo {
   id: DbKind;
@@ -30,6 +30,7 @@ export const KINDS: readonly KindInfo[] = [
   { id: 'reference', label: 'Reference', icon: 'globe', about: 'Large collections to look things up in.' },
   { id: 'study', label: 'Study', icon: 'pen', about: 'Games you are working through or annotating.' },
   { id: 'endgames', label: 'Endgames', icon: 'chart', about: 'Endgame studies and practice positions.' },
+  { id: 'opponents', label: 'Opponents', icon: 'users', about: 'Games of the players you prepare for.' },
   { id: 'engine', label: 'Engine games', icon: 'computer', about: 'Games played against engines.' },
 ];
 
@@ -61,7 +62,7 @@ const BUILT_IN_KINDS: Record<string, DbKind> = {
 };
 
 /** The name to show for a database. */
-export const nameOf = (d: Pick<KnownDb, 'name' | 'label'>): string => d.label?.trim() || d.name;
+export const nameOf = (d: Pick<KnownDb, 'name' | 'label'>): string => d.label?.trim() || d.name.replace(/\.sqdb$/i, '') || d.name;
 
 /** The kind of a database: the one chosen, or what a built-in one is. */
 export const kindOf = (d: Pick<KnownDb, 'name' | 'kind'>): DbKind => d.kind ?? BUILT_IN_KINDS[d.name] ?? 'general';
@@ -88,7 +89,8 @@ export function loadKnown(): KnownDb[] {
 export function remember(list: KnownDb[], db: DbInfo, now = Date.now()): KnownDb[] {
   const years = db.first_year ? (db.first_year === db.last_year ? `${db.first_year}` : `${db.first_year}–${db.last_year ?? ''}`) : '';
   const before = list.find((d) => d.path === db.path);
-  const entry: KnownDb = { path: db.path, name: db.name, label: before?.label, kind: before?.kind, games: db.games, years, seen: now };
+  // A name stored in the database itself is the one it has everywhere.
+  const entry: KnownDb = { path: db.path, name: db.name, label: db.named ? undefined : before?.label, kind: before?.kind, games: db.games, years, seen: now };
   const next = [entry, ...list.filter((d) => d.path !== db.path)];
   storageSet(KEY, next);
   return next;
@@ -107,6 +109,25 @@ export function edit(list: KnownDb[], path: string, change: { label?: string | n
   return next;
 }
 
+/** The list after a database was renamed: `db` in the place of the one that was at `from`, with the kind it had. */
+export function moved(list: KnownDb[], from: string, db: DbInfo): KnownDb[] {
+  const old = list.find((d) => d.path === from);
+  const next = list
+    .filter((d) => d.path === from || d.path !== db.path)
+    .map((d) => (d === old ? { ...d, path: db.path, name: db.name, label: undefined, kind: kindOf(d) } : d));
+  storageSet(KEY, next);
+  return next;
+}
+
+/** The name of the folder at `path`, without the ending the program gives it. */
+export const folderOf = (path: string): string => (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/\.sqdb$/i, '');
+
+/** Whether a folder is called what its database is, give or take spaces, dashes and case ("my-games" and "My games"). */
+export function folderMatches(path: string, name: string): boolean {
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return plain(folderOf(path)) === plain(name);
+}
+
 export function forget(list: KnownDb[], path: string): KnownDb[] {
   const next = list.filter((d) => d.path !== path);
   storageSet(KEY, next);
@@ -117,5 +138,5 @@ export function forget(list: KnownDb[], path: string): KnownDb[] {
 export function named(db: DbInfo | null, list: KnownDb[]): DbInfo | null {
   if (!db) return db;
   const k = list.find((d) => d.path === db.path);
-  return k?.label ? { ...db, name: k.label } : db;
+  return { ...db, name: nameOf({ name: db.name, label: db.named ? undefined : k?.label }) };
 }

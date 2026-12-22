@@ -127,10 +127,17 @@ export function sameKind(value: unknown, like: unknown): boolean {
   return typeof value === typeof like;
 }
 
-export function storageSet(key: string, value: unknown) {
+/** Keeps `value`; false when storage is full or unavailable, for what the user would miss. */
+export function storageKeep(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Storage can be unavailable; preferences are a convenience.
+    return false;
   }
+}
+
+/** Keeps a preference: storage can be unavailable, and preferences are a convenience. */
+export function storageSet(key: string, value: unknown) {
+  storageKeep(key, value);
 }

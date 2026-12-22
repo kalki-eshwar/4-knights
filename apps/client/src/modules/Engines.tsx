@@ -11,7 +11,8 @@ import { STOCKFISH, engineUsable, useEngines } from '../engines';
 
 const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '') || path;
 
-export function Engines({ shell }: { shell: Shell }) {
+/** The engines, each with its switch and settings: on their own screen and in Settings. */
+export function EngineList({ shell }: { shell: Shell }) {
   const store = useEngines();
   const canAdd = shell.info?.external_engines === true;
   const [open, setOpen] = useState<string | null>(null);
@@ -38,22 +39,7 @@ export function Engines({ shell }: { shell: Shell }) {
   ];
 
   return (
-    <div className="page engines-page">
-      <div className="page-head">
-        <div>
-          <h1>Engines</h1>
-          <p className="lead">
-            {analysing.size === 1 ? '1 engine analyses.' : `${analysing.size} engines analyse side by side.`} Switch engines on to use them on the
-            analysis board.
-          </p>
-        </div>
-        {canAdd && (
-          <button className="button primary" onClick={add}>
-            <RIcon name="plus" size={18} /> Add engine
-          </button>
-        )}
-      </div>
-
+    <>
       <div className="engine-cards">
         {cards.map((c) => {
           const on = analysing.has(c.path);
@@ -112,6 +98,21 @@ export function Engines({ shell }: { shell: Shell }) {
           talks to over the UCI protocol. Think time and lines are on the gear in the analysis board&rsquo;s engine pane.
         </p>
       )}
+      {canAdd && (
+        <button className="button primary" onClick={add}>
+          <RIcon name="plus" size={18} /> Add engine
+        </button>
+      )}
+    </>
+  );
+}
+
+export function Engines({ shell }: { shell: Shell }) {
+  return (
+    <div className="page engines-page">
+      <h1>Engines</h1>
+      <p className="lead">Switch on the ones to use on the analysis board. With more than one, they analyse side by side.</p>
+      <EngineList shell={shell} />
     </div>
   );
 }

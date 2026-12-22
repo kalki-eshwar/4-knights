@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyEvent, clockLeft, endText, isOver, resultOf, speedOf, turnOf } from '../src/shell/lichessGame';
-import { pairable, splitLines } from '../src/shell/lichessPlay';
+import { applyEvent, canMove, clockLeft, endText, isOver, opensItself, resultOf, speedOf, turnOf } from '../src/shell/lichessGame';
+import { ongoingRow, pairable, splitLines } from '../src/shell/lichessPlay';
 
 const full = {
   type: 'gameFull',
@@ -93,4 +93,47 @@ test('speed classes follow lichess', () => {
 test('only rapid and classical can be paired, as lichess allows for other programs', () => {
   for (const [m, i] of [[1, 0], [2, 1], [3, 0], [3, 2], [5, 0], [5, 3]] as const) assert.equal(pairable(m, i), false, `${m}+${i}`);
   for (const [m, i] of [[10, 0], [10, 5], [15, 10], [30, 0], [30, 20]] as const) assert.equal(pairable(m, i), true, `${m}+${i}`);
+});
+
+test('you move only on your turn, with the board and Lichess at the same move', () => {
+  const g = applyEvent(null, full, 'testuser', 0)!;
+  assert.equal(g.you, 'w');
+  const shown = ['e2e4', 'e7e5'];
+  assert.ok(canMove(g, shown, false));
+  // Your move is on its way: the board already shows it, with the opponent to move.
+  assert.ok(!canMove(g, [...shown, 'g1f3'], true));
+  assert.ok(!canMove(g, shown, true));
+  // Lichess has it; it is the opponent's turn.
+  const sent = applyEvent(g, { type: 'gameState', moves: 'e2e4 e7e5 g1f3', status: 'started' }, 'testuser', 0)!;
+  assert.ok(!canMove(sent, [...shown, 'g1f3'], false));
+  // The reply is in, but the board still shows the position before it.
+  const reply = applyEvent(g, { type: 'gameState', moves: 'e2e4 e7e5 g1f3 b8c6', status: 'started' }, 'testuser', 0)!;
+  assert.ok(!canMove(reply, [...shown, 'g1f3'], false));
+  assert.ok(!canMove(reply, [...shown, 'g1f3', 'g8f6'], false));
+  assert.ok(canMove(reply, [...shown, 'g1f3', 'b8c6'], false));
+  // Over, or only watching.
+  assert.ok(!canMove({ ...g, status: 'resign' }, shown, false));
+  assert.ok(!canMove({ ...g, you: null }, shown, false));
+});
+
+test('a game from a position may begin with Black', () => {
+  const g = applyEvent(null, { ...full, initialFen: '4k3/8/8/8/8/8/4P3/4K3 b - - 0 1', state: { ...full.state, moves: '' } }, 'opp', 0)!;
+  assert.equal(turnOf(g), 'b');
+  assert.ok(canMove(g, [], false));
+  assert.equal(turnOf({ ...g, moves: ['e8e7'] }), 'w');
+});
+
+test('a game that starts never takes the place of the one being played', () => {
+  const open = { playing: false, announced: false, speed: 'rapid' };
+  assert.ok(opensItself(open));
+  assert.ok(!opensItself({ ...open, playing: true }));
+  assert.ok(!opensItself({ ...open, announced: true }));
+  assert.ok(!opensItself({ ...open, speed: 'correspondence' }));
+});
+
+test('games are read from events as from the list; other variants are left out', () => {
+  const x = { fullId: 'abcdefgh1234', gameId: 'abcdefgh', color: 'black', speed: 'rapid', rated: true, isMyTurn: true, opponent: { username: 'Opp', rating: 1700 }, variant: { key: 'standard' } };
+  assert.deepEqual(ongoingRow(x), { id: 'abcdefgh', opponent: 'Opp', rating: 1700, color: 'b', speed: 'rapid', rated: true, myTurn: true, secondsLeft: null });
+  assert.equal(ongoingRow({ ...x, variant: { key: 'atomic' } }), null);
+  assert.equal(ongoingRow({}), null);
 });

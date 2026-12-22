@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
+import { Diagram } from '../components/Diagram';
 import { storageGet, storageSet } from '../chess';
 import { activeEngine, externalArgs, useEngines } from '../engines';
 import { numbered } from '../shell/lines';
@@ -58,8 +59,13 @@ export function Deep({ shell }: { shell: Shell }) {
   const here = running?.fen === shell.boardFen;
   return (
     <div className="page narrow">
-      <h1>Deep analysis</h1>
-      <p className="lead">Lets the engine think about the position on the analysis board for up to five minutes, in steps, and keeps the deepest result.</p>
+      <div className="lookup-head">
+        <Diagram fen={shell.boardFen} size={150} />
+        <div>
+          <h1>Deep analysis</h1>
+          <p className="muted">Lets the engine think about this position, the one on the analysis board, for up to five minutes, and keeps the deepest result.</p>
+        </div>
+      </div>
       <p>
         <button className="button primary" onClick={start} disabled={!!running}>
           {running ? `Thinking, ${running.secs} s step…` : 'Start'}
@@ -71,7 +77,7 @@ export function Deep({ shell }: { shell: Shell }) {
       {shown ? (
         <>
           <h2>Deepest result · {shown.secs} s</h2>
-          <ul className="mistakes">
+          <ul className="mistakes scores">
             {(shown.result.lines ?? []).map((l, i) => (
               <li key={i}>
                 <strong>{l.text}</strong>

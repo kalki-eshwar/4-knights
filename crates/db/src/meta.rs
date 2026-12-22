@@ -2,7 +2,7 @@
 //! tree and header filters can go over millions of games without SQL.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -54,6 +54,12 @@ pub(crate) mod flags {
     pub const ANNOTATED: u8 = 2;
     pub const CHESS960: u8 = 4;
     pub const CUSTOM_START: u8 = 8;
+    /// Deleted by the user. The row and its number stay, so every other
+    /// game keeps its number and the game can be brought back.
+    pub const DELETED: u8 = 16;
+    /// With `DELETED`: an older version of a game that was saved with other
+    /// moves, not one the user deleted.
+    pub const REPLACED: u8 = 32;
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -124,6 +130,10 @@ pub(crate) fn eco_range(prefix: &str) -> Option<(u16, u16)> {
 }
 
 impl GameMeta {
+    pub fn is_deleted(&self) -> bool {
+        self.flags & flags::DELETED != 0
+    }
+
     fn to_bytes(self) -> [u8; RECORD_LEN] {
         let mut b = [0u8; RECORD_LEN];
         b[0] = self.result.code();
@@ -177,6 +187,17 @@ pub(crate) fn append(path: &Path, records: &[GameMeta]) -> io::Result<()> {
         buf.extend_from_slice(&r.to_bytes());
     }
     f.write_all(&buf)
+}
+
+/// Writes the records of the games numbered as given over their old ones,
+/// and waits until they are on disk.
+pub(crate) fn patch(path: &Path, records: &[(u32, GameMeta)]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open(path)?;
+    for (id, r) in records {
+        f.seek(SeekFrom::Start((u64::from(*id) - 1) * RECORD_LEN as u64))?;
+        f.write_all(&r.to_bytes())?;
+    }
+    f.sync_all()
 }
 
 pub(crate) fn write_all(path: &Path, records: &[GameMeta]) -> io::Result<()> {
