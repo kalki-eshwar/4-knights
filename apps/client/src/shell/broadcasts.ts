@@ -112,6 +112,32 @@ export async function fetchRound(id: string): Promise<string> {
   return (await get(`/api/broadcast/round/${id}.pgn`, 'application/x-chess-pgn')).text();
 }
 
+/** The games of a stream of PGN as they become complete: three line ends close one. */
+export function gameSplitter(onGame: (pgn: string) => void): (text: string) => void {
+  let rest = '';
+  return (text) => {
+    const parts = (rest + text.replace(/\r/g, '')).split('\n\n\n');
+    rest = parts.pop()!;
+    for (const p of parts) if (p.trim()) onGame(p.trim() + '\n');
+  };
+}
+
+/** Every game of a round, and each again whenever a move is made in it, until the connection ends. */
+export async function fetchStream(id: string, onOpen: () => void, onGame: (pgn: string) => void, signal: AbortSignal): Promise<void> {
+  if (!/^[A-Za-z0-9]{8}$/.test(id)) throw new Error('That is not a round.');
+  const r = await fetch(`https://lichess.org/api/stream/broadcast/round/${id}.pgn`, { cache: 'no-store', signal });
+  if (!r.ok || !r.body) throw new Error(`Lichess answered ${r.status}.`);
+  onOpen();
+  const reader = r.body.getReader();
+  const words = new TextDecoder();
+  const take = gameSplitter(onGame);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    take(words.decode(value, { stream: true }));
+  }
+}
+
 export interface RoundGame {
   /** Where it is in the round: the key that follows a game across refreshes. */
   key: string;
@@ -126,6 +152,8 @@ export interface RoundGame {
   result: string;
   /** Full moves played so far. */
   moves: number;
+  /** Half-moves played so far, up to the position in `fen` where that is ahead of the moves. */
+  plies: number;
   /** Still being played. */
   live: boolean;
   /** What each player's clock showed after their last move, in ms; null where the broadcast has no clock times. */
@@ -161,7 +189,26 @@ function lastClocks(moves: string): Record<Color, number | null> {
 }
 
 /** Whose clock is running, or null when neither is known to. */
-export const clockRuns = (g: RoundGame): Color | null => (g.live && g.fen && g.movedAt !== null && g.lastMove ? turnOf(g.fen) : null);
+export const clockRuns = (g: RoundGame): Color | null => (g.movedAt !== null && g.lastMove ? toMove(g) : null);
+
+/** Who is to move in a game that is being played, or null. */
+export const toMove = (g: RoundGame): Color | null => (g.live && g.fen ? turnOf(g.fen) : null);
+
+/** Half-moves played before a position, by its move number and side to move. */
+export function pliesAt(fen: string): number {
+  const [, turn, , , , move] = fen.split(' ');
+  return Math.max(0, (Number(move) || 1) - 1) * 2 + (turn === 'b' ? 1 : 0);
+}
+
+/** The half-moves in a game's moves, without comments and side lines. */
+function countPlies(bare: string): number {
+  let text = bare;
+  for (let was = ''; was !== text; ) {
+    was = text;
+    text = text.replace(/\([^()]*\)/g, ' ');
+  }
+  return text.split(/\s+/).filter((w) => /^(?:\d+\.+)?(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8]|O-O|0-0|--|Z0)/.test(w)).length;
+}
 
 /** What a player's clock shows at `now`: that of the player to move in a live game counts down. */
 export function timeLeft(g: RoundGame, side: Color, now = Date.now()): number | null {
@@ -199,6 +246,7 @@ export function splitGames(pgn: string): RoundGame[] {
       blackTitle: tag(text, 'BlackTitle'),
       result,
       moves: numbers.length ? Math.max(...numbers) : 0,
+      plies: (tag(text, 'FEN') ? pliesAt(tag(text, 'FEN')) : 0) + countPlies(bare),
       live: result === '*',
       clock: lastClocks(body),
       fen: null,
@@ -225,9 +273,13 @@ export function withPositions(games: RoundGame[], playing: unknown, now = Date.n
   return games.map((g) => {
     const p = by.get(g.key.split('/').pop() ?? '');
     if (!p) return g;
+    // The moves can be the newer ones; then they say where the game is.
+    const plies = typeof p.fen === 'string' ? pliesAt(p.fen) : g.plies;
+    if (g.live && plies < g.plies) return g;
     const clock = (i: number, had: number | null) => (typeof p.players?.[i]?.clock === 'number' ? p.players[i].clock! * 10 : had);
     return {
       ...g,
+      plies,
       clock: { w: clock(0, g.clock.w), b: clock(1, g.clock.b) },
       fen: typeof p.fen === 'string' ? p.fen : null,
       lastMove: typeof p.lastMove === 'string' ? p.lastMove : null,

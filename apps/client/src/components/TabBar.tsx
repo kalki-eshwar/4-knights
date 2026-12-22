@@ -284,6 +284,7 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, pre
               ) : (
                 <RIcon name={screenInfo(t.module ?? '').icon} size={16} />
               )}
+              {t.round?.games?.[t.round.index]?.live && <span className="bc-dot live" role="img" aria-label="Live" title="Being played now" />}
               <span className="tab-title">{label}</span>
               {!home && (
                 <button

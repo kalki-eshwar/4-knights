@@ -43,9 +43,9 @@ import {
   type GTree,
   followGame,
 } from '../shell/gametree';
-import { clockIn } from '../shell/broadcasts';
+import { clockIn, toMove } from '../shell/broadcasts';
 import { readRoundGame } from '../shell/roundGame';
-import { ClockTime, RunningClock } from '../components/RunningClock';
+import { ClockTime, LiveBadge, RunningClock, TurnDot } from '../components/RunningClock';
 import { buildTreePgn } from '../shell/pgn';
 import { emptyHistory, record, redo, undo, type BoardState } from '../shell/history';
 import { nameOf } from '../shell/databases';
@@ -428,17 +428,19 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const atLive = !!playing?.live && playing.fen?.split(' ')[0] === (cur === 0 ? startFen : tree.nodes[cur].move!.fen).split(' ')[0];
   const hasClocks = useMemo(() => tree.nodes.some((n) => n.extra?.commands?.includes('%clk')), [tree]);
   const player = (side: Color) => {
-    if (!hasClocks) return null;
+    if (!hasClocks && !playing) return null;
     const ms = clockAt(side);
     return (
       <span className="board-player">
         <span className="board-player-name">{side === 'w' ? header?.white : header?.black}</span>
+        {playing && turnOf(fen) === side && turnShown && <TurnDot side={side} />}
         {atLive ? <RunningClock game={playing!} side={side} /> : ms !== null && <ClockTime ms={ms} side={side} />}
       </span>
     );
   };
 
   const onMainLine = isMain(tree, cur);
+  /** In a live game the end is where the next move is about to appear, so there is no way to go from here. */
   const atGameEnd = onMainLine && ply === mainMoves.length;
 
   // Position (legal moves, status) for the current board.
@@ -797,6 +799,15 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
 
   const ending = status ? positionEnding(status) : null;
   const over = ending ? endingText(ending) : null;
+  /** In a broadcast game: whose move it is in the position shown, unless the game ended there. */
+  const turnShown = !!playing && !over && (playing.live || !atGameEnd);
+  /** To the move just played in a live game, past whatever was tried on the board. */
+  const toLive = () =>
+    setGame((g) => {
+      const at = playing?.fen?.split(' ')[0];
+      const node = [...g.tree.nodes].reverse().find((n) => n.move && n.move.fen.split(' ')[0] === at);
+      return { ...g, cur: node?.id ?? mainline(g.tree).pop() ?? 0 };
+    });
   // A finished position shows its result rather than an evaluation.
   const evalShown =
     ending && !locked
@@ -1185,7 +1196,21 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
       {marking && savedKey && header && <MarkGames shell={shell} path={from.dbPath!} ids={[header.id]} games={[header]} onClose={() => setMarking(false)} />}
       <div className="board-column">
         <div className="board-stack">
-        {turnDot && (
+        {playing && (
+          <div className="turn-row live-row">
+            {playing.live ? <LiveBadge /> : <span className="bc-badge">{playing.result.replace('1/2-1/2', '½-½')}</span>}
+            {playing.live && !atLive && !atGameEnd ? (
+              <button className="live-back" onClick={toLive} title="Go to the move just played">
+                {toMove(playing) && <TurnDot side={toMove(playing)!} />}
+                Go to the live move
+                {toMove(playing) && <RunningClock game={playing} side={toMove(playing)!} />}
+              </button>
+            ) : (
+              turnShown && <span>{turnOf(fen) === 'w' ? 'White to move' : 'Black to move'}</span>
+            )}
+          </div>
+        )}
+        {turnDot && !playing && (
           <div className="turn-row">
             <span
               className={`turn-dot ${turnOf(fen)}`}

@@ -6811,7 +6811,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .bc-badge { flex: none; padding: 1px 7px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); color: var(--text-2); }
 .bc-badge.live { color: #fff; background: #c0392b; border-color: #c0392b; }
 .bc-badge.upcoming { color: var(--text); }
-.bc-detail { min-width: 0; display: grid; gap: 14px; align-content: start; }
+.bc-detail { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
 .bc-empty { display: grid; justify-items: center; gap: 8px; padding: 70px 0; color: var(--text-2); }
 .bc-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .bc-head h2 { margin: 0 0 2px; }
@@ -6823,9 +6823,10 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .bc-dot.live { background: #c0392b; opacity: 1; }
 .bc-dot.upcoming { background: transparent; border: 1px solid currentColor; }
 .bc-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.bc-games { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal; border-collapse: collapse; font-size: 14px; }
 .bc-games th { text-align: left; font-weight: 600; font-size: 12px; color: var(--text-2); padding: 6px 10px; border-bottom: 1px solid var(--border); }
-.bc-games td { padding: 8px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.bc-games td { padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: normal; overflow-wrap: anywhere; }
+.bc-games td:nth-child(1), .bc-games td:nth-child(3), .bc-games td:nth-child(5), .bc-time { white-space: nowrap; }
 .bc-games tbody tr { cursor: pointer; }
 .bc-games tbody tr:hover, .bc-games tbody tr:focus-visible { background: var(--surface-2, rgba(128,128,128,.1)); outline: none; }
 .bc-games .c { text-align: center; white-space: nowrap; }
@@ -6833,7 +6834,16 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .bc-player { display: flex; justify-content: space-between; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; }
 .clock-time { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-2); font-size: 13px; padding: 1px 6px; border: 1px solid var(--border); }
 .clock-time.running { color: var(--bg); background: var(--text); border-color: var(--text); font-weight: 600; }
-.bc-preview { position: fixed; z-index: 60; padding: 10px 12px; display: grid; gap: 8px; justify-items: center; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); pointer-events: none; }
+.bc-time { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; }
+.bc-time .turn-dot, .board-player .turn-dot, .bc-preview .turn-dot, .live-back .turn-dot { flex: none; width: 11px; height: 11px; }
+.bc-badge.live { display: inline-flex; align-items: center; gap: 5px; }
+.bc-badge.live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: live-pulse 1.6s ease-in-out infinite; }
+@keyframes live-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .bc-badge.live::before { animation: none; } }
+.live-row { justify-content: flex-start; gap: 10px; height: 28px; font-size: 13px; color: var(--text-2); }
+.live-back { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.live-back:hover { border-color: var(--text-2); }
+.bc-preview { position: fixed; z-index: 60; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; justify-items: center; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); pointer-events: none; }
 .bc-preview p { margin: 0; }
 .bc-preview .diagram { margin: 0; }
 .bc-preview-player { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; font-size: 13px; font-weight: 600; }

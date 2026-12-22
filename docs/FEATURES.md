@@ -93,7 +93,7 @@ Please correct this page when something here is wrong or gets built.
 
 | Feature | 4Knights | Notes |
 | --- | --- | --- |
-| Lichess: play, download games, broadcasts | Yes | Broadcasts with running clocks, a preview of each board, and live games that follow the moves |
+| Lichess: play, download games, broadcasts | Yes | Broadcasts with moves as they are played, running clocks, live and side-to-move signs, and a preview of each board |
 | Chess.com games | Yes | *Database → Games from the internet*, in the installed app; Chess.com turns some browsers away |
 | Live play | Yes | On Lichess or a 4Knights server |
 | Print and PDF | Yes | With diagrams |

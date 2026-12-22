@@ -9,8 +9,9 @@ import { call } from '../api';
 import { RIcon } from '../components/Art';
 import { Diagram } from '../components/Diagram';
 import { ExternalLink } from '../components/ExternalLink';
-import { RunningClock } from '../components/RunningClock';
+import { LiveBadge, MoveMark, RunningClock } from '../components/RunningClock';
 import { every } from '../shell/every';
+import { watchRound } from '../shell/liveRound';
 import { readPasted } from '../shell/paste';
 import type { ImportReport } from '../types';
 import {
@@ -31,7 +32,6 @@ import {
   type RoundGame,
 } from '../shell/broadcasts';
 
-const REFRESH_MS = 15_000;
 const clockTime = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 /** The lists of tournaments and rounds: which are being played changes less often. */
 const LISTS_MS = 60_000;
@@ -81,6 +81,7 @@ function Preview({ game, at }: { game: RoundGame; at: { x: number; y: number; ed
   const player = (side: 'w' | 'b') => (
     <div className="bc-preview-player">
       <span>{side === 'w' ? who(game.white, game.whiteTitle, game.whiteElo) : who(game.black, game.blackTitle, game.blackElo)}</span>
+      <MoveMark game={game} side={side} />
       <RunningClock game={game} side={side} />
     </div>
   );
@@ -112,7 +113,6 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   const [detail, setDetail] = useState<BroadcastDetail | null>(null);
   const [roundId, setRoundId] = useState<string | null>(null);
   const [games, setGames] = useState<RoundGame[] | null>(null);
-  const [pgn, setPgn] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -191,37 +191,28 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     }
   };
 
-  /** When the games were last read, and whether the latest try failed. */
-  const [readAt, setReadAt] = useState<number | null>(null);
-  const [stale, setStale] = useState(false);
-  const readAtNow = useRef(0);
-  readAtNow.current = readAt ?? Date.now();
+  /** When the games were last heard of, whether they come in by themselves, and whether the latest try failed. */
+  const [news, setNews] = useState<{ round: string; at: number; streaming: boolean; stale: boolean } | null>(null);
+  const known = useRef<{ games: RoundGame[]; at: number }>({ games: [], at: 0 });
+  known.current = { games: games ?? [], at: news?.at ?? 0 };
 
-  const loadRound = useCallback(async (id: string, quiet = false) => {
-    // Reading a round again never puts off the reading that is under way.
-    const token = quiet ? roundToken.current : ++roundToken.current;
-    if (!quiet) {
-      setReadAt(null);
-      setStale(false);
-      setBusy(true);
-      setError(null);
-    }
+  const loadRound = useCallback(async (id: string) => {
+    const token = ++roundToken.current;
+    setNews(null);
+    setBusy(true);
+    setError(null);
     try {
       const r = await fetchGames(id);
       if (token !== roundToken.current) return;
-      setPgn(r.pgn);
       setGames(r.games);
-      setReadAt(Date.now());
-      setStale(false);
+      setNews({ round: id, at: Date.now(), streaming: false, stale: false });
     } catch (e) {
-      if (token === roundToken.current && quiet) setStale(true);
-      if (token === roundToken.current && !quiet) {
-        setGames([]);
-        setPgn('');
-        setError((e as Error).message);
-      }
+      if (token !== roundToken.current) return;
+      setGames([]);
+      setNews({ round: id, at: Date.now(), streaming: false, stale: false });
+      setError((e as Error).message);
     } finally {
-      if (token === roundToken.current && !quiet) setBusy(false);
+      if (token === roundToken.current) setBusy(false);
     }
   }, []);
 
@@ -232,7 +223,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
       setDetail(null);
       setRoundId(p.round.id);
       setGames(null);
-      setPgn('');
+      setNews(null);
       setError(null);
       try {
         const d = await fetchTour(p.tour.id);
@@ -261,11 +252,16 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   const round = detail?.rounds.find((r) => r.id === roundId) ?? null;
   const status = round ? roundStatus(round) : null;
 
-  // A round that is being played is read again every 15 seconds while the screen is in front.
+  // A round that is being played is followed while the screen is in front, once its games are there.
+  const loaded = news?.round === roundId;
   useEffect(() => {
-    if (!active || !roundId || status !== 'live') return;
-    return every(REFRESH_MS, () => loadRound(roundId, true), readAtNow.current);
-  }, [active, roundId, status, loadRound]);
+    if (!active || !roundId || !loaded || status !== 'live') return;
+    return watchRound(roundId, known.current, (f) => {
+      setGames(f.games);
+      setNews({ round: roundId, at: f.at, streaming: f.streaming, stale: f.stale });
+      if (!f.stale) setError(null);
+    });
+  }, [active, roundId, loaded, status]);
 
   // Lichess's "active" list also holds tournaments whose next round has not started: sort them by what their round is doing.
   const current = useMemo(() => groupCurrent(top?.active ?? [], top?.upcoming ?? []), [top]);
@@ -318,10 +314,10 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   };
 
   const addRound = async () => {
-    if (!pgn || !detail || !round) return;
+    if (!games?.length || !detail || !round) return;
     setAdding(true);
     try {
-      const r = await call<ImportReport>('import_pgn_text', { name: `${detail.tour.name} ${round.name}.pgn`, text: pgn });
+      const r = await call<ImportReport>('import_pgn_text', { name: `${detail.tour.name} ${round.name}.pgn`, text: games.map((g) => g.pgn).join('\n') });
       const dup = r.duplicates ? ` (${r.duplicates} already there)` : '';
       // The name the person gave the database, not the folder's.
       const name = shell.db && shell.db.path === r.database.path ? shell.db.name : r.database.name;
@@ -470,9 +466,9 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                   <div className="bc-actions">
                     <span className="muted small">
                       {games.length} {games.length === 1 ? 'game' : 'games'}
-                      {status === 'live' && readAt ? (stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(readAt)}` : ` · updated ${clockTime(readAt)}, every 15 seconds`) : ''}
+                      {status === 'live' && news ? (news.stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(news.at)}` : news.streaming ? ` · moves appear as they are played, last ${clockTime(news.at)}` : ` · updated ${clockTime(news.at)}, every 15 seconds`) : ''}
                     </span>
-                    <button className="button" onClick={() => void addRound()} disabled={adding || !pgn}>
+                    <button className="button" onClick={() => void addRound()} disabled={adding}>
                       {adding ? 'Adding…' : `Add round to ${shell.db?.name ?? 'a database'}`}
                     </button>
                   </div>
@@ -493,14 +489,20 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                           <td>
                             <span className="bc-player">
                               <span>{who(g.white, g.whiteTitle, g.whiteElo)}</span>
-                              <RunningClock game={g} side="w" />
+                              <span className="bc-time">
+                                <MoveMark game={g} side="w" />
+                                <RunningClock game={g} side="w" />
+                              </span>
                             </span>
                           </td>
-                          <td className="c">{g.live ? <span className="bc-badge live">Live</span> : g.result.replace('1/2-1/2', '½-½')}</td>
+                          <td className="c">{g.live ? <LiveBadge /> : g.result.replace('1/2-1/2', '½-½')}</td>
                           <td>
                             <span className="bc-player">
                               <span>{who(g.black, g.blackTitle, g.blackElo)}</span>
-                              <RunningClock game={g} side="b" />
+                              <span className="bc-time">
+                                <MoveMark game={g} side="b" />
+                                <RunningClock game={g} side="b" />
+                              </span>
                             </span>
                           </td>
                           <td className="r">{g.moves || ''}</td>

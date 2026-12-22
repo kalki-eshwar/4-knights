@@ -66,7 +66,7 @@ import { notesKey } from './shell/storedGame';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import { readRoundGame } from './shell/roundGame';
-import { every } from './shell/every';
+import { watchRound } from './shell/liveRound';
 import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
@@ -110,9 +110,6 @@ export interface Toast {
   /** A button in the message, such as Undo. */
   action?: { label: string; run: () => void };
 }
-
-/** How often a broadcast round that is being played is read again. */
-const ROUND_REFRESH_MS = 15_000;
 
 /** A broadcast round and its games, as the Broadcasts screen hands them over. */
 export type RoundSource = Pick<RoundList, 'tourId' | 'tourName' | 'roundId' | 'roundName' | 'rounds' | 'games'>;
@@ -836,22 +833,15 @@ export default function App() {
   useEffect(() => {
     if (!livePlay || !liveRound) return;
     const id = livePlay.id;
-    let on = true;
-    const read = async () => {
-      const { games } = await fetchGames(liveRound);
+    // Back at a board that was left for a while: at once.
+    return watchRound(liveRound, { games: livePlay.round!.games!, at: livePlay.round!.readAt }, ({ games, at }) => {
       const r = tabsRef.current.find((t) => t.id === id)?.round;
       // Another game or round may have been chosen meanwhile.
-      if (!on || !r || r.roundId !== liveRound) return;
+      if (!r || r.roundId !== liveRound || r.games === games) return;
       const index = games.findIndex((g) => g.key === r.key);
       if (index < 0) return;
-      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: Date.now() } } : t)));
-    };
-    // Back at a board that was left for a while: at once.
-    const stop = every(ROUND_REFRESH_MS, read, livePlay.round!.readAt);
-    return () => {
-      on = false;
-      stop();
-    };
+      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: at } } : t)));
+    });
   }, [livePlay?.id, liveRound]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tab opened from a list (or brought back after a restart) reads the whole
