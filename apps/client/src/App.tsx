@@ -63,6 +63,7 @@ import { SaveToDialog } from './components/SaveToDialog';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import { readRoundGame } from './shell/roundGame';
+import { every } from './shell/every';
 import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
@@ -742,24 +743,19 @@ export default function App() {
     const id = livePlay.id;
     let on = true;
     const read = async () => {
-      try {
-        const { games } = await fetchGames(liveRound);
-        const r = tabsRef.current.find((t) => t.id === id)?.round;
-        // Another game or round may have been chosen meanwhile.
-        if (!on || !r || r.roundId !== liveRound) return;
-        const index = games.findIndex((g) => g.key === r.key);
-        if (index < 0) return;
-        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: Date.now() } } : t)));
-      } catch {
-        // No answer this time: the next one is soon.
-      }
+      const { games } = await fetchGames(liveRound);
+      const r = tabsRef.current.find((t) => t.id === id)?.round;
+      // Another game or round may have been chosen meanwhile.
+      if (!on || !r || r.roundId !== liveRound) return;
+      const index = games.findIndex((g) => g.key === r.key);
+      if (index < 0) return;
+      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: Date.now() } } : t)));
     };
     // Back at a board that was left for a while: at once.
-    if (Date.now() - livePlay.round!.readAt > ROUND_REFRESH_MS) void read();
-    const timer = window.setInterval(() => void read(), ROUND_REFRESH_MS);
+    const stop = every(ROUND_REFRESH_MS, read, livePlay.round!.readAt);
     return () => {
       on = false;
-      window.clearInterval(timer);
+      stop();
     };
   }, [livePlay?.id, liveRound]); // eslint-disable-line react-hooks/exhaustive-deps
 

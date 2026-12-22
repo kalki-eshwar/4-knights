@@ -42,7 +42,8 @@ export interface BroadcastDetail {
 async function get(path: string, accept: string): Promise<Response> {
   let r: Response;
   try {
-    r = await fetch(`https://lichess.org${path}`, { headers: { Accept: accept } });
+    // Lichess lets answers be used again for 15 seconds: a live game read from such a copy would stand still.
+    r = await fetch(`https://lichess.org${path}`, { headers: { Accept: accept }, cache: 'no-store' });
   } catch {
     throw new Error('Could not reach lichess.org. Check the internet connection.');
   }

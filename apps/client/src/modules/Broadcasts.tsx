@@ -10,6 +10,7 @@ import { RIcon } from '../components/Art';
 import { Diagram } from '../components/Diagram';
 import { ExternalLink } from '../components/ExternalLink';
 import { RunningClock } from '../components/RunningClock';
+import { every } from '../shell/every';
 import { readPasted } from '../shell/paste';
 import type { ImportReport } from '../types';
 import {
@@ -31,6 +32,9 @@ import {
 } from '../shell/broadcasts';
 
 const REFRESH_MS = 15_000;
+const clockTime = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+/** The lists of tournaments and rounds: which are being played changes less often. */
+const LISTS_MS = 60_000;
 
 function Badge({ status }: { status: 'live' | 'upcoming' | 'finished' }) {
   return <span className={`bc-badge ${status}`}>{status === 'live' ? 'Live' : status === 'upcoming' ? 'Soon' : 'Done'}</span>;
@@ -156,6 +160,23 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     void loadTop();
   }, [loadTop]);
 
+  // Rounds start and end while the app is open. The finished ones that are shown stay as they are.
+  const listsAt = useRef(Date.now());
+  useEffect(() => {
+    if (!active) return;
+    return every(
+      LISTS_MS,
+      async () => {
+        listsAt.current = Date.now();
+        const token = tourToken.current;
+        const [t, d] = await Promise.all([fetchTop(1), tourId ? fetchTour(tourId).catch(() => null) : null]);
+        setTop((old) => (old ? { ...t, past: old.past } : t));
+        if (d && token === tourToken.current) setDetail((old) => (old ? d : old));
+      },
+      listsAt.current,
+    );
+  }, [active, tourId]);
+
   const loadMore = async () => {
     if (!nextPage) return;
     setLoadingTop(true);
@@ -170,9 +191,18 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     }
   };
 
+  /** When the games were last read, and whether the latest try failed. */
+  const [readAt, setReadAt] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
+  const readAtNow = useRef(0);
+  readAtNow.current = readAt ?? Date.now();
+
   const loadRound = useCallback(async (id: string, quiet = false) => {
-    const token = ++roundToken.current;
+    // Reading a round again never puts off the reading that is under way.
+    const token = quiet ? roundToken.current : ++roundToken.current;
     if (!quiet) {
+      setReadAt(null);
+      setStale(false);
       setBusy(true);
       setError(null);
     }
@@ -181,7 +211,10 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
       if (token !== roundToken.current) return;
       setPgn(r.pgn);
       setGames(r.games);
+      setReadAt(Date.now());
+      setStale(false);
     } catch (e) {
+      if (token === roundToken.current && quiet) setStale(true);
       if (token === roundToken.current && !quiet) {
         setGames([]);
         setPgn('');
@@ -231,8 +264,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
   // A round that is being played is read again every 15 seconds while the screen is in front.
   useEffect(() => {
     if (!active || !roundId || status !== 'live') return;
-    const timer = window.setInterval(() => void loadRound(roundId, true), REFRESH_MS);
-    return () => window.clearInterval(timer);
+    return every(REFRESH_MS, () => loadRound(roundId, true), readAtNow.current);
   }, [active, roundId, status, loadRound]);
 
   // Lichess's "active" list also holds tournaments whose next round has not started: sort them by what their round is doing.
@@ -438,7 +470,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                   <div className="bc-actions">
                     <span className="muted small">
                       {games.length} {games.length === 1 ? 'game' : 'games'}
-                      {status === 'live' ? ' · updates every 15 seconds' : ''}
+                      {status === 'live' && readAt ? (stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(readAt)}` : ` · updated ${clockTime(readAt)}, every 15 seconds`) : ''}
                     </span>
                     <button className="button" onClick={() => void addRound()} disabled={adding || !pgn}>
                       {adding ? 'Adding…' : `Add round to ${shell.db?.name ?? 'a database'}`}
