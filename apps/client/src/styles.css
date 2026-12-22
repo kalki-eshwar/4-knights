@@ -5931,7 +5931,7 @@ a.button {
 /* An engine at work has its line in view, and a second engine is not left below the edge. */
 .stack-pane.pane-engine:not([style]):has(.engine) { flex-grow: 3; min-height: 240px; }
 .stack-pane.pane-engine:not([style]):has(.engine + .engine) { flex-grow: 5; min-height: 350px; }
-.stack-pane.pane-book { flex-grow: 1; min-height: 110px; }
+.stack-pane.pane-book { flex-grow: 1.4; min-height: 190px; }
 .stack-pane.pane-database { flex-grow: 2.4; min-height: 190px; }
 .side-stack > .side-toolbar { margin-bottom: -4px; }
 .side-stack > .side-toolbar .icon-button { width: 28px; height: 28px; }
@@ -5950,14 +5950,10 @@ a.button {
   display: flex;
   align-items: center;
   gap: 4px;
-  cursor: grab;
-  touch-action: none;
+  /* Only the grip holds a pane; a finger on the title scrolls. */
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
-}
-
-.stack-head:active {
-  cursor: grabbing;
 }
 
 .stack-head:focus-visible {
@@ -5970,8 +5966,20 @@ a.button {
 }
 
 .pane-grip {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 28px;
+  margin-left: -6px;
+  color: var(--text-2);
   cursor: grab;
   touch-action: none;
+}
+.pane-grip svg { width: 14px; height: 14px; }
+@media (pointer: coarse) {
+  .pane-grip { width: 40px; height: 40px; margin-left: -10px; }
+  /* The edge between two panes is easy to hit while scrolling. */
+  .pane-resize { left: 38%; right: 38%; }
 }
 
 .pane-grip:active {

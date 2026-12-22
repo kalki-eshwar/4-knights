@@ -1,7 +1,8 @@
 // The panes on the right of a game (notation, engine, book, database): stacked
 // one above the other (the default) or as tabs, in the order the user chose.
-// Drag a pane by its title to move it (or focus the title and press the arrow
-// keys), drag the edge under a stacked pane to change its height, fold a
+// Drag a pane by the grip before its title to move it (or focus the title and
+// press the arrow keys; a finger on the title scrolls, like anywhere else),
+// drag the edge under a stacked pane to change its height, fold a
 // stacked pane to its title, and take panes off the screen or bring them back
 // from the Panes menu. Tabs or stacked is chosen in Settings. The choice is
 // shared by every game (see shell/paneLayout.ts).
@@ -206,11 +207,12 @@ export function PaneHost({ layout, defs, shown, activeTab, onActive }: Props) {
             <div
               className="stack-head"
               tabIndex={0}
-              onPointerDown={(e) => !(e.target as HTMLElement).closest('button') && down(e, p)}
               onKeyDown={(e) => e.target === e.currentTarget && arrows(e, p, 'ArrowUp', 'ArrowDown')}
-              aria-label={`${PANE_LABEL[p]} pane. Drag to move it, or use the up and down arrow keys.`}
-              title="Drag to move"
+              aria-label={`${PANE_LABEL[p]} pane. Drag the grip to move it, or use the up and down arrow keys.`}
             >
+              <span className="pane-grip" title="Drag to move" onPointerDown={(e) => down(e, p)} aria-hidden>
+                <Icon name="grip" />
+              </span>
               <strong>{PANE_LABEL[p]}</strong>
               <span className="controls-gap" />
               <button
