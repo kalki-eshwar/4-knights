@@ -222,6 +222,7 @@ export interface Shell {
   setTheme: (t: Theme) => void;
   /** Opens the board picker. */
   openBoardSettings: () => void;
+  setBoardPrefs: (p: BoardPrefs) => void;
   /** Why the chess backend cannot be reached, or null. Shown in Settings only. */
   backendError: string | null;
   /** On phones: why the app's games database could not be opened. */
@@ -1503,6 +1504,7 @@ export default function App() {
     theme,
     setTheme,
     openBoardSettings,
+    setBoardPrefs,
     backendError,
     dbError,
   };

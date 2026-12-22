@@ -86,7 +86,7 @@ describe('storageGet', () => {
 });
 
 /** The 3D choices, as they are until somebody makes them. */
-const FLAT = { view: '2d', place: 'park', men: 'wood', rays: true };
+const FLAT = { view: '2d', place: 'park', men: 'wood', rays: true, rival: 'turk' };
 
 describe('loadBoardPrefs', () => {
   test('defaults with nothing stored', () => {

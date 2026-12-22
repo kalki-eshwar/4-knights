@@ -4,12 +4,14 @@
 import * as THREE from 'three';
 import { FILES } from '../chess';
 import type { Color } from '../types';
-import { lookUniforms, M, OWN, quickMaterial, setMaterials, skyMaterial, type Material, type Tint } from './materials';
+import { lookUniforms, M, OWN, personMaterial, quickMaterial, RODS, setMaterials, shadowMaterial, skyMaterial, type Material, type MenId, type Tint } from './materials';
+import type { PersonId } from './people';
 import { PLACES, type PlaceId } from './places';
+import { Player, SEAT, SIZE, type Carry, type Ended } from './player';
+import { sculpted } from './sculpted';
 import { Builder, pieceShape, type Role } from './shapes';
 import { Tracer } from './tracer';
 
-export type MenId = 'wood' | 'marble' | 'metal';
 export const MEN: { id: MenId; name: string; white: Material; black: Material; frame: Material; board: 1 | 2 }[] = [
   { id: 'wood', name: 'Wood', board: 1, white: { color: '#e3bf86', rough: 0.24, kind: 'wood', scale: 1.7 }, black: { color: '#3a1d12', rough: 0.2, kind: 'wood', scale: 1.7 }, frame: { color: '#4a2817', rough: 0.25, kind: 'wood', scale: 0.7 } },
   { id: 'marble', name: 'Marble', board: 2, white: { color: '#efece4', rough: 0.12, kind: 'marble', scale: 1.5 }, black: { color: '#1b1d21', rough: 0.1, kind: 'marble', scale: 1.5 }, frame: { color: '#2a2c31', rough: 0.14, kind: 'marble', scale: 0.7 } },
@@ -38,19 +40,45 @@ export interface Arrow3D {
   color: string;
 }
 
+/** Who sits across the board. */
+export interface Rival3D {
+  id: PersonId;
+  color: Color;
+  thinking: boolean;
+  ended: Ended | null;
+  /** Another one is another game. */
+  round: number | string;
+  /** The board shows the game as it stands, not an earlier move. */
+  live: boolean;
+  /** The clock is short: no time for slow hands. */
+  hurry: boolean;
+}
+
 /** Enough for a clean picture; then it rests. */
 const ENOUGH = 700;
 const MOVE_MS = 280;
+/** How high the camera stands (an angle): over the board, or so that it looks somebody in the face. */
+const UP = 0.58;
+const UP_FACING = 0.53;
+/** Phones and tablets get people of fewer triangles. */
+const isSmall = () => window.matchMedia?.('(pointer: coarse)').matches ?? false;
 
 const placeOf = (square: number): [number, number] => [(square % 8) - 3.5, Math.floor(square / 8) - 3.5];
 const nameToIndex = (s: string) => (8 - Number(s[1])) * 8 + FILES.indexOf(s[0]);
 const indexToName = (i: number) => FILES[i % 8] + String(8 - Math.floor(i / 8));
+
+/** How high each of them reaches, with what is on the head. */
+const HEAD: Record<PersonId, number> = { turk: 12.6, kofi: 11.8, arjun: 11.7, betty: 11.9 };
 
 interface Standing extends Man {
   mesh: THREE.Mesh;
   from?: THREE.Vector3;
   start?: number;
   hop?: number;
+  /** In somebody's hand, or waiting to be: the hand says where it is. */
+  held?: boolean;
+  /** Taken: where it stands beside the board. */
+  aside?: THREE.Vector3;
 }
 
 export class View3D {
@@ -59,8 +87,9 @@ export class View3D {
   private over = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2600);
   private look = lookUniforms();
-  private material = quickMaterial(this.look);
+  private material: THREE.MeshStandardMaterial;
   private sun = new THREE.DirectionalLight(0xffffff, 1);
+  private dome: THREE.Mesh;
   private lampLights: THREE.PointLight[] = [];
   private scenery: THREE.Mesh | null = null;
   private env: THREE.WebGLRenderTarget | null = null;
@@ -73,7 +102,7 @@ export class View3D {
   private arrows = new THREE.Group();
   private options: Look3D | null = null;
   private side: Color = 'w';
-  private turn = { around: 0, up: 0.58, zoom: 1 };
+  private turn = { around: 0, up: UP, zoom: 1 };
   private frame = 0;
   private gone = false;
   private dirty = true;
@@ -83,22 +112,35 @@ export class View3D {
   /** How much of the canvas's own sharpness the ray tracer uses; less on slow machines. */
   private share = 1;
   private hideMen = false;
+  private rival: Rival3D | null = null;
+  private player: Player | null = null;
+  private skin = personMaterial();
+  private inFront = shadowMaterial(this.look, true);
+  private shade = shadowMaterial(this.look, false);
+  /** The men that were taken, beside the board. */
+  private taken: Standing[] = [];
+  /** What is left to do for a move that is being made by hand. */
+  private settle: (() => void)[] = [];
+  private lived = 0;
+  private still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
   constructor(private canvas: HTMLCanvasElement, private onProgress?: (part: number) => void) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
+    this.material = quickMaterial(this.look, this.renderer.capabilities.maxFragmentUniforms >= 400);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 20), skyMaterial(this.look));
+    const dome = (this.dome = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 20), skyMaterial(this.look)));
     dome.frustumCulled = false;
     this.scene.add(dome, this.sun, this.sun.target);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.radius = 2.2;
     this.sun.shadow.normalBias = 0.02;
     this.sun.shadow.bias = -0.0004;
     const s = this.sun.shadow.camera;
-    Object.assign(s, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 90 });
+    Object.assign(s, { left: -15, right: 15, top: 15, bottom: -15, near: 1, far: 90 });
     this.over.add(this.arrows);
     canvas.addEventListener('webglcontextlost', this.lost);
     this.loop();
@@ -221,7 +263,9 @@ export class View3D {
   /** Light from all around, for the quick picture: what is seen from just over the board. */
   private lightUp() {
     const gen = new THREE.PMREMGenerator(this.renderer);
-    for (const m of this.men) m.mesh.visible = false;
+    for (const m of [...this.men, ...this.taken]) m.mesh.visible = false;
+    if (this.player) this.player.mesh.visible = false;
+    this.look.uStands.value = this.look.uRods.value = 0;
     this.scene.environment = null;
     const shadows = this.renderer.shadowMap.enabled;
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -237,7 +281,7 @@ export class View3D {
     this.env?.dispose();
     this.env = env;
     gen.dispose();
-    for (const m of this.men) m.mesh.visible = !this.hideMen;
+    for (const m of [...this.men, ...this.taken]) m.mesh.visible = !this.hideMen;
   }
 
   private shape(role: Role, color: Color): THREE.BufferGeometry {
@@ -256,7 +300,9 @@ export class View3D {
 
   setMen(men: Man[], hidden: boolean) {
     this.hideMen = hidden;
+    this.finishMove();
     const now = performance.now();
+    const before = this.men.length;
     const left = [...this.men];
     const next: Standing[] = [];
     const take = (test: (s: Standing) => boolean) => {
@@ -270,12 +316,46 @@ export class View3D {
       else coming.push(m);
     }
     // A whole new position is just shown; a move is made by hand.
-    const isMove = coming.length > 0 && coming.length <= 2;
+    const isMove = coming.length > 0 && coming.length <= 2 && men.length <= before && men.length >= before - 1;
+    const rival = this.player && this.rival;
+    // The person makes their own moves by hand, if anybody can see it.
+    const byHand = isMove && !!rival && rival.live && coming[0].color === rival.color && !hidden && !document.hidden && this.canvas.offsetParent !== null;
+    const carries: Carry[] = [];
+    if (rival && isMove && men.length < before) {
+      const i = left.findIndex((s) => s.color !== coming[0].color);
+      if (i >= 0) this.setAside(left.splice(i, 1)[0], byHand ? carries : null, now);
+    } else if (!isMove && this.taken.length) {
+      for (const s of this.taken) this.scene.remove(s.mesh);
+      this.taken = [];
+    }
+    // When castling, the king goes first.
+    if (byHand) coming.sort((a) => (a.role === 'k' ? -1 : 0));
     for (const m of coming) {
       const [x, z] = placeOf(m.square);
       const moved = take((s) => s.role === m.role && s.color === m.color);
       const s: Standing = moved ?? { ...m, mesh: new THREE.Mesh(this.shape(m.role, m.color), this.material) };
-      if (moved && isMove) {
+      if (byHand) {
+        const goal = new THREE.Vector3(x, 0, z);
+        // A pawn that is promoted is carried to its square, and there it is another piece.
+        const pawn = moved ? null : left.find((p) => p.color === m.color && p.role === 'p');
+        const hand = moved ?? pawn;
+        s.held = true;
+        s.from = undefined;
+        if (pawn) {
+          left.splice(left.indexOf(pawn), 1);
+          s.mesh.position.copy(goal);
+          s.mesh.visible = false;
+          this.settle.push(() => {
+            this.scene.remove(pawn.mesh);
+            s.mesh.visible = !this.hideMen;
+          });
+        }
+        if (hand) carries.push(this.carry(hand.mesh, goal, m.role === 'n' || Math.abs(hand.square - m.square) === 2 ? 2 : 0));
+        this.settle.push(() => {
+          s.held = false;
+          s.mesh.position.copy(goal);
+        });
+      } else if (moved && isMove) {
         const held = this.dragged?.square === moved.square || moved.mesh.position.y > 0.2;
         s.from = moved.mesh.position.clone();
         s.start = now - (held ? MOVE_MS * 0.6 : 0);
@@ -288,10 +368,112 @@ export class View3D {
     }
     for (const s of left) this.scene.remove(s.mesh);
     this.men = next;
-    for (const s of next) s.mesh.visible = !hidden;
+    for (const s of [...next, ...this.taken]) if (!s.held) s.mesh.visible = !hidden;
     this.dragged = null;
+    if (carries.length) {
+      this.player!.play(carries, () => this.finishMove(true));
+      if (men.length < before) this.settle.push(() => this.player?.react('gotOne'));
+    } else if (rival && isMove) {
+      const to = coming[0].square;
+      this.player!.follow(new THREE.Vector3(placeOf(to)[0], 0.4, placeOf(to)[1]));
+      if (men.length < before && coming[0].color !== rival.color) this.player!.react('hit');
+    }
     this.menStale = true;
     this.changed();
+  }
+
+  /** Everything of a move made by hand is where it belongs, whether the hand was done or not. */
+  private finishMove(done = false) {
+    if (!done) this.player?.stopCarrying();
+    const todo = this.settle;
+    this.settle = [];
+    for (const f of todo) f();
+    if (todo.length) this.changed();
+  }
+
+  private carry(mesh: THREE.Mesh, to: THREE.Vector3, lift: number): Carry {
+    const from = mesh.position.clone();
+    const box = mesh.geometry.boundingBox ?? (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox!);
+    const way = Math.hypot(to.x - from.x, to.z - from.z);
+    return { from, to, hold: box.max.y * 0.8, lift: lift || Math.min(1.3, 0.35 + way * 0.16), at: (p) => mesh.position.copy(p ?? to) };
+  }
+
+  /** A man is taken: it goes beside the board, to the right of the one who took it. */
+  private setAside(s: Standing, carries: Carry[] | null, now: number) {
+    const dir = s.color === 'b' ? 1 : -1;
+    const n = this.taken.filter((t) => t.color === s.color).length;
+    const goal = new THREE.Vector3(dir * (5.35 + Math.floor(n / 8) * 0.85), -0.52, dir * (3.3 - (n % 8) * 0.86));
+    s.aside = goal;
+    this.taken.push(s);
+    if (carries) {
+      s.held = true;
+      s.from = undefined;
+      carries.push(this.carry(s.mesh, goal, 2.3));
+      this.settle.push(() => {
+        s.held = false;
+        s.mesh.position.copy(goal);
+      });
+    } else Object.assign(s, { from: s.mesh.position.clone(), start: now, hop: 1.5 });
+  }
+
+  /** Somebody sits across the board, or nobody does. */
+  setRival(r: Rival3D | null) {
+    const was = this.rival;
+    this.rival = r;
+    if (!was !== !r) this.turn = { around: 0, up: r ? UP_FACING : UP, zoom: 1 };
+    if (!r || was?.id !== r.id) {
+      this.finishMove();
+      if (this.player) {
+        this.scene.remove(this.player.mesh);
+        this.player.dispose();
+        this.player = null;
+        this.look.uRods.value = 0;
+      }
+    }
+    if (!r || was?.round !== r.round) {
+      for (const s of this.taken) this.scene.remove(s.mesh);
+      this.taken = [];
+      this.menStale = true;
+    }
+    if (!r) return this.changed();
+    if (!this.player) {
+      void sculpted(r.id, isSmall() ? 1.5 : 1).then((g) => {
+        const now = this.rival;
+        if (this.gone || this.player || now?.id !== r.id) return;
+        const p = new Player(r.id, g, this.skin);
+        this.player = p;
+        p.still = this.still;
+        p.hurry = now.hurry ? 0.6 : 1;
+        p.sit(now.color === 'b' ? 1 : -1);
+        this.scene.add(p.mesh);
+        // Whoever comes to a game that is over knows how it went.
+        if (now.ended) p.end(now.ended);
+        else p.greet();
+        if (now.thinking) p.think(true);
+        this.changed();
+      });
+      return this.changed();
+    }
+    const p = this.player;
+    p.hurry = r.hurry ? 0.6 : 1;
+    if (was?.color !== r.color) {
+      this.finishMove();
+      p.sit(r.color === 'b' ? 1 : -1);
+      this.changed();
+    }
+    if (was?.round !== r.round) {
+      this.finishMove();
+      p.greet();
+    }
+    p.think(r.thinking);
+  }
+
+  /** What happened on the board, once the men are on their way. */
+  tellRival(what: { check: Color | null; ended: Ended | null }) {
+    const [p, r] = [this.player, this.rival];
+    if (!p || !r) return;
+    if (what.ended) p.end(what.ended);
+    else if (what.check) p.react(what.check === r.color ? 'check' : 'givesCheck');
   }
 
   setSquares(tints: (Tint | null)[], dots: number[]) {
@@ -389,7 +571,7 @@ export class View3D {
   }
 
   resetCamera() {
-    this.turn = { around: 0, up: 0.58, zoom: 1 };
+    this.turn = { around: 0, up: this.rival ? UP_FACING : UP, zoom: 1 };
     this.changed();
   }
 
@@ -405,19 +587,34 @@ export class View3D {
     const above = new THREE.Vector3().crossVectors(dir, right);
     let need = 0;
     for (const c of corners) need = Math.max(need, Math.abs(c.dot(right)) / (tan * 0.985) + c.dot(dir));
+    // The board sits low in the picture, so that more of the place is seen over it.
+    let low = 1;
+    const sink = (far: number) => {
+      low = 1;
+      for (const c of corners) low = Math.min(low, c.dot(above) / ((far - c.dot(dir)) * tan));
+    };
+    sink(need);
+    const p = this.player;
+    if (p && this.rival) {
+      // Whoever walks around to the other side does not want to look into a neck.
+      const there = this.rival.color === 'b' ? -1 : 1;
+      p.mesh.visible = dir.z * there < 0.35;
+      // Far enough that the face is in the picture.
+      const top = new THREE.Vector3(0, HEAD[this.rival.id] * SIZE, there * (SEAT - 1.4));
+      if (p.mesh.visible) for (let i = 0; i < 40 && top.dot(above) / ((need - top.dot(dir)) * tan) - 0.985 - low > 0.99; i++) sink((need *= 1.015));
+    }
     this.distance = need / zoom;
+    sink(this.distance);
     cam.position.copy(dir).multiplyScalar(this.distance);
     cam.up.copy(above);
     cam.lookAt(0, 0, 0);
     cam.aspect = 1;
     cam.updateProjectionMatrix();
-    // The board sits low in the picture, so that more of the place is seen over it.
-    let low = 1;
-    for (const c of corners) low = Math.min(low, c.dot(above) / ((this.distance - c.dot(dir)) * tan));
     const shift = zoom >= 1 ? -0.985 - low : 0;
     cam.projectionMatrix.elements[9] = -shift;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     cam.updateMatrixWorld(true);
+    p?.see(cam.position);
   }
 
   resize(css: number) {
@@ -489,7 +686,7 @@ export class View3D {
   /** All the men as one mesh, for the ray tracer. */
   private gather(): THREE.BufferGeometry | null {
     if (this.hideMen || !this.men.length) return null;
-    const parts = this.men.map((s) => ({ g: s.mesh.geometry, p: placeOf(s.square) }));
+    const parts = [...this.men, ...this.taken].map((s) => ({ g: s.mesh.geometry, p: s.aside ? s.aside.toArray() : [placeOf(s.square)[0], 0, placeOf(s.square)[1]] }));
     const n = parts.reduce((k, x) => k + x.g.getAttribute('position').count, 0);
     const [pos, nor, mat] = [new Float32Array(n * 3), new Float32Array(n * 3), new Float32Array(n)];
     let o = 0;
@@ -497,8 +694,8 @@ export class View3D {
       const src = g.getAttribute('position').array;
       for (let i = 0; i < src.length; i += 3) {
         pos[o * 3 + i] = src[i] + p[0];
-        pos[o * 3 + i + 1] = src[i + 1];
-        pos[o * 3 + i + 2] = src[i + 2] + p[1];
+        pos[o * 3 + i + 1] = src[i + 1] + p[1];
+        pos[o * 3 + i + 2] = src[i + 2] + p[2];
       }
       nor.set(g.getAttribute('normal').array, o * 3);
       mat.set(g.getAttribute('mat').array, o);
@@ -514,9 +711,13 @@ export class View3D {
   /** Puts every man where it is now; true while one is on its way. */
   private walk(now: number): boolean {
     let busy = false;
-    for (const s of this.men) {
-      const [x, z] = placeOf(s.square);
-      if (this.dragged?.square === s.square) {
+    for (const s of [...this.men, ...this.taken]) {
+      if (s.held) {
+        busy = true;
+        continue;
+      }
+      const [x, y, z] = s.aside ? s.aside.toArray() : [placeOf(s.square)[0], 0, placeOf(s.square)[1]];
+      if (!s.aside && this.dragged?.square === s.square) {
         s.mesh.position.copy(this.dragged.at);
         busy = true;
         continue;
@@ -524,12 +725,12 @@ export class View3D {
       if (s.from && s.start !== undefined) {
         const t = Math.min(1, (now - s.start) / MOVE_MS);
         const e = t * t * (3 - 2 * t);
-        s.mesh.position.set(s.from.x + (x - s.from.x) * e, s.from.y * (1 - e) + Math.sin(Math.PI * e) * (s.hop ?? 0), s.from.z + (z - s.from.z) * e);
+        s.mesh.position.set(s.from.x + (x - s.from.x) * e, s.from.y + (y - s.from.y) * e + Math.sin(Math.PI * e) * (s.hop ?? 0), s.from.z + (z - s.from.z) * e);
         if (t < 1) busy = true;
         else s.from = undefined;
         continue;
       }
-      s.mesh.position.set(x, 0, z);
+      s.mesh.position.set(x, y, z);
     }
     return busy;
   }
@@ -539,10 +740,13 @@ export class View3D {
     this.frame = requestAnimationFrame(this.loop);
     if (!this.size || !this.options || this.canvas.offsetParent === null) return;
     const now = performance.now();
-    const moving = this.men.some((s) => s.from) || !!this.dragged;
+    const moving = this.men.some((s) => s.from || s.held) || this.taken.some((s) => s.from || s.held) || !!this.dragged;
+    // Somebody who only sits and looks does not need every frame.
+    const p = this.player;
+    const lives = !!p && p.mesh.visible && now - this.lived >= (moving || p.moving ? 0 : this.still ? 200 : 30);
     const t = this.tracer;
     const tracing = !!t && this.tracerReady && !moving && t.count < ENOUGH;
-    if (!this.dirty && !moving && !tracing) return;
+    if (!this.dirty && !moving && !tracing && !lives) return;
     const shown = t?.count ?? 0;
     const fresh = this.dirty || moving;
     if (this.dirty) this.aim();
@@ -552,6 +756,16 @@ export class View3D {
       this.menStale = true;
     } else if (this.dirty) this.walk(now);
     this.dirty = false;
+    if (p && (lives || fresh)) {
+      this.lived = now;
+      p.update(now / 1000);
+      this.look.uRods.value = p.mesh.visible ? RODS : 0;
+      p.rods().forEach((rod, i) => {
+        this.look.uRodA.value[i].set(rod.a.x, rod.a.y, rod.a.z, rod.r);
+        this.look.uRodB.value[i].set(rod.b.x, rod.b.y, rod.b.z, 0);
+      });
+    }
+    if (fresh) this.stand();
 
     if (t && tracing) {
       if (this.menStale) {
@@ -560,21 +774,67 @@ export class View3D {
       }
       if (t.step(this.camera, this.distance)) this.onProgress?.(t.count / ENOUGH);
       // On a slow machine it draws fewer points, so that a picture still comes about.
-      if (t.slices >= 16 && this.share > 0.4) {
+      // Somebody drawn anew over every slice makes each take longer; that is no reason for a coarser picture.
+      if (t.slices >= (this.player ? 48 : 16) && this.share > 0.4) {
         this.share *= 0.7;
         t.slices = 8;
         this.fitTracer();
       }
     }
-    if (tracing && t!.count === shown && !fresh) return;
+    if (tracing && t!.count === shown && !fresh && !lives) return;
     const alpha = t && this.tracerReady && !moving ? THREE.MathUtils.smoothstep(t.count, 3, 40) : 0;
     const r = this.renderer;
     r.setRenderTarget(null);
     r.clear();
     if (alpha < 1) r.render(this.scene, this.camera);
-    if (alpha > 0) t!.draw(alpha);
+    if (alpha > 0) {
+      t!.draw(alpha);
+      if (p?.mesh.visible) this.drawLiving(p, alpha);
+    }
     r.render(this.over, this.camera);
   };
+
+  /** Tells the materials where the men are, for the light they take from each other. */
+  private stand() {
+    let n = 0;
+    if (!this.hideMen) {
+      for (const s of [...this.men, ...this.taken]) {
+        if (n === 32) break;
+        const g = s.mesh.geometry;
+        if (!g.boundingBox) g.computeBoundingBox();
+        const at = s.mesh.position;
+        this.look.uStand.value[n++].set(at.x, at.y, at.z, g.boundingBox!.max.y);
+      }
+    }
+    this.look.uStands.value = n;
+  }
+
+  /**
+   * The ray-traced picture has nobody in it, as it only grows while nothing
+   * moves. The person is drawn over it, behind what is in front of them, and
+   * their shadow with them.
+   */
+  private drawLiving(p: Player, alpha: number) {
+    const r = this.renderer;
+    const things = [this.scenery, ...this.men.map((m) => m.mesh), ...this.taken.map((m) => m.mesh)].filter((m): m is THREE.Mesh => !!m);
+    const draw = (m: THREE.Material) => {
+      for (const x of things) x.material = m;
+      r.render(this.scene, this.camera);
+    };
+    this.dome.visible = false;
+    r.clearDepth();
+    // First only how far things are, and then the person among them.
+    p.mesh.renderOrder = 1;
+    draw(this.inFront);
+    this.shade.uniforms.uAlpha.value = alpha;
+    this.shade.uniforms.uTo.value.copy(this.sun.position).normalize();
+    p.mesh.visible = false;
+    r.shadowMap.autoUpdate = false;
+    draw(this.shade);
+    r.shadowMap.autoUpdate = true;
+    for (const x of things) x.material = this.material;
+    p.mesh.visible = this.dome.visible = true;
+  }
 
   dispose() {
     this.gone = true;
@@ -584,7 +844,8 @@ export class View3D {
     this.env?.dispose();
     this.scenery?.geometry.dispose();
     for (const g of this.shapes.values()) g.dispose();
-    this.material.dispose();
+    this.player?.dispose();
+    for (const m of [this.material, this.skin, this.inFront, this.shade]) m.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }

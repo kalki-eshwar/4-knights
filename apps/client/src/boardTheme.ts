@@ -5,7 +5,8 @@
 import { useSyncExternalStore } from 'react';
 import { isMobile } from './api';
 import type { PlaceId } from './board3d/places';
-import type { MenId } from './board3d/view';
+import type { PersonId } from './board3d/people';
+import type { MenId } from './board3d/materials';
 import { storageGet, storageSet } from './chess';
 import { DEFAULT_PIECE_SET, PIECE_SETS, applyPieceImages, usablePieceSet } from './pieceSets';
 
@@ -57,12 +58,22 @@ export interface BoardPrefs {
   men: MenId;
   /** The 3D picture is ray traced while nothing moves. */
   rays: boolean;
+  /** Who sits across the 3D board in a game against the engine. */
+  rival: RivalId | 'none';
 }
+
+export type RivalId = PersonId;
+export const RIVALS: { id: RivalId; name: string; about: string }[] = [
+  { id: 'turk', name: 'Mechanical Turk', about: 'The chess machine of 1770, clockwork and all' },
+  { id: 'kofi', name: 'Grandpa Kofi', about: 'Has played under the same tree for fifty years' },
+  { id: 'arjun', name: 'Arjun', about: 'Quick hands, and he enjoys a good move, yours too' },
+  { id: 'betty', name: 'Grandma Betty', about: 'Bakes on Sundays and takes your pawns on Mondays' },
+];
 
 export const PLACE_IDS: PlaceId[] = ['park', 'library', 'beach', 'roof', 'lake'];
 export const MEN_IDS: MenId[] = ['wood', 'marble', 'metal'];
 
-const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET, blindfold: false, view: '2d', place: 'park', men: 'wood', rays: !isMobile };
+const DEFAULT_PREFS: BoardPrefs = { theme: 'slate', coords: true, pieces: DEFAULT_PIECE_SET, blindfold: false, view: '2d', place: 'park', men: 'wood', rays: !isMobile, rival: 'turk' };
 
 const listeners = new Set<() => void>();
 let applied: BoardPrefs | null = null;
@@ -92,6 +103,7 @@ export function loadBoardPrefs(): BoardPrefs {
     place: PLACE_IDS.find((x) => x === p.place) ?? DEFAULT_PREFS.place,
     men: MEN_IDS.find((x) => x === p.men) ?? DEFAULT_PREFS.men,
     rays: typeof p.rays === 'boolean' ? p.rays : DEFAULT_PREFS.rays,
+    rival: p.rival === 'none' ? 'none' : (RIVALS.find((x) => x.id === p.rival)?.id ?? DEFAULT_PREFS.rival),
   };
 }
 

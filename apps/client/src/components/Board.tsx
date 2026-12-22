@@ -9,7 +9,7 @@ import { toggleShape, type Shape, type ShapeColor } from '../annotations';
 import type { Color, Legal } from '../types';
 import { useBoardPrefs } from '../boardTheme';
 import { useStage } from '../board3d/stage';
-import type { View3D } from '../board3d/view';
+import type { Rival3D, View3D } from '../board3d/view';
 import type { Tint } from '../board3d/materials';
 
 /** The colours of the marks on the 3D board: red, green, blue and how strong. */
@@ -50,6 +50,8 @@ interface Props {
   draw?: ShapeColor | null;
   /** Hide the pieces (blindfold play and training). */
   blindfold?: boolean;
+  /** The engine is the opponent here: on the 3D board somebody sits there and plays its moves. */
+  rival?: Omit<Rival3D, 'id'> | null;
 }
 
 /** When a pointer last went down anywhere in the app (see `onClick`). */
@@ -81,7 +83,7 @@ interface Drag {
   wasSelected: boolean;
 }
 
-export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null, blindfold = false }: Props) {
+export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null, blindfold = false, rival = null }: Props) {
   const boardRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(480);
   const [selected, setSelected] = useState<string | null>(null);
@@ -477,6 +479,8 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
             prefs={prefs}
             size={size}
             handle={view}
+            rival={rival && prefs.rival !== 'none' ? { ...rival, id: prefs.rival } : null}
+            check={checkSquare ? (pieces[parseIndex(checkSquare)]?.color ?? null) : null}
           />
       )}
       {!solid && display.map((index, i) => {

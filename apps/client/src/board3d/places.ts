@@ -83,7 +83,7 @@ function tree(b: Builder, x: number, z: number, h: number, bark: number, leaf: n
     const [c, r] = heads[Math.floor(rnd() * heads.length)];
     const d = V(rnd() - 0.5, rnd() - 0.42, rnd() - 0.5).normalize();
     const p = c.clone().addScaledVector(d, r * (0.62 + 0.42 * rnd()));
-    const s = h * (0.014 + rnd() * 0.012);
+    const s = h * (0.009 + rnd() * 0.008);
     const u = V(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
     const v = u.clone().cross(d).normalize();
     b.leaf(p, u.multiplyScalar(s * 1.5), v.multiplyScalar(s * 0.8), d.clone().lerp(V(0, 1, 0), 0.25).normalize(), leaf);
@@ -124,9 +124,9 @@ function roundTable(b: Builder, r: number, top: number, leg: number) {
 
 function chair(b: Builder, z: number, seat: number, frame: number) {
   const s = Math.sign(z);
-  b.box(5, 0.4, 4.6, 0, -5.2, z, seat);
+  b.box(5, 0.4, 4.6, 0, -4.8, z, seat);
   for (const x of [-2.2, 2.2]) {
-    b.post(V(x, G, z - s * 2), V(x, -5.2, z - s * 2), 0.17, 0.2, frame);
+    b.post(V(x, G, z - s * 2), V(x, -4.8, z - s * 2), 0.17, 0.2, frame);
     b.post(V(x, G, z + s * 2.2), V(x, 0.4, z + s * 2.9), 0.17, 0.2, frame);
   }
   for (const y of [-3.2, -1.7, -0.2]) b.box(4.4, 0.75, 0.22, 0, y, z + s * (2.55 + (y + 5) * 0.06), frame);
@@ -174,11 +174,11 @@ const park: Place = {
     walk.computeVertexNormals();
     b.add(walk, path);
     roundTable(b, 7.6, stone, stone);
-    for (const z of [-10.5, 10.5]) b.turned([[2, G], [2, G + 0.3], [1.5, G + 0.6], [1.4, G + 3.8], [2.4, G + 4.3], [2.5, G + 4.9], [2.3, G + 5.1], [0, G + 5.1]], stone, 0, 0, z, 32);
+    for (const z of [-9.6, 9.6]) b.turned([[2, G], [2, G + 0.3], [1.5, G + 0.6], [1.4, G + 3.8], [2.4, G + 4.3], [2.5, G + 4.9], [2.3, G + 5.1], [0, G + 5.1]], stone, 0, 0, z, 32);
     bench(b, -11, -32, 0.16, wood, iron);
     bench(b, 24, -34, -0.22, wood, iron);
     const spots: [number, number, number][] = [[-30, -48, 34], [14, -43, 40], [34, -52, 36], [-58, -66, 44], [62, -70, 46], [-14, -88, 48], [30, -95, 50], [-46, 12, 34], [48, 6, 36], [-30, 52, 36], [28, 56, 38], [0, 74, 42], [-80, -20, 44], [84, -26, 44]];
-    spots.forEach(([x, z, h], i) => tree(b, x, z, h, bark, i % 4 === 1 ? light : leaf, rnd, i < 3 ? 2600 : 1300));
+    spots.forEach(([x, z, h], i) => tree(b, x, z, h, bark, i % 4 === 1 ? light : leaf, rnd, i < 3 ? 5600 : 2300));
     for (let i = 0; i < 22; i++) {
       const [x, z] = [(rnd() - 0.5) * 120, -40 - rnd() * 10];
       const r = 2 + rnd() * 2;
@@ -256,9 +256,9 @@ const library: Place = {
     shelf(34, 0, -Math.PI / 2, 62);
     shelf(0, 34, Math.PI, 66);
     // The table, with its lamp.
-    b.box(26, 0.55, 17, 0, -0.82, 0, table);
-    b.box(23.5, 1.5, 14.5, 0, -1.8, 0, table);
-    for (const x of [-11.4, 11.4]) for (const z of [-6.9, 6.9]) b.turned([[0.5, G], [0.65, G + 0.6], [0.45, G + 1.2], [0.75, G + 5], [0.6, G + 7], [0.8, G + 8]], table, x, 0, z, 20);
+    b.box(26, 0.55, 15.4, 0, -0.82, 0, table);
+    b.box(23.5, 1.5, 13, 0, -1.8, 0, table);
+    for (const x of [-11.4, 11.4]) for (const z of [-6.2, 6.2]) b.turned([[0.5, G], [0.65, G + 0.6], [0.45, G + 1.2], [0.75, G + 5], [0.6, G + 7], [0.8, G + 8]], table, x, 0, z, 20);
     b.turned([[1.35, -0.54], [1.35, -0.4], [0.5, -0.2], [0.2, 0.2], [0.17, 4.4], [0.3, 4.6], [0, 4.7]], brass, 9.6, 0, -4.8, 28);
     b.turned([[2.1, 4.2], [2.0, 4.7], [1.2, 5.6], [0.5, 5.9], [0, 5.95]], shade, 9.6, 0, -4.8, 36);
     b.add(new THREE.SphereGeometry(0.55, 16, 12), bulb, at(9.6, 4.35, -4.8));
@@ -266,8 +266,8 @@ const library: Place = {
     b.post(V(5, 24, -6), V(5, 17, -6), 0.08, 0.08, brass);
     b.turned([[3.4, 15.2], [2.6, 16.4], [0.6, 17.2], [0, 17.2]], shade, 5, 0, -6, 40);
     b.add(new THREE.SphereGeometry(0.8, 16, 12), bulb, at(5, 15.9, -6));
-    chair(b, -13, leather, dark);
-    chair(b, 13, leather, dark);
+    chair(b, -9.9, leather, dark);
+    chair(b, 9.9, leather, dark);
     // Some books lying about.
     const rnd = dice(5);
     for (let i = 0; i < 4; i++) b.box(2.9 - i * 0.15, 0.42, 2.1, -9.8, -0.33 + i * 0.42, -4.6, [leather, shade, dark, rug][i], rnd() * 0.5);
@@ -299,6 +299,7 @@ const beach: Place = {
     b.add(new THREE.PlaneGeometry(60, 3, 40, 1).rotateX(-Math.PI / 2), white, at(-500, G - 1.55, -31));
     b.box(17, 0.45, 13.5, 0, -0.76, 0, deck);
     for (const x of [-6.8, 6.8]) for (const z of [-5, 5]) b.box(0.8, 9.2, 0.8, x, G + 4.5, z, deck);
+    for (const z of [-9.9, 10.9]) chair(b, z, deck, deck);
     const palm = (x: number, z: number, h: number, lean: number) => {
       let p = V(x, G - 0.5, z);
       for (let i = 0; i < 9; i++) {
@@ -369,8 +370,8 @@ const roof: Place = {
     }
     b.box(1500, 1, 1500, 0, -111, 0, iron);
     roundTable(b, 7.4, table, iron);
-    chair(b, -12.5, cloth, iron);
-    chair(b, 12.5, cloth, iron);
+    chair(b, -9.9, cloth, iron);
+    chair(b, 9.9, cloth, iron);
     // The lamp on its post, and lights on strings.
     b.post(V(-16, G, -14), V(-16, 16.5, -14), 0.28, 0.2, iron);
     b.post(V(-16, 16.4, -14), V(-3.5, 15.6, -5.5), 0.16, 0.12, iron);
@@ -429,6 +430,7 @@ const lake: Place = {
     for (const x of [-21, -7, 7, 21]) for (const z of [-14, 4, 22]) b.post(V(x, G - 6, z), V(x, G + (z < 0 || Math.abs(x) > 20 ? 2 : -0.3), z), 0.55, 0.55, bark);
     b.box(17, 0.45, 13.5, 0, -0.76, 0, deck);
     for (const x of [-6.8, 6.8]) for (const z of [-5, 5]) b.box(0.8, 9.2, 0.8, x, G + 4.5, z, deck);
+    for (const z of [-9.9, 10.9]) chair(b, z, deck, deck);
     // The mountains around the water.
     const ridge = (r0: number, r1: number, height: number, mat: number, seed: number, n: number) => {
       const g = new THREE.PlaneGeometry(1, 1, n, 22);

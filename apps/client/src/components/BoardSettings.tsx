@@ -8,6 +8,7 @@ import { readTextFiles } from '../api';
 import { clearCustomPieces, customPieces, loadCustomPieces, PIECE_SETS } from '../pieceSets';
 import { GLYPH } from '../chess';
 import { Icon } from './Icon';
+import { RivalPicker } from './RivalPicker';
 
 const PLACE: Record<BoardPrefs['place'], string> = { park: 'Park', library: 'Library', beach: 'Beach at sunset', roof: 'City roof at night', lake: 'Mountain lake' };
 const MEN: Record<BoardPrefs['men'], string> = { wood: 'Wood', marble: 'Marble', metal: 'Gold and steel' };
@@ -101,6 +102,10 @@ export function BoardSettings({
                 ))}
               </select>
             </label>
+            <div className="setting">
+              <span className="small">Across the board, when you play the engine</span>
+              <RivalPicker prefs={prefs} onChange={onChange} />
+            </div>
             <label className="toggle-row">
               <input type="checkbox" checked={prefs.rays && !noRays} disabled={noRays} onChange={(e) => onChange({ ...prefs, rays: e.target.checked })} />
               Ray tracing: real light, shadows and reflections while nothing moves

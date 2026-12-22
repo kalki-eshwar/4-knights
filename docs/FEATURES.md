@@ -53,6 +53,7 @@ Please correct this page when something here is wrong or gets built.
 | Diagrams inside the notation, training questions, critical positions | **No** | |
 | Read moves aloud, enter moves by voice | **No** | |
 | 3D board | Yes | *Board style → 3D*: in a park, a library, on a beach at sunset, a city roof at night or a mountain lake, with wooden, marble or metal pieces. Ray traced while nothing moves, if you like |
+| Somebody across the board | Yes | *Play → The computer → Across the board*: the Mechanical Turk, Grandpa Kofi, Arjun or Grandma Betty sits at the 3D board, thinks, and plays the engine's moves by hand. Also in the endgame and middlegame training |
 
 ## Engines
 

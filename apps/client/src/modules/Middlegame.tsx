@@ -213,6 +213,7 @@ export function Middlegame({ shell, active }: { shell: Shell; active: boolean })
           onMove={(uci) => void play(uci)}
           lastMove={last ? { from: last.slice(0, 2), to: last.slice(2, 4) } : null}
           checkSquare={position?.fen === fen ? position.check_square : null}
+          rival={{ color: start.side === 'w' ? 'b' : 'w', thinking, ended: null, round: start.fen, live: true, hurry: false }}
         />
       </div>
       <div className="trainer-side">

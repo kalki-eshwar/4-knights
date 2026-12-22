@@ -112,6 +112,7 @@ export function Endgames({ shell, active }: { shell: Shell; active: boolean }) {
           onMove={play}
           lastMove={lastMove ? { from: lastMove.slice(0, 2), to: lastMove.slice(2, 4) } : null}
           checkSquare={position?.check_square ?? null}
+          rival={{ color: player === 'w' ? 'b' : 'w', thinking, ended: !ending ? null : ending.winner === null ? 'drawn' : ending.winner === player ? 'lost' : 'won', round: drill.id, live: true, hurry: false }}
         />
       </div>
       <div className="trainer-side">

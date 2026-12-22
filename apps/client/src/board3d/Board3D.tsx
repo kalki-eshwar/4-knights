@@ -10,7 +10,7 @@ import type { Color } from '../types';
 import type { Tint } from './materials';
 import type { Role } from './shapes';
 import { raysFailed, stageFailed } from './stage';
-import { View3D, type Arrow3D } from './view';
+import { View3D, type Arrow3D, type Rival3D } from './view';
 
 /** The one view, and its canvas, which goes to the board that shows it. */
 let view: View3D | null = null;
@@ -50,9 +50,12 @@ interface Props {
   prefs: BoardPrefs;
   size: number;
   handle: MutableRefObject<View3D | null>;
+  rival: Rival3D | null;
+  /** Whose king is in check. */
+  check: Color | null;
 }
 
-export default function Board3D({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, handle }: Props) {
+export default function Board3D({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, handle, rival, check }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState(0);
 
@@ -83,12 +86,21 @@ export default function Board3D({ pieces, orientation, tints, dots, arrows, hidd
   }, [handle, place, men, rays, coords, theme]);
   useEffect(() => handle.current?.resize(size), [handle, size]);
   useEffect(() => handle.current?.setSide(orientation), [handle, orientation]);
+  // Before the men, as whoever sits there may have to move one of them.
+  const { id = null, color = null, thinking = false, ended = null, round = 0, live = true, hurry = false } = rival ?? {};
+  useEffect(() => {
+    handle.current?.setRival(id && color ? { id, color, thinking, ended, round, live, hurry } : null);
+  }, [handle, id, color, thinking, ended, round, live, hurry]);
   useEffect(() => {
     handle.current?.setMen(
       pieces.flatMap((p, square) => (p ? [{ square, role: p.role as Role, color: p.color }] : [])),
       hidden,
     );
   }, [handle, pieces, hidden]);
+  // And after them, what it means.
+  useEffect(() => {
+    if (live) handle.current?.tellRival({ check, ended });
+  }, [handle, check, ended, live]);
   // Compared by what is in them, so that a new array with the same marks does not start the picture over.
   const marks = JSON.stringify([tints, dots]);
   useEffect(() => handle.current?.setSquares(tints, dots), [handle, marks]); // eslint-disable-line react-hooks/exhaustive-deps

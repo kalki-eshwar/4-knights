@@ -55,8 +55,8 @@ Hit rayHit(vec3 o, vec3 d) {
     if (dot(h.n, d) > 0.) h.n = side > 0. ? normalize(h.n - 1.02 * dot(h.n, d) * d) : -h.n;
   }
   if (uHasMen) {
-    // The men stand in a box over the board; most rays miss it.
-    vec3 inv = 1. / d; vec3 a = (vec3(-4.6, -.01, -4.6) - o) * inv, b = (vec3(4.6, 2.6, 4.6) - o) * inv;
+    // The men stand in a box over the board and beside it; most rays miss it.
+    vec3 inv = 1. / d; vec3 a = (vec3(-7.2, -.55, -4.6) - o) * inv, b = (vec3(7.2, 2.6, 4.6) - o) * inv;
     vec3 lo = min(a, b), hi = max(a, b);
     float t0 = max(max(lo.x, lo.y), lo.z), t1 = min(min(hi.x, hi.y), hi.z);
     if (t1 > max(t0, 0.) && t0 < h.t && bvhIntersectFirstHit(uMen, o, d, f, fn, bc, side, t) && t < h.t) {

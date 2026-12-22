@@ -210,12 +210,26 @@ function headField(u: number, v: number, z: number): number {
   return f;
 }
 
-/** The surface where `f` is zero, as triangles (surface nets). */
-function surface(f: (x: number, y: number, z: number) => number, lo: number[], hi: number[], step: number): THREE.BufferGeometry {
+/**
+ * The surface where `f` is zero, as triangles (surface nets). With `honest`,
+ * `f` is about as large as the way to the surface, so what is far from it is
+ * looked at once for many places.
+ */
+export function surface(f: (x: number, y: number, z: number) => number, lo: number[], hi: number[], step: number, honest = false): THREE.BufferGeometry {
   const n = [0, 1, 2].map((i) => Math.ceil((hi[i] - lo[i]) / step) + 1);
   const at = (i: number, j: number, k: number) => i + n[0] * (j + n[1] * k);
   const val = new Float32Array(n[0] * n[1] * n[2]);
-  for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) val[at(i, j, k)] = f(lo[0] + i * step, lo[1] + j * step, lo[2] + k * step);
+  const block = honest ? 5 : 1;
+  const mid = ((block - 1) / 2) * step;
+  for (let k = 0; k < n[2]; k += block) {
+    for (let j = 0; j < n[1]; j += block) {
+      for (let i = 0; i < n[0]; i += block) {
+        const far = honest ? f(lo[0] + i * step + mid, lo[1] + j * step + mid, lo[2] + k * step + mid) : 0;
+        const skip = honest && Math.abs(far) > mid * 1.75 * 1.5 + step;
+        for (let c = k; c < Math.min(n[2], k + block); c++) for (let b = j; b < Math.min(n[1], j + block); b++) for (let a = i; a < Math.min(n[0], i + block); a++) val[at(a, b, c)] = skip ? far : f(lo[0] + a * step, lo[1] + b * step, lo[2] + c * step);
+      }
+    }
+  }
   const corner = new Int32Array(val.length).fill(-1);
   const pos: number[] = [];
   const idx: number[] = [];

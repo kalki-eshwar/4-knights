@@ -13,6 +13,8 @@ import type { Shell } from '../App';
 import { call } from '../api';
 import { START_FEN, storageGet, storageSet } from '../chess';
 import { Board } from '../components/Board';
+import { RivalPicker } from '../components/RivalPicker';
+import { RIVALS, useBoardPrefs } from '../boardTheme';
 import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
 import { Icon } from '../components/Icon';
 import { MoveList } from '../components/MoveList';
@@ -386,6 +388,10 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const near: Color = game ? (game.mode === 'bot' ? game.player : 'w') : setup.color === 'b' ? 'b' : 'w';
   const orientation: Color = flipped ? (near === 'w' ? 'b' : 'w') : near;
   const live = viewPly === null;
+  const prefs = useBoardPrefs();
+  // Who sits across the 3D board and makes the engine's moves.
+  const across = prefs.view === '3d' ? RIVALS.find((r) => r.id === prefs.rival) : undefined;
+  const winner = game?.ending ? winnerOf(game.ending) : null;
   const myTurn = !!game && !game.ending && live && (game.mode === 'local' || game.position.turn === game.player);
   const position = game?.position ?? preview;
   const shownMove = game && shownPly > 0 ? game.moves[shownPly - 1] : null;
@@ -393,7 +399,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const tc = CLOCKS.find((c) => c.id === (game?.clockId ?? setup.clock)) ?? CLOCKS[0];
 
   const side = (c: Color): PlayerSide => {
-    const engineName = `${shell.info?.engine ?? 'Engine'} · ${levelName(game?.level ?? setup.level)}`;
+    const engineName = `${across?.name ?? shell.info?.engine ?? 'Engine'} · ${levelName(game?.level ?? setup.level)}`;
     const name = !game || game.mode === 'local' ? colorName(c) : c === game.player ? 'You' : engineName;
     return {
       color: c,
@@ -590,6 +596,10 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
             <span className="muted small">{levelName(setup.level)}</span>
           </div>
           <div className="setting">
+            <span className="setting-label">Across the board</span>
+            <RivalPicker prefs={prefs} onChange={shell.setBoardPrefs} />
+          </div>
+          <div className="setting">
             <span className="setting-label">Handicap</span>
             <div className="chips">
               {ODDS.map((o) => (
@@ -692,6 +702,21 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
             onMove={userMove}
             lastMove={shownMove ? { from: shownMove.uci.slice(0, 2), to: shownMove.uci.slice(2, 4) } : null}
             checkSquare={live ? position?.check_square : null}
+            rival={
+              game?.mode === 'bot'
+                ? {
+                    color: game.player === 'w' ? 'b' : 'w',
+                    thinking: thinking && live,
+                    ended: !game.ending || game.ending.termination === 'aborted' ? null : winner === null ? 'drawn' : winner === game.player ? 'lost' : 'won',
+                    round: game.round,
+                    live,
+                    hurry: game.hasClock && tc.base <= 180,
+                  }
+                : !game && setup.mode === 'bot'
+                  ? // Whoever is chosen takes the seat at once.
+                    { color: near === 'w' ? 'b' : 'w', thinking: false, ended: null, round: 'setup', live: true, hurry: false }
+                  : null
+            }
           />
         }
         top={game ? side(top) : undefined}
