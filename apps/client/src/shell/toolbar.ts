@@ -1,5 +1,5 @@
-// The tools on the bar of each section: a few to begin with, then whichever
-// the user pinned there from the More menu.
+// The tools on the bar of a section's start page: a few to begin with, then
+// whichever the user pinned there from the More menu.
 
 import { useSyncExternalStore } from 'react';
 import { storageGet, storageSet } from '../chess';
@@ -44,6 +44,9 @@ export function togglePin(pins: Pins, id: SectionId, label: string): Pins {
   const now = pins[id] ?? usualTools(id);
   return { ...pins, [id]: now.includes(label) ? now.filter((l) => l !== label) : [...now, label] };
 }
+
+/** The usual tools, for where there is no bar to pin to (phones). */
+export const usualBarOf = (id: SectionId): RibbonItem[] => toolsOf({}, id);
 
 /** The tools on the bar, in order. */
 export function toolsOf(pins: Pins, id: SectionId): RibbonItem[] {

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useFlip } from '../shell/useFlip';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { storageGet, storageSet, turnOf } from '../chess';
@@ -123,6 +124,9 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
   const [lobby, setLobby] = useState<{ seeks: SeekInfo[]; games: LiveGameInfo[]; online: number }>(NO_LOBBY);
   const [challenges, setChallengeList] = useState<ChallengeInfo[]>([]);
   const [game, setGameState] = useState<LiveView | null>(null);
+  const flipped = useFlip(active, game?.id);
+  const { setGameOn } = shell;
+  useEffect(() => setGameOn('online', game !== null), [game !== null, setGameOn]); // eslint-disable-line react-hooks/exhaustive-deps
   const [position, setPosition] = useState<PositionJson | null>(null);
   const [pending, setPending] = useState<{ ply: number; fen: string; uci: string } | null>(null);
   // Each stored field is checked: a partial or old value must not send a
@@ -547,7 +551,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
 
   // ---------- Live game ----------
   if (game) {
-    const orientation: Color = game.you === 'black' ? 'b' : 'w';
+    const orientation: Color = (game.you === 'black') === flipped ? 'w' : 'b';
     const topSide: Side = orientation === 'w' ? 'black' : 'white';
     const bottomSide: Side = other(topSide);
     const turn = colorSide(turnOf(game.fen));

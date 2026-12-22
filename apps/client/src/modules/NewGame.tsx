@@ -20,22 +20,11 @@ export function NewGame({ shell }: { shell: Shell }) {
             <RIcon name={w.icon} size={40} />
             <span>
               <strong>{w.title}</strong>
-              <span className="muted">{w.about}</span>
+              <span className="muted">{w.module === 'play' && shell.now.games.play ? 'Go on with your game, or begin another.' : w.about}</span>
             </span>
           </button>
         ))}
       </div>
-      <p className="muted">
-        Or{' '}
-        <button className="link" onClick={() => shell.go('broadcasts', 'play')}>
-          watch a tournament live
-        </button>
-        , or look at{' '}
-        <button className="link" onClick={() => void shell.openOwnDatabase('mine')}>
-          your own games
-        </button>
-        .
-      </p>
     </div>
   );
 }

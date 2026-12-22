@@ -4,9 +4,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fromMoves } from '../src/shell/gametree';
-import { SECTIONS } from '../src/shell/sections';
+import { SECTIONS, sectionOf } from '../src/shell/sections';
 import { asksForTab, backFrom, boardToReuse, homeTab, movedTabs, openPlace, restoreTabs, saveTabs, wentBack, type Tab } from '../src/shell/tabs';
-import { cleanPins, togglePin, toolsOf, usualTools } from '../src/shell/toolbar';
+import type { ModuleId } from '../src/shell/modules';
+import { itemsOf, sectionFor, toolsFor, type Now } from '../src/shell/screenTools';
+import { usualBarOf, cleanPins, togglePin, toolsOf, usualTools } from '../src/shell/toolbar';
 import type { MoveJson } from '../src/types';
 
 const board = (id: string, more: Partial<Tab> = {}): Tab => ({ id, kind: 'game', version: 1, line: { startFen: 's', moves: [] }, ...more });
@@ -81,6 +83,60 @@ describe('opening a game', () => {
 
   test('the key that opens a new tab is that of the system', () => {
     assert.deepEqual([asksForTab({ metaKey: true, ctrlKey: false }, true), asksForTab({ metaKey: false, ctrlKey: true }, true), asksForTab({ metaKey: false, ctrlKey: true }, false)], [true, false, true]);
+  });
+});
+
+describe('the tools of a screen', () => {
+  const all: Now = { games: { play: true, lichess: true, online: true }, moves: true, db: true };
+  const none: Now = { games: {}, moves: false, db: false };
+  const labels = (m: ModuleId, now = all) => {
+    const t = toolsFor(m, sectionOf(m), now, usualBarOf);
+    return [...t.bar, ...t.more].map((i) => i.label);
+  };
+
+  test('a game has the tools of that game only', () => {
+    assert.deepEqual(labels('play'), ['New game', 'Flip board', 'Review', 'Copy', 'Save']);
+    assert.deepEqual(labels('play', { ...all, moves: false }), ['New game', 'Flip board', 'Copy']);
+    assert.deepEqual(labels('play', none), []);
+    assert.deepEqual([labels('lichess'), labels('lichess', none), labels('online'), labels('online', none)], [['Flip board'], ['Lichess games'], ['Flip board'], []]);
+  });
+
+  test('a start page offers the rest of its section, not itself', () => {
+    const start = (m: ModuleId, now = all) => toolsFor(m, sectionOf(m), now, usualBarOf).start;
+    assert.deepEqual((['newgame', 'analysis', 'prepare', 'manager'] as const).map((m) => start(m)?.id), ['play', 'analyse', 'prepare', 'database']);
+    assert.equal(start('play'), null);
+    for (const s of SECTIONS) {
+      const listed = itemsOf(start(s.start)!);
+      assert.equal(listed.length, itemsOf(s).length - 1, s.id);
+      assert.equal(listed.some((i) => 'module' in i.target && i.target.module === s.start), false, s.id);
+    }
+  });
+
+  test('what cannot be used now is not shown', () => {
+    assert.deepEqual(labels('manager', none), ['Weekly games', 'Games from the internet']);
+    assert.deepEqual(labels('review', none), ['Board', 'Review']);
+    assert.deepEqual(labels('analysis', none), ['Annotate', 'Paste', 'Copy', 'Play from here']);
+    assert.deepEqual(labels('stats', none), []);
+  });
+
+  test('every named tool exists', () => {
+    // A tool renamed in sections.ts would go missing here without a word.
+    const sizes = { match: 1, review: 4, cloud: 5, trainer: 3, eco: 3, opponent: 4, database: 8, weekly: 4, tactics: 0, broadcasts: 0, engines: 0 } as const;
+    for (const [m, n] of Object.entries(sizes)) assert.equal(labels(m as ModuleId).length, n, m);
+  });
+
+  test('a screen opened from Prepare has the tools for preparing', () => {
+    const from = (s: 'prepare' | 'database') => toolsFor('players', s, all, usualBarOf).bar.map((i) => i.label);
+    assert.deepEqual(from('prepare'), ['Opponent', 'Players', 'Games from the internet', 'Repertoire']);
+    assert.ok(from('database').includes('Clean up'));
+  });
+
+  test('a tool stays in the section that lists it', () => {
+    const find = (id: string, label: string) => itemsOf(SECTIONS.find((s) => s.id === id)!).find((i) => i.label === label)!;
+    assert.equal(sectionFor(find('analyse', 'Engines'), 'analyse'), 'analyse');
+    assert.equal(sectionFor(find('play', 'Engines'), 'play'), 'play');
+    assert.equal(sectionFor(find('analyse', 'Review'), 'play'), 'analyse');
+    assert.equal(sectionFor(find('analyse', 'Save'), 'play'), 'play');
   });
 });
 

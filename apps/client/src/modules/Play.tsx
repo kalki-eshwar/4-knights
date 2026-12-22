@@ -8,6 +8,7 @@
 // flag or an agreed draw into a result. This screen only asks.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFlip } from '../shell/useFlip';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { START_FEN, storageGet, storageSet } from '../chess';
@@ -22,6 +23,8 @@ import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
 
 interface Game {
   id: number;
+  /** Stays the same when a move is taken back, which changes `id`. */
+  round: number;
   mode: Mode;
   player: Color;
   level: number;
@@ -258,6 +261,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     rootRef.current?.closest('.module')?.scrollTo({ top: 0 });
     setGame({
       id: ++gameCounter,
+      round: gameCounter,
       mode: setup.mode,
       player,
       level: setup.level,
@@ -290,6 +294,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     rootRef.current?.closest('.module')?.scrollTo({ top: 0 });
     setGame({
       id: ++gameCounter,
+      round: gameCounter,
       mode: 'bot',
       player,
       level: setup.level,
@@ -377,7 +382,9 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
 
   const levels = shell.info?.bot_levels ?? [];
   const levelName = (n: number) => levels.find((l) => l.level === n)?.name ?? `Level ${n}`;
-  const orientation: Color = game ? (game.mode === 'bot' ? game.player : 'w') : setup.color === 'b' ? 'b' : 'w';
+  const flipped = useFlip(active, game?.round);
+  const near: Color = game ? (game.mode === 'bot' ? game.player : 'w') : setup.color === 'b' ? 'b' : 'w';
+  const orientation: Color = flipped ? (near === 'w' ? 'b' : 'w') : near;
   const live = viewPly === null;
   const myTurn = !!game && !game.ending && live && (game.mode === 'local' || game.position.turn === game.player);
   const position = game?.position ?? preview;
@@ -402,6 +409,20 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   // The copy and save tools work on the game being played.
   const publishLine = shell.setBoardLine;
   const publishFen = shell.setBoardFen;
+  const { setGameOn } = shell;
+  useEffect(() => setGameOn('play', hasGame), [hasGame, setGameOn]);
+  // "New game" on the bar.
+  useEffect(() => {
+    if (!active) return;
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; handled: boolean }>).detail;
+      if (d.id !== 'play.new') return;
+      d.handled = true;
+      setShowSetup(true);
+    };
+    window.addEventListener('sq-action', on);
+    return () => window.removeEventListener('sq-action', on);
+  }, [active]);
   const playedMoves = game?.moves;
   const playedStart = game?.startFen;
   const playedFen = game?.position.fen;

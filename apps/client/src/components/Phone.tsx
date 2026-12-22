@@ -4,7 +4,9 @@
 
 import type { ModuleId, Shell } from '../App';
 import { runTarget } from '../shell/run';
-import { SECTIONS, type SectionId } from '../shell/sections';
+import { anyTools, sectionFor, toolsFor } from '../shell/screenTools';
+import { usualBarOf } from '../shell/toolbar';
+import { SECTIONS, type RibbonGroup, type SectionId } from '../shell/sections';
 import { RIcon, SectionMark } from './Art';
 import { Logo } from './Logo';
 
@@ -26,8 +28,8 @@ export function PhoneBar({
       {sec ? <SectionMark id={sec.id} size={30} /> : <Logo size={30} />}
       <h1>{title}</h1>
       <div className="phonebar-spacer" />
-      {sec && (
-        <button className="phone-tool" onClick={onTools} aria-label={`${sec.label} tools`}>
+      {sec && anyTools(toolsFor(module, section, shell.now, usualBarOf)) && (
+        <button className="phone-tool" onClick={onTools} aria-label="Tools">
           <RIcon name="menu" size={22} />
           <span>Tools</span>
         </button>
@@ -72,7 +74,7 @@ export function PhoneTabs({
         </button>
       ))}
       {/* A phone held sideways has no app bar: the tools and settings sit in the rail. */}
-      <button className="nav-item rail-only" onClick={onTools} disabled={!section}>
+      <button className="nav-item rail-only" onClick={onTools} disabled={!section || !anyTools(toolsFor(module, section, shell.now, usualBarOf))}>
         <RIcon name="menu" size={24} />
         <span>Tools</span>
       </button>
@@ -97,6 +99,9 @@ export function ToolsSheet({
 }) {
   const sec = SECTIONS.find((s) => s.id === section);
   if (!sec) return null;
+  // Everything on a section's start page; elsewhere what applies to the screen.
+  const { start, bar, more } = toolsFor(module, section, shell.now, usualBarOf);
+  const groups: RibbonGroup[] = start ? start.groups : [{ label: 'On this screen', items: [...bar, ...more] }];
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" role="dialog" aria-label={`${sec.label} tools`} onClick={(e) => e.stopPropagation()}>
@@ -109,7 +114,7 @@ export function ToolsSheet({
           </div>
         </div>
         <div className="sheet-body">
-          {sec.groups.map((g) => (
+          {groups.map((g) => (
             <div key={g.label}>
               <div className="sheet-group">{g.label}</div>
               {g.items.flatMap((it) => it.menu ?? [it]).map((item) => {
@@ -121,7 +126,7 @@ export function ToolsSheet({
                     className={`sheet-row ${current ? 'active' : ''}`}
                     onClick={() => {
                       onClose();
-                      runTarget(shell, item.target, sec.id);
+                      runTarget(shell, item.target, sectionFor(item, sec.id));
                     }}
                   >
                     <RIcon name={item.icon} size={28} />
@@ -134,6 +139,24 @@ export function ToolsSheet({
               })}
             </div>
           ))}
+          {!start && (
+            <div>
+              <div className="sheet-group">Something else</div>
+              <button
+                className="sheet-row"
+                onClick={() => {
+                  onClose();
+                  shell.go(sec.start, sec.id);
+                }}
+              >
+                <SectionMark id={sec.id} size={28} />
+                <span className="sheet-row-text">
+                  <strong>Everything in {sec.label}</strong>
+                  <span className="muted small">Go to its start page</span>
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

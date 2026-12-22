@@ -6,6 +6,7 @@
 // kept in a database called Lichess unless that is turned off in Settings.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useFlip } from '../shell/useFlip';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { RIcon } from '../components/Art';
@@ -49,7 +50,7 @@ import type { Color, ImportReport, MoveJson, PlayResult, PositionJson } from '..
 
 type Tab = 'play' | 'games';
 
-export function Lichess({ shell }: { shell: Shell }) {
+export function Lichess({ shell, active }: { shell: Shell; active: boolean }) {
   const [tab, setTab] = useState<Tab>('play');
   const [session, setSession] = useState<{ token: string; account: Account } | null>(null);
   const [checking, setChecking] = useState(() => !!savedToken());
@@ -129,6 +130,7 @@ export function Lichess({ shell }: { shell: Shell }) {
   return (
     <LichessPlay
       shell={shell}
+      active={active}
       token={session.token}
       account={session.account}
       header={header}
@@ -291,9 +293,15 @@ function useReplay(startFen: string, ucis: string[]) {
   return state;
 }
 
-function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shell; token: string; account: Account; header: ReactNode; onSignOut: () => void }) {
+function LichessPlay({ shell, active, token, account, header, onSignOut }: { shell: Shell; active: boolean; token: string; account: Account; header: ReactNode; onSignOut: () => void }) {
   const me = account.username;
   const [game, setGame] = useState<LiveGame | null>(null);
+  const flipped = useFlip(active, game?.id);
+  const { setGameOn } = shell;
+  useEffect(() => {
+    setGameOn('lichess', game !== null);
+    return () => setGameOn('lichess', false);
+  }, [game !== null, setGameOn]); // eslint-disable-line react-hooks/exhaustive-deps
   const [view, setView] = useState<number | null>(null);
   const [pending, setPending] = useState<{ ply: number; uci: string } | null>(null);
   const [online, setOnline] = useState(false);
@@ -570,7 +578,7 @@ function LichessPlay({ shell, token, account, header, onSignOut }: { shell: Shel
     const shownPly = Math.min(view ?? total, total);
     const live = shownPly === total;
     const over = isOver(game.status);
-    const orientation: Color = game.you === 'b' ? 'b' : 'w';
+    const orientation: Color = (game.you === 'b') === flipped ? 'w' : 'b';
     const shownFen = shownPly === 0 ? game.startFen : replay.moves[shownPly - 1].fen;
     const myTurn =
       live &&

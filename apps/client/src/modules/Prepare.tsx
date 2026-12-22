@@ -42,7 +42,6 @@ export function Prepare({ shell }: { shell: Shell }) {
             ['book', 'Learn an opening from a book', 'Play against the moves the masters chose', () => train('book')],
             ['bolt', 'Guess the move', 'Play through a game and find each move yourself', () => go('replay')],
             ['flag', 'Endgames', 'The technique that wins and saves games', () => go('endgames')],
-            ['users', 'Crowd check', 'See what others found in a position', () => go('crowd')],
           ]}
         />
         <More

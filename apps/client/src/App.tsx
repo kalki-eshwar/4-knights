@@ -50,6 +50,7 @@ import { Settings } from './modules/Settings';
 import { NewGame } from './modules/NewGame';
 import { screenInfo } from './shell/screens';
 import type { ModuleId } from './shell/modules';
+import type { Now } from './shell/screenTools';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
 import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
 import { fetchRound, fetchTour, splitGames } from './shell/broadcasts';
@@ -118,6 +119,10 @@ export interface Shell {
   boardLine: Line;
   /** The position shown on the analysis board. */
   boardFen: string;
+  /** What the tools of a screen depend on (see screenTools.ts). */
+  now: Now;
+  /** Says whether a screen has a game on it, being played or over. */
+  setGameOn: (module: ModuleId, on: boolean) => void;
   setBoardFen: (fen: string) => void;
   setBoardLine: (line: Line) => void;
   /** Opens a section at the screen last used in it, or at its first one when it is in front already. */
@@ -298,6 +303,8 @@ export default function App() {
     return (t && (t.snap ? lineOfSnapshot(t.snap) : t.line)) || { startFen: START_FEN, moves: [] };
   });
   const [boardFen, setBoardFen] = useState(START_FEN);
+  const [games, setGames] = useState<Now['games']>({});
+  const setGameOn = useCallback((m: ModuleId, on: boolean) => setGames((g) => (!!g[m] === on ? g : { ...g, [m]: on })), []);
   const phone = usePhone();
   const [dbError, setDbError] = useState<string | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
@@ -1280,6 +1287,8 @@ export default function App() {
       : null,
     boardLine,
     boardFen,
+    now: { games, moves: boardLine.moves.length > 0, db: !!db },
+    setGameOn,
     setBoardFen,
     setBoardLine,
     openInAnalysis,
@@ -1464,7 +1473,7 @@ export default function App() {
         {open('lichess') && (
         <section hidden={module !== 'lichess'} className="module">
           <ErrorBoundary name="lichess">
-            <Lichess shell={shell} />
+            <Lichess shell={shell} active={module === 'lichess'} />
           </ErrorBoundary>
         </section>
         )}

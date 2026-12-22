@@ -218,7 +218,10 @@ the board used last (`boardToReuse`), except when that holds work kept nowhere
 else (`Tab.own`). So a tab's id does not say which screen it shows: read
 `Tab.module`. Screens left this way stay mounted (`alive` in `App.tsx`), so a
 game being played there goes on. The tools of each section are in
-`shell/sections.ts`, the pinned ones in `shell/toolbar.ts`.
+`shell/sections.ts`, the pinned ones in `shell/toolbar.ts`; only a section's start
+page offers them all, and every other screen has just those that apply there and
+can be used now (`shell/screenTools.ts`; add a new screen to it, unless its page
+has all it needs).
 
 The Database screen is another place for each database (`Tab.dbPath`): the tab in front
 decides which database is the main one (the backend keeps one open), and `App.tsx` opens
