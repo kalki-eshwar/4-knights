@@ -1269,3 +1269,27 @@ fn positions_reached_after_the_first_plies_are_found_through_the_index() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_photo_or_a_letter_is_not_a_game() {
+    let dir = std::env::temp_dir().join(format!("sq-db-noise-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut db = Database::open(&dir).unwrap();
+    let mut add = |bytes: &[u8]| {
+        db.import_pgn_bytes(bytes, &ImportOptions::default(), &mut |_| {})
+            .unwrap()
+            .games
+    };
+    assert_eq!(
+        add(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR a b c 1x2 \xff\xfe"),
+        0
+    );
+    assert_eq!(
+        add(b"Dear Sir,\n\nthank you for 3 letters. See you at 1-0.\n"),
+        0
+    );
+    // Moves without tags are a game, and so are tags without moves.
+    assert_eq!(add(b"1. e4 e5 *"), 1);
+    assert_eq!(add(b"[White \"A\"]\n[Black \"B\"]\n\n1-0\n"), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

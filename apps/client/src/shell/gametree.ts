@@ -169,6 +169,26 @@ export const movesOf = (t: GTree, ids: number[]): MoveJson[] => ids.map((n) => t
 /** A name for a position in the game: the moves that lead to it. */
 export const keyOf = (t: GTree, id: number): string => pathTo(t, id).map((n) => t.nodes[n].move!.uci).join(' ');
 
+/**
+ * The notes by the number of the move they belong to. Each note finds its move:
+ * naming every move instead, to see whether it has a note, takes seconds in a
+ * game of thousands of moves.
+ */
+export function notesByMove<N>(t: GTree, notes: Record<string, N>): Map<number, N> {
+  const out = new Map<number, N>();
+  for (const [key, note] of Object.entries(notes)) {
+    let at: number | undefined = 0;
+    if (key) {
+      for (const uci of key.split(' ')) {
+        at = t.nodes[at].children.find((c) => t.nodes[c].move!.uci === uci);
+        if (at === undefined) break;
+      }
+    }
+    if (at !== undefined) out.set(at, note);
+  }
+  return out;
+}
+
 /** Whether `a` and `b` have the same main line (variations ignored). */
 export function sameMain(a: GTree, b: GTree): boolean {
   const x = mainline(a), y = mainline(b);

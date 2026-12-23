@@ -22,6 +22,7 @@ import { kindInfo, kindOf } from '../shell/databases';
 import { PositionEditor } from '../components/PositionEditor';
 import { SORTS } from '../gameFilters';
 import { describeProgress } from '../importProgress';
+import { importSummary } from '../shell/importer';
 import type { GameHeader, ImportProgress, ImportReport, SearchReport } from '../types';
 
 interface Filters {
@@ -290,6 +291,8 @@ export function DatabaseView({ shell }: { shell: Shell }) {
 
   async function importPgn() {
     if (importing) return;
+    // The database on the screen at the click, whatever is on it when the file has been chosen.
+    const into = db?.path;
     try {
       let request: Promise<ImportReport>;
       // Choosing or reading the file can fail too (a dialog error, a file
@@ -298,20 +301,18 @@ export function DatabaseView({ shell }: { shell: Shell }) {
         const path = await pickFile('Import games from a PGN file', 'PGN (also .zst and .gz)', ['pgn', 'zst', 'gz']);
         if (!path) return;
         setImporting(path);
-        request = call<ImportReport>('import_pgn', { path });
+        request = call<ImportReport>('import_pgn', { path, into });
       } else {
         const file = await readPgnFile();
         if (!file) return;
         setImporting(file.name);
-        request = call<ImportReport>('import_pgn_text', file);
+        request = call<ImportReport>('import_pgn_text', { ...file, into });
       }
       const r = await request;
       shell.setDb(r.database);
       shell.notify(
-        `Imported ${r.games.toLocaleString()} games in ${r.seconds.toFixed(1)} s` +
-          (r.duplicates ? `, skipped ${r.duplicates.toLocaleString()} duplicates` : '') +
-          (r.errors ? `, ${r.errors} with errors` : ''),
-        'success',
+        importSummary(r),
+        r.games || r.duplicates ? 'success' : 'info',
       );
       search(searched.current, 0);
     } catch (e) {
@@ -367,6 +368,17 @@ export function DatabaseView({ shell }: { shell: Shell }) {
         <p className="lead">Your games database could not be opened.</p>
         {shell.dbError && <p className="banner error">{shell.dbError}</p>}
         <p className="muted small">Restart the app to try again.</p>
+      </div>
+    );
+  }
+
+  if (shell.waitingFor) {
+    return (
+      <div className="page narrow">
+        <h1>{shell.waitingFor}</h1>
+        <p className="lead" role="status">
+          {db ? <strong>{db.name}</strong> : 'Another database'} is still busy{importing ? ' importing games' : ''}. {shell.waitingFor} opens by itself when that is done.
+        </p>
       </div>
     );
   }

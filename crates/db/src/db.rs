@@ -980,57 +980,49 @@ impl Database {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Runs `per_game` over every game matching the filter, in parallel,
-    /// while a separate connection streams rows. Results come back in id
-    /// order.
+    /// Runs `per_game` over every game matching the filter. Results come
+    /// back in id order.
     pub(crate) fn scan_games<T: Send>(
         &self,
         where_sql: &str,
         params: Vec<Value>,
         per_game: impl Fn(u32, &Position, &[u8]) -> Option<T> + Sync,
     ) -> Result<Vec<T>> {
-        let path = self.sqlite_path();
         let sql = format!(
             "SELECT id, start_fen, moves, flags FROM games WHERE {} ORDER BY id",
             self.live(where_sql)
         );
-        type Row = (u32, Option<String>, Vec<u8>, u8);
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Row>>(4);
+        // A web page has no threads to start.
+        if cfg!(target_family = "wasm") {
+            self.scan_in_turn(&sql, &params, per_game)
+        } else {
+            self.scan_in_parallel(&sql, &params, per_game)
+        }
+    }
+
+    /// [`Self::scan_games`] with a separate connection that streams rows
+    /// while the games are looked at on every core.
+    fn scan_in_parallel<T: Send>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        per_game: impl Fn(u32, &Position, &[u8]) -> Option<T> + Sync,
+    ) -> Result<Vec<T>> {
+        let path = self.sqlite_path();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<ScanRow>>(4);
         std::thread::scope(|scope| {
             let producer = scope.spawn(move || -> Result<()> {
                 let conn = Connection::open_with_flags(
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )?;
-                let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(params_from_iter(params.iter()))?;
-                let mut chunk = Vec::with_capacity(SCAN_CHUNK);
-                while let Some(row) = rows.next()? {
-                    chunk.push((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
-                    if chunk.len() == SCAN_CHUNK
-                        && tx
-                            .send(std::mem::replace(
-                                &mut chunk,
-                                Vec::with_capacity(SCAN_CHUNK),
-                            ))
-                            .is_err()
-                    {
-                        return Ok(());
-                    }
-                }
-                if !chunk.is_empty() {
-                    let _ = tx.send(chunk);
-                }
-                Ok(())
+                scan_rows(&conn, sql, params, |chunk| Ok(tx.send(chunk).is_ok()))
             });
             let mut found = Vec::new();
             for chunk in rx {
                 let mut part: Vec<T> = chunk
                     .par_iter()
-                    .filter_map(|(id, fen, moves, game_flags)| {
-                        let start = start_position(fen.as_deref(), *game_flags)?;
-                        per_game(*id, &start, moves)
-                    })
+                    .filter_map(|row| look_at(row, &per_game))
                     .collect();
                 found.append(&mut part);
             }
@@ -1038,6 +1030,59 @@ impl Database {
             Ok(found)
         })
     }
+
+    /// [`Self::scan_games`] without any threads.
+    fn scan_in_turn<T>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        per_game: impl Fn(u32, &Position, &[u8]) -> Option<T>,
+    ) -> Result<Vec<T>> {
+        let mut found = Vec::new();
+        scan_rows(&self.conn, sql, params, |chunk| {
+            found.extend(chunk.iter().filter_map(|row| look_at(row, &per_game)));
+            Ok(true)
+        })?;
+        Ok(found)
+    }
+}
+
+/// A game as a scan reads it: id, start position, moves, flags.
+type ScanRow = (u32, Option<String>, Vec<u8>, u8);
+
+/// Reads the rows in chunks, for as long as `take` wants more.
+fn scan_rows(
+    conn: &Connection,
+    sql: &str,
+    params: &[Value],
+    mut take: impl FnMut(Vec<ScanRow>) -> Result<bool>,
+) -> Result<()> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query(params_from_iter(params.iter()))?;
+    let mut chunk = Vec::with_capacity(SCAN_CHUNK);
+    while let Some(row) = rows.next()? {
+        chunk.push((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+        if chunk.len() == SCAN_CHUNK
+            && !take(std::mem::replace(
+                &mut chunk,
+                Vec::with_capacity(SCAN_CHUNK),
+            ))?
+        {
+            return Ok(());
+        }
+    }
+    if !chunk.is_empty() {
+        take(chunk)?;
+    }
+    Ok(())
+}
+
+fn look_at<T>(
+    (id, fen, moves, game_flags): &ScanRow,
+    per_game: impl Fn(u32, &Position, &[u8]) -> Option<T>,
+) -> Option<T> {
+    let start = start_position(fen.as_deref(), *game_flags)?;
+    per_game(*id, &start, moves)
 }
 
 pub(crate) fn start_position(fen: Option<&str>, game_flags: u8) -> Option<Position> {
@@ -1061,4 +1106,46 @@ pub(crate) fn remove_file(path: &Path) {
 /// The number in a segment file's name (`000042.idx` is 42).
 fn segment_number(path: &Path) -> Option<u32> {
     path.file_stem()?.to_str()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A web page has no threads: the scan it uses finds the same games, in
+    /// the same order, as the one of the app.
+    #[test]
+    fn a_scan_without_threads_finds_the_same() {
+        let dir = std::env::temp_dir().join(format!("sq-db-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut db = Database::open(&dir).unwrap();
+        // More than one chunk, one of them with a position of its own.
+        let mut pgn = String::from(
+            "[White \"S\"]\n[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1\"]\n\n1. e4 *\n\n",
+        );
+        for i in 0..SCAN_CHUNK + 5 {
+            pgn.push_str(&format!(
+                "[White \"P{i}\"]\n\n1. {} *\n\n",
+                ["e4", "d4", "c4"][i % 3]
+            ));
+        }
+        db.import_pgn_bytes(
+            pgn.as_bytes(),
+            &crate::ImportOptions::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let sql = "SELECT id, start_fen, moves, flags FROM games WHERE id > ? ORDER BY id";
+        let look = |id: u32, start: &Position, moves: &[u8]| {
+            (id % 7 != 0).then(|| (id, start.to_fen(), moves.to_vec()))
+        };
+        for after in [0, 1, 100_000] {
+            let params = [Value::Integer(after)];
+            let parallel = db.scan_in_parallel(sql, &params, look).unwrap();
+            assert_eq!(db.scan_in_turn(sql, &params, look).unwrap(), parallel);
+            assert_eq!(parallel.is_empty(), after == 100_000);
+        }
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -318,7 +318,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     if (!games?.length || !detail || !round) return;
     setAdding(true);
     try {
-      const r = await call<ImportReport>('import_pgn_text', { name: `${detail.tour.name} ${round.name}.pgn`, text: games.map((g) => g.pgn).join('\n') });
+      const r = await call<ImportReport>('import_pgn_text', { name: `${detail.tour.name} ${round.name}.pgn`, text: games.map((g) => g.pgn).join('\n'), into: shell.db?.path });
       const dup = r.duplicates ? ` (${r.duplicates} already there)` : '';
       // The name the person gave the database, not the folder's.
       const name = shell.db && shell.db.path === r.database.path ? shell.db.name : r.database.name;

@@ -59,7 +59,8 @@ import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
 import { mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
 import { buildTreePgn } from './shell/pgn';
-import { cleanName, edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
+import { isBusy, openInTurn } from './shell/mainDb';
+import { cleanName, edit as editKnown, folderOf, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
 import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
 import { SaveGames, type SaveReason } from './components/SaveGames';
@@ -122,7 +123,10 @@ export type RoundSource = Pick<RoundList, 'tourId' | 'tourName' | 'roundId' | 'r
 export interface Shell {
   info: Info | null;
   db: DbInfo | null;
-  setDb: (db: DbInfo | null) => void;
+  /** Takes in the summary of a database after games were added to it. */
+  setDb: (db: DbInfo) => void;
+  /** The name of the database in front while it cannot open because another is still busy. */
+  waitingFor: string | null;
   /** Opens a screen; `section` says which section's tools to show with it. */
   go: (module: ModuleId, section?: SectionId) => void;
   /** The game or line on the analysis board, for the screens that work on it. */
@@ -323,6 +327,8 @@ export default function App() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
   const [rawDb, setDb] = useState<DbInfo | null>(null);
+  /** The only way a database becomes the main one after the start. */
+  const [openMain] = useState(() => openInTurn((path, create) => call<DbInfo>('open_database', { path, create }), setDb));
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [theme, setTheme] = useState<Theme>(() => {
     // Anything else stored (an older or damaged value) would leave no
@@ -354,7 +360,8 @@ export default function App() {
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) => {
     const id = ++toastId;
-    setToasts((t) => [...t.slice(-3), { id, kind, text, action }]);
+    // The same thing said again takes the place of the first: a double tap is not two messages.
+    setToasts((t) => [...t.filter((x) => x.text !== text || x.kind !== kind).slice(-3), { id, kind, text, action }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 10_000 : kind === 'error' ? 7000 : 3500);
   }, []);
 
@@ -740,7 +747,7 @@ export default function App() {
       const seq = ++stepSeq.current;
       try {
         // The ids are those of the database the list came from.
-        if (dbPathRef.current !== list.dbPath) setDb(await call<DbInfo>('open_database', { path: list.dbPath, create: false }));
+        if (dbPathRef.current !== list.dbPath) await openMain(list.dbPath);
         const g = await call<GameJson>('load_game', { id: list.ids[to] });
         const now = tabsRef.current.find((t) => t.id === id);
         if (seq !== stepSeq.current || !now?.list) return;
@@ -752,7 +759,7 @@ export default function App() {
         if (seq === stepSeq.current) notify((e as Error).message, 'error');
       }
     },
-    [askToSave, commit, notify, setBoard],
+    [askToSave, commit, notify, openMain, setBoard],
   );
 
   // The games of a broadcast round: open one, step through them, jump to one or to another round.
@@ -888,23 +895,36 @@ export default function App() {
   // tab, or a game that was opened from a list of one.
   const needsDb = activeTab.kind === 'screen' && activeTab.module === 'database' ? activeTab.dbPath : activeTab.kind === 'game' ? activeTab.list?.dbPath : undefined;
   const switchFailed = useRef('');
+  /** The database that is to open when the main one is no longer busy. */
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [switchAgain, setSwitchAgain] = useState(0);
   useEffect(() => {
     if (!needsDb || rawDb?.path === needsDb || backendError || switchFailed.current === needsDb) return;
     let live = true;
-    call<DbInfo>('open_database', { path: needsDb, create: false })
-      .then((d) => {
+    let again: number | undefined;
+    openMain(needsDb)
+      .then(() => {
         switchFailed.current = '';
-        if (live) setDb(d);
+        setWaiting(null);
       })
       .catch((e: Error) => {
+        if (!live) return;
+        if (isBusy(e)) {
+          // Another database is being imported into, say: this one opens when that is done.
+          setWaiting(needsDb);
+          again = window.setTimeout(() => setSwitchAgain((n) => n + 1), 1000);
+          return;
+        }
         // Said once; a database that cannot be opened is not tried again at every render.
         switchFailed.current = needsDb;
-        if (live) notify(`Could not open ${needsDb}: ${e.message}`, 'error');
+        setWaiting(null);
+        notify(`Could not open ${needsDb}: ${e.message}`, 'error');
       });
     return () => {
       live = false;
+      window.clearTimeout(again);
     };
-  }, [needsDb, rawDb?.path, backendError, notify]);
+  }, [needsDb, rawDb?.path, backendError, switchAgain, notify, openMain]);
 
   // The tab in front is the one "the game on the board" comes from.
   useEffect(() => {
@@ -969,8 +989,7 @@ export default function App() {
   const openAt = useCallback(
     async (path: string, create: boolean, stay = false) => {
       try {
-        const d = await call<DbInfo>('open_database', { path, create });
-        setDb(d);
+        const d = await openMain(path, create);
         const known = knownNow.current.find((k) => k.path === d.path);
         notify(`${known ? nameOf(known) : d.name} is now the main database: ${d.games.toLocaleString()} games`, 'success');
         if (!stay) openDatabaseTab(d.path);
@@ -978,7 +997,7 @@ export default function App() {
         notify((e as Error).message, 'error');
       }
     },
-    [notify, openDatabaseTab],
+    [notify, openDatabaseTab, openMain],
   );
 
   /** A folder from a dialog, or null; a dialog that fails says why. */
@@ -1060,6 +1079,11 @@ export default function App() {
     if (dbPathRef.current === d.path) setDb(d);
     setKnown((list) => (list.some((k) => k.path === d.path) ? remember(list, d) : list));
     setGamesVersion((n) => n + 1);
+  }, []);
+  /** Takes in the summary of a database games were added to. It need not be the main one any more: that does not make it so again. */
+  const databaseGrew = useCallback((d: DbInfo) => {
+    setDb((now) => (!now || now.path === d.path ? d : now));
+    setKnown((list) => (list.some((k) => k.path === d.path) ? remember(list, d) : list));
   }, []);
   // The account's data is kept the same with its other devices while the app runs.
   const renameNow = useRef<(path: string, name: string) => Promise<string | null>>(async () => null);
@@ -1228,15 +1252,14 @@ export default function App() {
       const [label, folder] = kind === 'lichess' ? ['Lichess', 'lichess'] : ['My games', 'my-games'];
       try {
         const path = await call<string>('own_database_path', { name: folder });
-        const d = await call<DbInfo>('open_database', { path, create: true });
-        setDb(d);
+        const d = await openMain(path, true);
         addKnownDatabase(d, { label, kind });
         openDatabaseTab(d.path);
       } catch (e) {
         notify(`Could not open ${label}: ${(e as Error).message}`, 'error');
       }
     },
-    [known, addKnownDatabase, openDatabaseTab, notify],
+    [known, addKnownDatabase, openDatabaseTab, openMain, notify],
   );
 
   const showInAnalysis = useCallback(
@@ -1544,7 +1567,8 @@ export default function App() {
     addKnownDatabase,
     info,
     db,
-    setDb,
+    setDb: databaseGrew,
+    waitingFor: waiting && waiting === needsDb && waiting !== rawDb?.path ? nameOf(known.find((d) => d.path === waiting) ?? { name: folderOf(waiting) }) : null,
     go,
     openSection,
     back: backTo

@@ -36,7 +36,8 @@ const CORE: &str = "/core.wasm";
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; \
 media-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; \
-connect-src 'self' SOCKET https://lichess.org https://explorer.lichess.ovh https://tablebase.lichess.ovh; \
+connect-src 'self' SOCKET https://lichess.org https://explorer.lichess.ovh https://tablebase.lichess.ovh \
+https://raw.githubusercontent.com/lichess-org/chess-openings/ https://api.chess.com/pub/player/; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The rules with this server's address for online play in them: not every

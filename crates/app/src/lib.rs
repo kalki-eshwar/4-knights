@@ -739,8 +739,8 @@ impl App {
                 Ok(Value::Null)
             }
             "import_pgn" => {
-                let a: PathArgs = parse(args)?;
-                to_json(self.import_pgn(&a.path)?)
+                let a: ImportArgs = parse(args)?;
+                to_json(self.import_file(&a.path, a.into.as_deref())?)
             }
             "save_text" => {
                 let a: SaveArgs = parse(args)?;
@@ -753,13 +753,18 @@ impl App {
             }
             "import_progress" => to_json(lock(&self.import).clone()),
             "parse_pgn" => parse_pgn(&parse::<PgnArgs>(args)?.text),
-            "merge_database" => to_json(self.merge_database(&parse::<PathArg>(args)?.path)?),
+            "merge_database" => {
+                let a: ImportArgs = parse(args)?;
+                to_json(self.merge_database(&a.path, a.into.as_deref())?)
+            }
             "export_database" => to_json(self.export_database(&parse::<PathArg>(args)?.path)?),
             "engine_probe" => self.engine_probe(parse(args)?),
             "engine_options" => self.engine_options(parse(args)?),
             "import_pgn_text" => {
                 let a: TextArgs = parse(args)?;
-                to_json(self.import_pgn_text(&a.name, &a.text)?)
+                to_json(self.with_db_of(a.into.as_deref(), "importing games", |db| {
+                    self.import_text_on(db, &a.name, &a.text, false)
+                })?)
             }
             "import_pgn_text_into" => {
                 let a: IntoArgs = parse(args)?;
@@ -934,6 +939,33 @@ impl App {
         let db = guard.as_mut().ok_or("No database is open.")?;
         let _busy = self.busy(task);
         f(db)
+    }
+
+    /// [`App::with_db`], on the database in the folder `into`. The interface
+    /// names the database it shows: another one may have become the open one
+    /// since (a file dialog can stay open for minutes), and games must not
+    /// go there. Without a name it is the open one.
+    fn with_db_of<T>(
+        &self,
+        into: Option<&str>,
+        task: &'static str,
+        f: impl FnOnce(&mut Database) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(into) = into else {
+            return self.with_db(task, f);
+        };
+        let dir = full_path(into)?;
+        let mut open = self.lock_db()?;
+        match open.as_mut() {
+            Some(db) if same_folder(db.dir(), &dir) => {
+                let _busy = self.busy(task);
+                f(db)
+            }
+            _ => {
+                drop(open);
+                f(&mut Database::open_existing(&dir).map_err(|e| e.to_string())?)
+            }
+        }
     }
 
     fn db_info(db: &Database) -> Result<DbInfo, String> {
@@ -1337,6 +1369,10 @@ impl App {
     }
 
     pub fn import_pgn(&self, path: &str) -> Result<ImportReport, String> {
+        self.import_file(path, None)
+    }
+
+    fn import_file(&self, path: &str, into: Option<&str>) -> Result<ImportReport, String> {
         let file = full_path(path)?;
         // Only a plain file: a pipe or a device (`/dev/zero`) would never
         // end, holding the database meanwhile.
@@ -1345,7 +1381,7 @@ impl App {
             Ok(_) => return Err(format!("{path} is not a file.")),
             Err(e) => return Err(format!("{path}: {e}")),
         }
-        self.with_db("importing games", |db| {
+        self.with_db_of(into, "importing games", |db| {
             let _progress = self.start_import(path);
             let stats = db
                 .import_pgn_file(&file, &ImportOptions::default(), &mut |s| {
@@ -1449,11 +1485,11 @@ impl App {
         Ok(folder.display().to_string())
     }
 
-    /// Adds every game of the database in `path` to the open one. Games
-    /// the open database already has are skipped, as with any import.
-    fn merge_database(&self, path: &str) -> Result<ImportReport, String> {
+    /// Adds every game of the database in `path` to the one in `into`, or to
+    /// the open one. Games it already has are skipped, as with any import.
+    fn merge_database(&self, path: &str, into: Option<&str>) -> Result<ImportReport, String> {
         let source = full_path(path)?;
-        self.with_db("importing games", |db| {
+        self.with_db_of(into, "importing games", |db| {
             let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
                 (Ok(a), Ok(b)) => a == b,
                 _ => a == b,
@@ -2446,6 +2482,29 @@ done
             .unwrap();
         assert_eq!(r["games"], 1);
         assert_eq!(r["database"]["games"], 1);
+        // A file or a text goes to the database that is named, also when
+        // another one is open by then.
+        let other = root.join("other");
+        app.call("open_database", json!({ "path": other, "create": true }))
+            .unwrap();
+        app.call("open_database", json!({ "path": main, "create": false }))
+            .unwrap();
+        let file = root.join("f.pgn");
+        std::fs::write(&file, pgn("F")).unwrap();
+        for (n, call, args) in [
+            (1, "import_pgn", json!({ "path": file, "into": other })),
+            (
+                2,
+                "import_pgn_text",
+                json!({ "name": "t.pgn", "text": pgn("T"), "into": other }),
+            ),
+            (3, "merge_database", json!({ "path": own, "into": other })),
+        ] {
+            let r = app.call(call, args).unwrap();
+            assert_eq!(r["games"], 1, "{call}");
+            assert_eq!(r["database"]["games"], n, "{call}");
+            assert_eq!(r["database"]["name"], "other", "{call}");
+        }
         // The open database was not touched.
         assert_eq!(app.call("database_info", json!({})).unwrap()["games"], 0);
         assert_eq!(

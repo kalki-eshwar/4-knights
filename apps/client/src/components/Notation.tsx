@@ -3,11 +3,11 @@
 // changes the move the board is on: symbol, comment, drawn shapes,
 // promoting or deleting a variation.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ShapeColor } from '../annotations';
 import { isEmptyNote, SYMBOLS, symbolText, EMPTY_NOTE, type Note, type Notes } from '../annotations';
 import { fullmoveOf, turnOf } from '../chess';
-import { depthOf, isMain, keyOf, type GTree } from '../shell/gametree';
+import { depthOf, isMain, keyOf, notesByMove, type GTree } from '../shell/gametree';
 
 interface Props {
   tree: GTree;
@@ -25,6 +25,7 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
   const box = useRef<HTMLDivElement>(null);
   const startWhite = turnOf(startFen) === 'w';
   const first = fullmoveOf(startFen);
+  const noteOf = useMemo(() => notesByMove(tree, notes), [tree, notes]);
 
   // Keep the current move in view inside the list itself (never the page).
   useEffect(() => {
@@ -59,7 +60,7 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
       const id = firstStep && only !== undefined ? only : kids[0];
       const white = (ply % 2 === 0) === startWhite;
       const n = first + Math.floor((ply + (startWhite ? 0 : 1)) / 2);
-      const note = notes[keyOf(tree, id)];
+      const note = noteOf.get(id);
       const sym = note ? symbolText(note.symbol) : '';
       const comment = note?.comment.trim();
       out.push(
@@ -115,7 +116,7 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
       const white = (ply % 2 === 0) === startWhite;
       if (white && cells.length) flush();
       if (white) rowNumber = first + Math.floor((ply + (startWhite ? 0 : 1)) / 2);
-      const note = notes[keyOf(tree, id)];
+      const note = noteOf.get(id);
       const sym = note ? symbolText(note.symbol) : '';
       cells.push(
         <td key={id} className="score-cell">

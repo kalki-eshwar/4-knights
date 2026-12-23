@@ -20,10 +20,10 @@ export function Reference({ shell }: { shell: Shell }) {
   async function add() {
     setBusy(true);
     try {
-      const r = await importPgnFile();
+      const r = await importPgnFile(shell.db?.path);
       if (r) {
         shell.setDb(r.database);
-        shell.notify(importSummary(r), 'success');
+        shell.notify(importSummary(r), r.games || r.duplicates ? 'success' : 'info');
       }
     } catch (e) {
       shell.notify((e as Error).message, 'error');

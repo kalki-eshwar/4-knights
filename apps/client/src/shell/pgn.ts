@@ -2,7 +2,7 @@
 
 import { START_FEN, turnOf } from '../chess';
 import { shapeCommands, SYMBOLS, type Notes } from '../annotations';
-import { fromMoves, keyOf, type GTree } from './gametree';
+import { fromMoves, notesByMove, type GTree } from './gametree';
 import type { GameHeader } from '../types';
 
 function tag(name: string, value: string): string {
@@ -52,10 +52,11 @@ export function buildTreePgn(opts: {
   const firstNumber = Number(opts.startFen.split(' ')[5]) || 1;
   const startWhite = turnOf(opts.startFen) === 'w';
   const parts: string[] = [];
+  const noteOf = notesByMove(t, opts.notes);
 
   /** The comment text for a node: shapes first, then the words. */
   const commentOf = (id: number): string => {
-    const note = opts.notes[keyOf(t, id)];
+    const note = noteOf.get(id);
     const commands = `${note ? shapeCommands(note.shapes) : ''}${t.nodes[id].extra?.commands ?? ''}`;
     const words = note?.comment.trim().replace(/[{}]/g, '') ?? '';
     const text = `${commands}${commands && words ? ' ' : ''}${words}`;
@@ -72,7 +73,7 @@ export function buildTreePgn(opts: {
       const id = first && only !== undefined ? only : kids[0];
       const white = (ply % 2 === 0) === startWhite;
       const number = firstNumber + Math.floor((ply + (startWhite ? 0 : 1)) / 2);
-      const note = opts.notes[keyOf(t, id)];
+      const note = noteOf.get(id);
       const sym = SYMBOLS.find((x) => x.id === note?.symbol);
       const san = t.nodes[id].move!.san + (sym && sym.nag <= 6 ? sym.id : '');
       const others = (t.nodes[id].extra?.nags ?? []).filter((n) => n !== sym?.nag);

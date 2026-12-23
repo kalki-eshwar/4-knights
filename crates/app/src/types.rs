@@ -9,6 +9,13 @@ pub struct PathArgs {
 }
 
 #[derive(Deserialize)]
+pub struct ImportArgs {
+    pub path: String,
+    /// The database that gets the games; the open one when left out.
+    pub into: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct OpenArgs {
     pub path: String,
     /// Create the database if the folder is not one yet.
@@ -56,6 +63,8 @@ pub struct TextArgs {
     /// File name, for messages.
     pub name: String,
     pub text: String,
+    /// The database that gets the games; the open one when left out.
+    pub into: Option<String>,
 }
 
 #[derive(Deserialize)]

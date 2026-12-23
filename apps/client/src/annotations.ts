@@ -3,7 +3,7 @@
 // PGN. Games from a database remember their annotations between visits.
 
 import { storageGet, storageKeep } from './chess';
-import { keyOf, type GTree } from './shell/gametree';
+import { notesByMove, type GTree } from './shell/gametree';
 
 /** Colours of arrows and highlights, as in PGN's %cal and %csl commands. */
 export type ShapeColor = 'G' | 'R' | 'B' | 'Y';
@@ -47,7 +47,7 @@ export const SYMBOLS: { id: string; text: string; nag: number; label: string }[]
 
 /** The notes whose move is still in the tree (`notes` itself when all are). */
 export function notesIn(tree: GTree, notes: Notes): Notes {
-  const keys = new Set(tree.nodes.map((n) => keyOf(tree, n.id)));
+  const keys = new Set(notesByMove(tree, Object.fromEntries(Object.keys(notes).map((k) => [k, k]))).values());
   const left = Object.entries(notes).filter(([k]) => keys.has(k));
   return left.length === Object.keys(notes).length ? notes : Object.fromEntries(left);
 }

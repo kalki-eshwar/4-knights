@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { addMove, followGame, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
+import { addMove, followGame, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, notesByMove, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
 import { buildTreePgn } from '../src/shell/pgn';
 
 const mv = (uci: string, san: string) => ({ uci, san, fen: `fen-${uci}` });
@@ -99,4 +99,21 @@ describe('following a game that is being played', () => {
     assert.deepEqual(sans(at.tree), ['e4', 'c5']);
     assert.equal(at.tree.nodes[at.cur].extra?.commands, '[%clk 1:00:00]');
   });
+});
+
+test('each note finds its move, also in a very long game', () => {
+  let t = line();
+  const side = addMove(t, 1, mv('c7c5', 'c5'));
+  t = side.tree;
+  const notes = { '': 'start', 'e2e4 c7c5': 'side', 'e2e4 e7e5 g1f3': 'main', 'e2e4 h7h5': 'gone' };
+  assert.deepEqual([...notesByMove(t, notes)], [[0, 'start'], [side.id, 'side'], [3, 'main']]);
+  for (const [id, note] of notesByMove(t, notes)) assert.equal(notes[keyOf(t, id) as keyof typeof notes], note);
+
+  const moves = Array.from({ length: 6000 }, (_, i) => mv(['g1f3', 'g8f6', 'f3g1', 'f6g8'][i % 4], ['Nf3', 'Nf6', 'Ng1', 'Ng8'][i % 4]));
+  const long = fromMoves(moves);
+  const last = { symbol: '!', comment: 'at last', shapes: [] };
+  const start = performance.now();
+  const pgn = buildTreePgn({ startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', tree: long, notes: { [keyOf(long, 6000)]: last } });
+  assert.ok(performance.now() - start < 1000, 'it took far longer when every move was named to look for its note');
+  assert.match(pgn, /Ng8!\s+\{at last\}/);
 });

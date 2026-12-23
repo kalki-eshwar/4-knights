@@ -5,6 +5,7 @@
 // player back here.
 
 import { AccountForm } from '../components/AccountForm';
+import { tapOnce } from '../shell/tapOnce';
 import { ACCOUNT_CHANGED, sessionEnded, useAccount } from '../shell/cloud/account';
 import { CloudServer, serviceOf } from '../shell/cloud/server';
 import {
@@ -216,8 +217,11 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     if (gameRef.current?.you) setGame(null);
   }, [setChallenges, setGame]);
 
+  const repeated = useRef(tapOnce());
   const send = useCallback((msg: ClientMsg): boolean => {
-    if (connRef.current?.send(msg)) return true;
+    if (repeated.current(msg, performance.now()) || connRef.current?.send(msg)) return true;
+    // It never went out: the next tap is not a repetition.
+    repeated.current = tapOnce();
     shellRef.current.notify('Not connected to the server.', 'error');
     return false;
   }, []);

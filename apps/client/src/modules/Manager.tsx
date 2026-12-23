@@ -49,16 +49,16 @@ export function Manager({ shell }: { shell: Shell }) {
   }
 
   async function addPgn() {
-    const r = await run('Importing…', importPgnFile);
+    const r = await run('Importing…', () => importPgnFile(db?.path));
     if (r) {
       shell.setDb(r.database);
-      shell.notify(importSummary(r), 'success');
+      shell.notify(importSummary(r), r.games || r.duplicates ? 'success' : 'info');
     }
   }
 
   async function merge(from: KnownDb) {
     setConfirm(null);
-    const r = await run(`Merging ${nameOf(from)}…`, () => call<ImportReport>('merge_database', { path: from.path }));
+    const r = await run(`Merging ${nameOf(from)}…`, () => call<ImportReport>('merge_database', { path: from.path, into: db?.path }));
     if (r) {
       shell.setDb(r.database);
       shell.notify(

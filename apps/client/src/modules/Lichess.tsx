@@ -1041,7 +1041,7 @@ function LichessGames({ shell }: { shell: Shell }) {
     try {
       const text = await userGames(user, max);
       if (!text.trim()) throw new Error('That player has no public games.');
-      const r = await call<ImportReport>('import_pgn_text', { name: `lichess-${user.trim()}.pgn`, text });
+      const r = await call<ImportReport>('import_pgn_text', { name: `lichess-${user.trim()}.pgn`, text, into: shell.db?.path });
       shell.setDb(r.database);
       shell.notify(`Imported ${r.games} games (${r.duplicates} already there).`, 'success');
     } catch (e) {

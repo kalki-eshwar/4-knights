@@ -2305,7 +2305,16 @@ impl Hub {
         if st.in_game(&me.id) {
             return Err("Finish your current game first.".into());
         }
-        if st.seek_ids.get(&me.id).map_or(0, Vec::len) >= MAX_SEEKS {
+        // A second tap on the button is not a second seek.
+        let mine = st.seek_ids.get(&me.id).map_or(&[][..], Vec::as_slice);
+        if mine
+            .iter()
+            .filter_map(|id| st.seeks.get(id))
+            .any(|s| s.time == time && s.rated == rated && s.color == color)
+        {
+            return Ok(());
+        }
+        if mine.len() >= MAX_SEEKS {
             return Err(format!("You can have at most {MAX_SEEKS} open seeks."));
         }
         if st.seeks.len() >= MAX_OPEN_SEEKS {
@@ -3743,6 +3752,19 @@ mod tests {
             .map(|m| m["t"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(kinds, ["welcome", "session", "lobby"]);
+    }
+
+    #[tokio::test]
+    async fn the_same_seek_again_is_not_another() {
+        let hub = quiet_hub();
+        let (a, acc) = Fake::guest(&hub);
+        let seek = |color| hub.seek(a.conn, acc.clone(), BLITZ, false, color);
+        for _ in 0..5 {
+            seek(ColorChoice::Random).unwrap();
+        }
+        assert_eq!(hub.lock().seeks.len(), 1);
+        seek(ColorChoice::White).unwrap();
+        assert_eq!(hub.lock().seeks.len(), 2);
     }
 
     #[tokio::test]

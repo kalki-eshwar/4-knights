@@ -525,7 +525,14 @@ impl Database {
             if batch.is_empty() {
                 break;
             }
-            let prepared: Vec<Prepared> = batch.par_iter().map(|g| prepare(g, data)).collect();
+            let prepared: Vec<Prepared> = batch
+                .par_iter()
+                .map(|g| (g.tags.is_empty(), prepare(g, data)))
+                // Words without a single tag or legal move are not a game: a
+                // photo or a letter opened by mistake is full of them.
+                .filter(|(untagged, p)| !(*untagged && p.plies == 0))
+                .map(|(_, p)| p)
+                .collect();
             drop(batch);
             match self.insert_batch(prepared, options, &mut stats, &mut postings, buffered_upto) {
                 Ok(upto) => buffered_upto = upto,

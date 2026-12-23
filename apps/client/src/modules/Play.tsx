@@ -21,6 +21,7 @@ import { Icon } from '../components/Icon';
 import { MoveList } from '../components/MoveList';
 import { afterMove, charge, type Clocks, newClocks, run, timeLeft } from '../game/clock';
 import { type EndEvent, type Ending, endGame, endingText, positionEnding, winnerOf } from '../game/ending';
+import { readSavedGame, type SavedGame } from '../game/savedGame';
 import { CLOCKS, MAX_LEVEL, type Mode, ODDS, oddsFen, readSetup, type Setup, takebackKeep } from '../game/playSetup';
 import type { Color, GameHeader, MoveJson, PlayResult, PositionJson } from '../types';
 
@@ -43,6 +44,9 @@ interface Game {
 }
 
 let gameCounter = 0;
+
+/** Where the game being played is kept (on this device only). */
+const KEPT = 'sq.play.game';
 
 const colorName = (c: Color) => (c === 'w' ? 'White' : 'Black');
 
@@ -80,6 +84,51 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   gameRef.current = game;
 
   useEffect(() => storageSet('sq.play', setup), [setup]);
+
+  // A game that is being played is kept with every move and whenever the
+  // screen goes away, with the time then left, and comes back at the next start.
+  const cameBack = useRef(false);
+  const keep = useCallback(() => {
+    const g = gameRef.current;
+    // Nothing to say before the kept game has been looked at.
+    if (!g && !cameBack.current) return;
+    if (!g || g.ending || !g.moves.length) return storageSet(KEPT, null);
+    const { w, b } = charge(clockRef.current, performance.now());
+    const kept: SavedGame = { mode: g.mode, player: g.player, level: g.level, clockId: g.clockId, startFen: g.startFen, moves: g.moves, clockLog: g.clockLog, clocks: { w, b } };
+    storageSet(KEPT, kept);
+  }, []);
+  useEffect(keep, [keep, game, visible, active]);
+  useEffect(() => {
+    window.addEventListener('pagehide', keep);
+    return () => {
+      window.removeEventListener('pagehide', keep);
+      keep();
+    };
+  }, [keep]);
+  useEffect(() => {
+    if (cameBack.current || !shell.info) return;
+    const kept = gameRef.current || shell.playRequest ? null : readSavedGame(storageGet<unknown>(KEPT, null));
+    if (!kept) {
+      cameBack.current = true;
+      return;
+    }
+    let live = true;
+    call<PositionJson>('game_state', { start_fen: kept.startFen, moves: kept.moves.map((m) => m.uci) })
+      .then((position) => {
+        if (!live) return;
+        cameBack.current = true;
+        // One started meanwhile goes first.
+        if (gameRef.current) return;
+        const tc = CLOCKS.find((c) => c.id === kept.clockId) ?? CLOCKS[0];
+        setClock({ ...newClocks(0, performance.now()), ...kept.clocks });
+        setGame({ ...kept, id: ++gameCounter, round: gameCounter, position, ending: positionEnding(position), increment: tc.inc, hasClock: tc.base > 0 });
+      })
+      // Not a game that can be played: there is nothing to come back to.
+      .catch(() => live && (cameBack.current = true));
+    return () => {
+      live = false;
+    };
+  }, [shell.info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sparring: the level follows the results.
   const adapted = useRef(0);

@@ -5,7 +5,7 @@
 import { loadSaved, type Notes, type SavedGame } from '../annotations';
 import { samePosition } from '../chess';
 import type { GameJson, Line, MoveJson } from '../types';
-import { addMove, compact, fromMoves, keyOf, sameMain, withExtras, type GTree } from './gametree';
+import { addMove, compact, fromMoves, sameMain, withExtras, type GTree } from './gametree';
 import { importGame } from './pgnImport';
 
 const ucis = (moves: { uci: string }[]): string => moves.map((m) => m.uci).join(' ');
@@ -119,11 +119,12 @@ export function sameGame(a: { tree: GTree; notes: Notes }, b: { tree: GTree; not
 /** The moves of a tree in reading order, whatever its nodes are numbered. */
 function outline(t: GTree): string {
   const out: string[] = [];
-  const walk = [0];
+  const walk = [[0, 0]];
   while (walk.length) {
-    const n = walk.pop()!;
-    out.push(keyOf(t, n));
-    for (const c of [...t.nodes[n].children].reverse()) walk.push(c);
+    const [n, depth] = walk.pop()!;
+    // How deep a move is says where it belongs in reading order.
+    out.push(`${depth} ${t.nodes[n].move?.uci ?? ''}`);
+    for (const c of [...t.nodes[n].children].reverse()) walk.push([c, depth + 1]);
   }
   return out.join('\n');
 }

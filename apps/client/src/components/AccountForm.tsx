@@ -1,7 +1,7 @@
 // Signing in to a 4Knights account, making one, and getting back in with the
 // recovery code. Shown in the settings, on the play screen and on the website.
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MIN_PASSWORD, recover, signIn, signUp } from '../shell/cloud/account';
 
 type Mode = 'login' | 'register' | 'recover';
@@ -22,6 +22,8 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
   const [repeat, setRepeat] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
+  /** As `busy`, but known at once: a second tap can come before the button is drawn again. */
+  const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const making = mode !== 'login';
 
@@ -32,11 +34,12 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
   };
 
   async function submit() {
-    if (busy) return;
+    if (sending.current) return;
     if (making && password !== repeat) {
       setError('The two passwords are not the same.');
       return;
     }
+    sending.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -50,6 +53,7 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   }

@@ -124,7 +124,7 @@ describe('merging', () => {
 });
 
 test('sign-ins, folders and windows stay on the device', () => {
-  for (const k of ['sq.account', 'sq.lichess.token', 'sq.online.tokens', 'sq.databases', 'sq.tabs', 'sq.panes', 'sq.engine.opts', 'other']) assert.equal(inCloud(k), false, k);
+  for (const k of ['sq.account', 'sq.lichess.token', 'sq.online.tokens', 'sq.databases', 'sq.tabs', 'sq.play.game', 'sq.panes', 'sq.engine.opts', 'other']) assert.equal(inCloud(k), false, k);
   for (const k of ['sq.repertoire', 'sq.opponents', 'sq.mistakes', 'sq.board', 'sq.theme']) assert.equal(inCloud(k), true, k);
 });
 
