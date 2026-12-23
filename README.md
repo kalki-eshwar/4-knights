@@ -36,7 +36,7 @@
 - **200,000 master games out of the box.** The Masters Chess Database (202,729 games between players rated 2300+, from Lichess broadcasts) is set up on first start.
 - **Built for big databases.** Millions of games, searched in milliseconds: an exact position at any move of 12 million games takes about half a millisecond.
 - **One app, every device.** The same interface and the same Rust core on desktop and mobile, with phone layouts that are designed, not shrunk.
-- **Yours to keep.** Free software under the AGPL. No account, no subscription, and your games stay on your machine.
+- **Yours to keep.** Free software under the AGPL. No subscription, and no account needed: your games stay on your machine unless you ask for them to be synced, and then only you can read them.
 
 ## Features
 
@@ -109,18 +109,27 @@ Installers for every platform are on the [Releases](https://github.com/kalki-esh
 The desktop apps update themselves: each new release installs the next time the app starts (you can turn that off in Settings).
 The installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper warn the first time you open them.
 
+## Accounts, sync and the website
+
+An account is optional. With one, your databases, notes, repertoire, training progress and settings are the same on every
+device, and 4Knights also runs in a browser. There are 10 GB for each person.
+
+Everything is encrypted on your device before it is sent. The server never gets your password or a key, so whoever runs it
+cannot read your games. It also means nobody can reset your password: at sign-up you get a recovery code, and without the
+password and the code, what is in the cloud is lost. How it works is in the
+[developer guide](docs/DEVELOPMENT.md#accounts-and-cloud-storage).
+
 ## Online play
 
-4Knights comes with its own online server, `sq-server`: accounts and guests, seeks and challenges, server-side clocks,
-Glicko-2 ratings, chat and spectators, all in one small program with a SQLite file.
+4Knights comes with its own server, `sq-server`: online play with accounts and guests, seeks and challenges, server-side
+clocks, Glicko-2 ratings, chat and spectators, cloud storage and the website, all in one program with a SQLite file.
 
 ```bash
 cargo run --release -p sq-server -- --db online.sqlite   # then connect to ws://127.0.0.1:8165/ws
 ```
 
-To run it on the internet, put it behind a reverse proxy that serves `wss://` (a three-line Caddyfile will do) and point the app
-at it, or bake the address into release builds with the `ONLINE_SERVER` repository variable.
-The [developer guide](docs/DEVELOPMENT.md#online-play-server) covers the protocol, limits and deployment.
+To run your own on the internet, follow [the deployment guide](docs/DEPLOYING.md): one script sets up the server, and GitHub
+installs each release on it. The [developer guide](docs/DEVELOPMENT.md#online-play-server) covers the protocol and the limits.
 
 ## Build from source
 

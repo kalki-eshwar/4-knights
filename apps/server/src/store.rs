@@ -1,8 +1,11 @@
 //! Accounts, sessions, ratings and finished games, kept in SQLite.
 //!
 //! Passwords are stored as Argon2 hashes and session tokens as SHA-256
-//! hashes, so a copy of the database cannot be used to sign in.
+//! hashes, so a copy of the database cannot be used to sign in. What the app
+//! sends as the password of an account with cloud storage is not the
+//! password but a key made from it (see `accounts.rs`).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,7 +21,7 @@ use crate::protocol::{Category, GameSummary, TimeControl};
 
 pub type UserId = i64;
 
-/// Sessions last this long after sign-in; then the app asks again.
+/// Sessions last this long after they were last used; then the app asks again.
 pub const SESSION_DAYS: i64 = 60;
 
 /// How long a connection waits for the database file to be free.
@@ -66,6 +69,37 @@ CREATE TABLE IF NOT EXISTS games (
 );
 CREATE INDEX IF NOT EXISTS games_by_white ON games (white_user, ended);
 CREATE INDEX IF NOT EXISTS games_by_black ON games (black_user, ended);
+-- What an account's own devices need to get at its files. All of it is of no
+-- use without the password or the recovery code.
+CREATE TABLE IF NOT EXISTS keys (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    salt TEXT NOT NULL,
+    wrapped TEXT NOT NULL,
+    recovery_hash TEXT NOT NULL,
+    recovery_wrapped TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS objects (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    changed INTEGER NOT NULL,
+    file TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+) WITHOUT ROWID;
+-- What everybody has stored together, kept up by the triggers: adding it up
+-- anew for each upload takes longer the more people there are.
+CREATE TABLE IF NOT EXISTS stored (one INTEGER PRIMARY KEY CHECK (one = 1), bytes INTEGER NOT NULL);
+INSERT OR IGNORE INTO stored SELECT 1, COALESCE(SUM(size), 0) FROM objects;
+CREATE TRIGGER IF NOT EXISTS objects_added AFTER INSERT ON objects
+    BEGIN UPDATE stored SET bytes = bytes + NEW.size; END;
+CREATE TRIGGER IF NOT EXISTS objects_changed AFTER UPDATE OF size ON objects
+    BEGIN UPDATE stored SET bytes = bytes + NEW.size - OLD.size; END;
+CREATE TRIGGER IF NOT EXISTS objects_removed AFTER DELETE ON objects
+    BEGIN UPDATE stored SET bytes = bytes - OLD.size; END;
+CREATE TABLE IF NOT EXISTS traffic (month INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+-- Numbers of deleted accounts, never given out again.
+CREATE TABLE IF NOT EXISTS gone (user_id INTEGER PRIMARY KEY);
 ";
 
 #[derive(Debug)]
@@ -84,6 +118,8 @@ impl std::fmt::Display for StoreError {
         }
     }
 }
+
+impl std::error::Error for StoreError {}
 
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> StoreError {
@@ -128,6 +164,36 @@ pub struct RatedResult {
 pub struct NewRatings {
     pub white: (Rating, Rating),
     pub black: (Rating, Rating),
+}
+
+/// An account's keys, as its devices made them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keys {
+    pub salt: String,
+    pub wrapped: String,
+    /// What the recovery code proves itself with.
+    pub recovery_auth: String,
+    pub recovery_wrapped: String,
+}
+
+/// One of a person's files.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Object {
+    pub id: String,
+    pub version: u64,
+    pub size: u64,
+    pub changed: i64,
+    #[serde(skip)]
+    pub file: String,
+}
+
+/// What came of storing or deleting a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    /// Done; the file it replaced is no longer needed.
+    Done { old: Option<String> },
+    /// The file is at another version (0: there is none).
+    Changed { version: u64 },
 }
 
 /// SQLite with one connection for writes and, for a database file,
@@ -218,12 +284,31 @@ impl Store {
     }
 
     pub fn create_user(&self, name: &str, password_hash: &str) -> Result<UserId, StoreError> {
-        let conn = self.conn();
-        match conn.execute(
-            "INSERT INTO users (name, password, created) VALUES (?1, ?2, ?3)",
+        self.create_account(name, password_hash, None)
+    }
+
+    pub fn create_account(
+        &self,
+        name: &str,
+        password_hash: &str,
+        keys: Option<&Keys>,
+    ) -> Result<UserId, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match tx.execute(
+            "INSERT INTO users (id, name, password, created) VALUES (
+               1 + MAX((SELECT COALESCE(MAX(id), 0) FROM users),
+                       (SELECT COALESCE(MAX(user_id), 0) FROM gone)), ?1, ?2, ?3)",
             params![name, password_hash, unix_now()],
         ) {
-            Ok(_) => Ok(conn.last_insert_rowid()),
+            Ok(_) => {
+                let id = tx.last_insert_rowid();
+                if let Some(keys) = keys {
+                    write_keys(&tx, id, keys)?;
+                }
+                tx.commit()?;
+                Ok(id)
+            }
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
@@ -254,11 +339,14 @@ impl Store {
     }
 
     pub fn session_user(&self, token: &str) -> Result<Option<(UserId, String)>, StoreError> {
+        // Asked with every request.
         Ok(self
             .reader()
-            .query_row(
+            .prepare_cached(
                 "SELECT users.id, users.name FROM sessions JOIN users ON users.id = sessions.user_id
                  WHERE sessions.token_hash = ?1 AND sessions.created > ?2",
+            )?
+            .query_row(
                 params![token_hash(token), session_cutoff()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -269,6 +357,207 @@ impl Store {
         self.conn().execute(
             "DELETE FROM sessions WHERE token_hash = ?1",
             [token_hash(token)],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a session in use from ending: its days are counted from today.
+    pub fn keep_session(&self, token: &str) -> Result<(), StoreError> {
+        let now = unix_now();
+        self.conn().execute(
+            "UPDATE sessions SET created = ?2 WHERE token_hash = ?1 AND created < ?3 AND created > ?4",
+            params![token_hash(token), now, now - 24 * 3600, session_cutoff()],
+        )?;
+        Ok(())
+    }
+
+    pub fn keys(&self, user: UserId) -> Result<Option<Keys>, StoreError> {
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT salt, wrapped, recovery_hash, recovery_wrapped FROM keys WHERE user_id = ?1",
+                [user],
+                |r| {
+                    Ok(Keys {
+                        salt: r.get(0)?,
+                        wrapped: r.get(1)?,
+                        recovery_auth: r.get(2)?,
+                        recovery_wrapped: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Whether `auth` is what the account's recovery code proves itself with.
+    pub fn recovery_matches(&self, user: UserId, auth: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .keys(user)?
+            .is_some_and(|k| k.recovery_auth == token_hash(auth)))
+    }
+
+    /// Changes the password and with it the keys, and ends every session but
+    /// `keep`. `was` is the password hash the change was allowed with: when
+    /// it has changed meanwhile, nothing happens and the answer is false.
+    pub fn change_keys(
+        &self,
+        user: UserId,
+        was: &str,
+        password_hash: &str,
+        keys: &Keys,
+        keep: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE users SET password = ?2 WHERE id = ?1 AND password = ?3",
+            params![user, password_hash, was],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        write_keys(&tx, user, keys)?;
+        tx.execute(
+            "DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2",
+            params![user, keep.map(token_hash).unwrap_or_default()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes an account with its ratings, sessions, keys and the list of
+    /// its files. Games it played stay for the other player, without its name.
+    pub fn delete_user(&self, user: UserId) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (name, id, tag) in [
+            ("white", "white_user", "White"),
+            ("black", "black_user", "Black"),
+        ] {
+            tx.execute(
+                &format!(
+                    "UPDATE games SET pgn = replace(pgn, '[{tag} \"' || {name} || '\"]', '[{tag} \"Deleted player\"]'),
+                       {name} = 'Deleted player', {id} = NULL WHERE {id} = ?1"
+                ),
+                [user],
+            )?;
+        }
+        for table in ["sessions", "ratings", "keys", "objects"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user])?;
+        }
+        tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
+        tx.execute("INSERT OR IGNORE INTO gone (user_id) VALUES (?1)", [user])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---- Files (see cloud.rs) ----
+
+    pub fn objects(&self, user: UserId) -> Result<Vec<Object>, StoreError> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, version, size, changed, file FROM objects WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([user], read_object)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn object(&self, user: UserId, id: &str) -> Result<Option<Object>, StoreError> {
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT id, version, size, changed, file FROM objects WHERE user_id = ?1 AND id = ?2",
+                params![user, id],
+                read_object,
+            )
+            .optional()?)
+    }
+
+    /// Lists a file as version `was + 1`, if it still is at version `was`.
+    pub fn put_object(
+        &self,
+        user: UserId,
+        id: &str,
+        was: u64,
+        size: u64,
+        file: &str,
+    ) -> Result<Stored, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = current_object(&tx, user, id)?;
+        let version = old.as_ref().map_or(0, |o| o.version);
+        if version != was {
+            return Ok(Stored::Changed { version });
+        }
+        tx.execute(
+            // Not INSERT OR REPLACE: that would skip the trigger for the old one.
+            "INSERT INTO objects (user_id, id, version, size, changed, file)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT DO UPDATE SET version = excluded.version, size = excluded.size,
+                 changed = excluded.changed, file = excluded.file",
+            params![user, id, was + 1, size, unix_now(), file],
+        )?;
+        tx.commit()?;
+        Ok(Stored::Done {
+            old: old.map(|o| o.file),
+        })
+    }
+
+    pub fn delete_object(&self, user: UserId, id: &str, was: u64) -> Result<Stored, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = current_object(&tx, user, id)?;
+        let version = old.as_ref().map_or(0, |o| o.version);
+        if version != was {
+            return Ok(Stored::Changed { version });
+        }
+        tx.execute(
+            "DELETE FROM objects WHERE user_id = ?1 AND id = ?2",
+            params![user, id],
+        )?;
+        tx.commit()?;
+        Ok(Stored::Done {
+            old: old.map(|o| o.file),
+        })
+    }
+
+    /// Bytes and files a person has.
+    pub fn usage(&self, user: UserId) -> Result<(u64, u64), StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM objects WHERE user_id = ?1",
+            [user],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    pub fn usage_of_all(&self) -> Result<u64, StoreError> {
+        Ok(self
+            .conn()
+            .query_row("SELECT bytes FROM stored", [], |r| r.get(0))?)
+    }
+
+    pub fn object_files(&self) -> Result<HashSet<(UserId, String)>, StoreError> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare("SELECT user_id, file FROM objects")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Bytes sent in a month (see `cloud.rs`).
+    pub fn traffic(&self, month: i64) -> Result<u64, StoreError> {
+        Ok(self
+            .reader()
+            .query_row("SELECT bytes FROM traffic WHERE month = ?1", [month], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub fn set_traffic(&self, month: i64, bytes: u64) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO traffic (month, bytes) VALUES (?1, ?2)",
+            params![month, bytes],
         )?;
         Ok(())
     }
@@ -387,6 +676,42 @@ const RECENT_GAMES: &str = "
       FROM games WHERE black_user = ?1 ORDER BY ended DESC, rowid DESC LIMIT ?2)
     ORDER BY ended DESC, r DESC LIMIT ?2";
 
+fn read_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<Object> {
+    Ok(Object {
+        id: r.get(0)?,
+        version: r.get(1)?,
+        size: r.get(2)?,
+        changed: r.get(3)?,
+        file: r.get(4)?,
+    })
+}
+
+fn current_object(conn: &Connection, user: UserId, id: &str) -> Result<Option<Object>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id, version, size, changed, file FROM objects WHERE user_id = ?1 AND id = ?2",
+            params![user, id],
+            read_object,
+        )
+        .optional()?)
+}
+
+/// The recovery code's proof is random enough that a plain hash keeps it.
+fn write_keys(conn: &Connection, user: UserId, keys: &Keys) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO keys (user_id, salt, wrapped, recovery_hash, recovery_wrapped)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            user,
+            keys.salt,
+            keys.wrapped,
+            token_hash(&keys.recovery_auth),
+            keys.recovery_wrapped
+        ],
+    )?;
+    Ok(())
+}
+
 fn read_rating(
     conn: &Connection,
     user: UserId,
@@ -464,6 +789,28 @@ fn write_game(conn: &Connection, g: &GameRecord<'_>) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_everybody_stores_is_kept_added_up() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_user("Ann", "x").unwrap();
+        let b = store.create_user("Bob", "x").unwrap();
+        store.put_object(a, "one", 0, 100, "f1").unwrap();
+        store.put_object(a, "two", 0, 50, "f2").unwrap();
+        store.put_object(b, "one", 0, 7, "f3").unwrap();
+        assert_eq!(store.usage_of_all().unwrap(), 157);
+        let Stored::Done { old } = store.put_object(a, "one", 1, 30, "f4").unwrap() else {
+            panic!("it is at version 1");
+        };
+        assert_eq!(old.as_deref(), Some("f1"));
+        assert_eq!(store.usage_of_all().unwrap(), 87);
+        // A version that is out of date changes nothing.
+        store.put_object(a, "one", 1, 9_000, "f5").unwrap();
+        store.delete_object(b, "one", 1).unwrap();
+        assert_eq!(store.usage_of_all().unwrap(), 80);
+        store.delete_user(a).unwrap();
+        assert_eq!(store.usage_of_all().unwrap(), 0);
+    }
 
     #[test]
     fn users_sessions_and_ratings() {

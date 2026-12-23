@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import type { Shell } from '../App';
-import { inMobileApp } from '../api';
+import { inMobileApp, onWebsite } from '../api';
 import { KINDS, MAX_NAME, cleanName, folderMatches, kindOf, nameOf, type DbKind, type KnownDb } from '../shell/databases';
 import { RIcon } from './Art';
 import { useCatalog } from './BundledDatabases';
@@ -66,11 +66,13 @@ export function EditDatabase({ shell, db, onClose }: Props) {
         <p className="muted small">
           {!clean
             ? 'Give the database a name.'
-            : fixed
-              ? 'The folder keeps its name, as 4Knights finds this database by it.'
-              : rename
-                ? 'The folder on disk is renamed too. Your notes and open tabs stay with it.'
-                : 'Renaming it renames the folder on disk too.'}
+            : onWebsite
+              ? 'It gets the new name on your other devices too.'
+              : fixed
+                ? 'The folder keeps its name, as 4Knights finds this database by it.'
+                : rename
+                  ? 'The folder on disk is renamed too. Your notes and open tabs stay with it.'
+                  : 'Renaming it renames the folder on disk too.'}
         </p>
 
         <fieldset className="kind-picker">

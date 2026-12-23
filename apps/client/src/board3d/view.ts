@@ -68,7 +68,7 @@ const nameToIndex = (s: string) => (8 - Number(s[1])) * 8 + FILES.indexOf(s[0]);
 const indexToName = (i: number) => FILES[i % 8] + String(8 - Math.floor(i / 8));
 
 /** How high each of them reaches, with what is on the head. */
-const HEAD: Record<PersonId, number> = { turk: 12.6, kofi: 11.8, arjun: 11.7, betty: 11.9 };
+const HEAD: Record<PersonId, number> = { turk: 12.6, kofi: 11.8, arjun: 11.7, betty: 11.9, daisy: 12.3 };
 
 interface Standing extends Man {
   mesh: THREE.Mesh;

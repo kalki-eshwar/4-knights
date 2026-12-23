@@ -1,9 +1,9 @@
-# Deploying the online server
+# Deploying the server
 
-This puts online play (`sq-server`) on an Ubuntu server of your own, with
-HTTPS, and lets GitHub install every new release on it. Only online play is
-hosted: `sq serve`, the backend for developing in a browser, can read and write
-files on its computer and must never be reachable from outside.
+This puts `sq-server` on an Ubuntu server of your own, with HTTPS: online play,
+accounts with cloud storage, and the website. GitHub installs every new release
+on it. Do not host `sq serve`: that backend, for developing in a browser, can read and
+write files on its computer and must never be reachable from outside.
 
 ## What you need
 
@@ -64,6 +64,20 @@ The deploy key can only hand over a new build. It gives no shell, no files and
 no tunnels. The server program has an account of its own without rights to
 anything but its database.
 
+## Room and cost
+
+Cloud storage is on the server's own disk, 10 GB for each person and 30 GB for
+everybody together, and 6 GB of the disk always stay free. When that is used up,
+new uploads are refused; the server never asks the hosting company for more. To
+change the limits, add `--cloud-each-gb`, `--cloud-total-gb`,
+`--cloud-keep-free-gb` or `--cloud-monthly-gb` to the service with
+`sudo systemctl edit 4knights`.
+
+*Watch server* runs every day on GitHub. It fails, and GitHub mails you, when the
+server does not answer, its certificate is about to run out, or 70 % of the room
+or of the month's traffic is used. All traffic counts, online play too; once it is
+used up, downloads and the website stop until next month and games go on.
+
 ## Looking after it
 
 ```bash
@@ -72,6 +86,8 @@ journalctl -u 4knights -f          # what it says
 ls -l /var/lib/4knights/backups    # daily copies, the last seven (as root)
 ```
 
+The copies are of the database: accounts, games and the list of files. The files
+in `/var/lib/4knights/cloud` are not copied; every device that syncs has its own.
 The copies are on the same server; take one elsewhere now and then. To put one
 back:
 

@@ -20,7 +20,7 @@ export interface Backup {
 }
 
 /** Sign-ins, folders and programs of this computer, and passing state. */
-const LEFT_OUT = [/token/i, /^sq\.databases$/, /^sq\.lastdb$/, /^sq\.syzygy$/, /^sq\.engines$/, /^sq\.engine\.use$/, /^sq\.engine\.opts$/, /^sq\.updates\./, /^sq\.content\./, /^sq\.weekly$/, /^sq\.tabs/, /^sq\.lichess\.(reached|synced)$/, /^sq\.online\./];
+const LEFT_OUT = [/token/i, /^sq\.databases$/, /^sq\.lastdb$/, /^sq\.syzygy$/, /^sq\.engines$/, /^sq\.engine\.use$/, /^sq\.engine\.opts$/, /^sq\.updates\./, /^sq\.content\./, /^sq\.weekly$/, /^sq\.tabs/, /^sq\.lichess\.(reached|synced)$/, /^sq\.online\./, /^sq\.account/];
 
 /** Whether what is stored under `key` belongs in a backup. */
 export const inBackup = (key: string): boolean => key.startsWith('sq.') && !LEFT_OUT.some((r) => r.test(key));

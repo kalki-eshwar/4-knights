@@ -1,0 +1,14 @@
+[package]
+name = "sq-web"
+description = "The 4Knights core for the browser: the same commands as the app, on files kept by the page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sq-app = { path = "../../crates/app" }
+serde_json = "1"

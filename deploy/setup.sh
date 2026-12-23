@@ -1,12 +1,14 @@
 #!/bin/sh
-# Prepares an Ubuntu server (24.04 or later) to run 4Knights online play.
+# Prepares an Ubuntu server (24.04 or later) to run 4Knights: online play,
+# accounts with cloud storage, and the website.
 # Safe to run again: it updates what it set up before and keeps the database.
 #
 #   ssh you@server 'sudo sh -s -- --domain play.example.com --deploy-key "ssh-ed25519 AAAA... github"' < deploy/setup.sh
 #
 # It sets up:
 #   - sq-server as a service with an account of its own, reachable only from
-#     this machine, with its database in /var/lib/4knights
+#     this machine, with its database and people's (encrypted) files in
+#     /var/lib/4knights
 #   - Caddy in front of it, which gets and renews the HTTPS certificate
 #   - a daily copy of the database, the last seven kept
 #   - the account `knights-deploy`, whose key can do one thing: hand over a
@@ -46,7 +48,7 @@ install -d -m 755 /opt/4knights
 
 cat > /etc/systemd/system/4knights.service <<'UNIT'
 [Unit]
-Description=4Knights online play server
+Description=4Knights server
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/opt/4knights/sq-server
@@ -56,7 +58,7 @@ User=fourknights
 Group=fourknights
 StateDirectory=4knights
 StateDirectoryMode=0750
-ExecStart=/opt/4knights/sq-server --bind 127.0.0.1 --port 8165 --trust-proxy --db /var/lib/4knights/online.sqlite
+ExecStart=/opt/4knights/sq-server --bind 127.0.0.1 --port 8165 --trust-proxy --db /var/lib/4knights/online.sqlite --cloud /var/lib/4knights/cloud
 Restart=always
 RestartSec=2
 # Finished games are saved before it stops.
@@ -184,18 +186,13 @@ if [ -e /etc/caddy/Caddyfile ] && ! grep -q '4Knights' /etc/caddy/Caddyfile; the
   cp -p /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.before-4knights"
 fi
 cat > /etc/caddy/Caddyfile <<CADDY
-# 4Knights online play. Written by deploy/setup.sh.
+# 4Knights. Written by deploy/setup.sh.
 $domain {
-	@server path /ws /health /games/*
-	handle @server {
-		reverse_proxy 127.0.0.1:8165
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 33MB
 	}
-	handle / {
-		respond "4Knights online play. Connect from the app: wss://$domain/ws"
-	}
-	handle {
-		respond 404
-	}
+	reverse_proxy 127.0.0.1:8165
 }
 CADDY
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null 2>&1 || { echo "The Caddy configuration is not valid." >&2; exit 1; }

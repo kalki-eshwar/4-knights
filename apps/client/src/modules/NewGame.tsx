@@ -7,7 +7,7 @@ import type { ScreenId } from '../shell/sections';
 const WAYS: { icon: RName; title: string; about: string; module: ScreenId }[] = [
   { icon: 'computer', title: 'The computer', about: 'From beginner to master strength, with a clock or without. Or two people at this board.', module: 'play' },
   { icon: 'knight', title: 'Someone on Lichess', about: 'Rated or casual games with your Lichess account, or a challenge to a friend.', module: 'lichess' },
-  { icon: 'globe', title: 'Someone on a 4Knights server', about: 'For clubs and friends who run a server of their own.', module: 'online' },
+  { icon: 'globe', title: 'Someone on a 4Knights server', about: 'Anyone who has 4Knights: as a guest, or rated with a free account.', module: 'online' },
 ];
 
 export function NewGame({ shell }: { shell: Shell }) {

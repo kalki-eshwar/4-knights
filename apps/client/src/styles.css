@@ -4298,6 +4298,8 @@ table.tally .bar-cell {
 
 .section-card-main {
   width: 100%;
+  /* As tall as the card, which is as tall as the one beside it. */
+  flex: 1;
   padding: 28px;
   gap: 22px;
 }
@@ -5094,7 +5096,8 @@ kbd {
 
 .workbar-text {
   position: absolute;
-  top: 8px;
+  /* Under the bar, whose buttons it would cover. */
+  top: calc(var(--top-h, 44px) + 8px);
   right: 16px;
   padding: 4px 10px;
   background: var(--text);
@@ -7208,3 +7211,36 @@ p:has(> .button) { margin-bottom: 8px; }
   background: var(--surface-2);
   color: var(--text-2);
 }
+
+/* The account: signing in, the recovery code, cloud storage */
+.account-form { display: grid; gap: 14px; max-width: 420px; padding: 6px 0 14px; }
+.account-form .auth-form { justify-items: stretch; }
+.account-form .auth-form .button, .account-form .auth-form .link { justify-self: start; align-self: flex-start; width: auto; }
+.account-error { margin: 0; color: var(--danger); font-size: 13px; line-height: 1.45; }
+.account-points { margin: 0 0 14px; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.account-storage { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--border); }
+.storage { display: grid; gap: 7px; }
+.storage-bar { height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }
+.storage-bar span { display: block; height: 100%; min-width: 0; border-radius: 5px; background: var(--accent); transition: width 0.4s ease; }
+.storage-bar.full span { background: var(--danger); }
+.storage-text { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.settings-row-hint.bad, .account-problems { color: var(--danger); }
+.account-problems { margin: 0 0 14px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.account-db { display: flex; align-items: flex-start; gap: 12px; }
+.account-db > svg { flex: none; }
+.account-button { position: relative; }
+.account-dot { position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-radius: 50%; background: #3f8f5a; box-shadow: 0 0 0 2px var(--surface); }
+.account-dot.bad { background: var(--danger); }
+.account-dot.off { background: var(--text-2); }
+.account-dot.busy { background: #c08a2c; }
+.recovery-code-text { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--border); background: var(--surface-2); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 17px; line-height: 1.7; letter-spacing: 0.03em; text-align: center; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.recovery-code-check { display: flex; align-items: center; gap: 9px; margin-top: 16px; }
+.online-guest { margin: 4px 0 0; padding-top: 14px; border-top: 1px solid var(--border); font-size: 14px; }
+
+/* The website before the app: signing in */
+.gate { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); }
+.gate-card { width: 100%; max-width: 440px; padding: 28px; border: 1px solid var(--border); background: var(--surface); }
+.gate-head { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.gate-head h1 { margin: 0; }
+.gate-head .tagline { margin: 2px 0 0; }
+.gate-foot { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }

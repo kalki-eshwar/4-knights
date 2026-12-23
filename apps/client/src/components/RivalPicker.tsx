@@ -2,13 +2,14 @@
 
 import arjun from '../assets/people/arjun.webp';
 import betty from '../assets/people/betty.webp';
+import daisy from '../assets/people/daisy.webp';
 import kofi from '../assets/people/kofi.webp';
 import turk from '../assets/people/turk.webp';
 import { type BoardPrefs, RIVALS, type RivalId } from '../boardTheme';
 import { stageRetry, useStageProblem } from '../board3d/stage';
 import { Icon } from './Icon';
 
-const FACE: Record<RivalId, string> = { turk, kofi, arjun, betty };
+const FACE: Record<RivalId, string> = { turk, kofi, arjun, betty, daisy };
 
 export function RivalPicker({ prefs, onChange }: { prefs: BoardPrefs; onChange: (p: BoardPrefs) => void }) {
   const problem = useStageProblem();

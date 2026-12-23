@@ -23,6 +23,7 @@ mod headers;
 mod import;
 mod index;
 mod listing;
+mod map;
 mod marks;
 mod meta;
 mod names;
@@ -31,6 +32,7 @@ mod prep;
 mod puzzles;
 mod query;
 mod schema;
+mod sync;
 mod tree;
 
 pub use clean::{Duplicates, NameUse, PlayerGames, SameName};
@@ -52,4 +54,5 @@ pub use puzzles::{
     replace_puzzles,
 };
 pub use query::{Material, Query, SearchMethod, SearchResult};
+pub use sync::{Applied, Prints, fingerprint};
 pub use tree::{Tree, TreeMove, TreeSource};

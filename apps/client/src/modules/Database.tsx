@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
-import { call, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
+import { call, onWebsite, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
 import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
 import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
@@ -376,14 +376,14 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       <div className="page narrow">
         <h1>Database</h1>
         <p className="lead">
-          A database is a folder that holds your games, their headers and a position index for fast searching and
+          A database holds your games, their headers and a position index for fast searching and
           opening trees.
         </p>
         <div className="card-row">
           <button className="card action" onClick={shell.openDatabase}>
             <Icon name="folder" size={22} />
             <strong>Open a database</strong>
-            <span className="muted small">Choose an existing database folder.</span>
+            <span className="muted small">{onWebsite ? 'Pick one of those in this browser.' : 'Choose an existing database folder.'}</span>
           </button>
           <button className="card action" onClick={shell.newDatabase}>
             <Icon name="plus" size={22} />

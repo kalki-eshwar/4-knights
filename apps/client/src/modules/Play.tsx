@@ -13,6 +13,7 @@ import type { Shell } from '../App';
 import { call } from '../api';
 import { START_FEN, storageGet, storageSet } from '../chess';
 import { Board } from '../components/Board';
+import { stageRetry, useStageProblem } from '../board3d/stage';
 import { RivalPicker } from '../components/RivalPicker';
 import { RIVALS, useBoardPrefs } from '../boardTheme';
 import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
@@ -390,7 +391,9 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const live = viewPly === null;
   const prefs = useBoardPrefs();
   // Who sits across the 3D board and makes the engine's moves.
-  const across = prefs.view === '3d' ? RIVALS.find((r) => r.id === prefs.rival) : undefined;
+  const problem = useStageProblem();
+  const invited = prefs.view === '3d' ? RIVALS.find((r) => r.id === prefs.rival) : undefined;
+  const across = problem ? undefined : invited;
   const winner = game?.ending ? winnerOf(game.ending) : null;
   const myTurn = !!game && !game.ending && live && (game.mode === 'local' || game.position.turn === game.player);
   const position = game?.position ?? preview;
@@ -552,6 +555,14 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
         : game.position.turn === game.player
           ? 'Your move'
           : 'The engine is thinking'}
+      {problem && invited && game.mode === 'bot' && (
+        <span className="block">
+          {invited.name} is not here: {problem.charAt(0).toLowerCase() + problem.slice(1)}{' '}
+          <button className="link small" onClick={stageRetry}>
+            Try again
+          </button>
+        </span>
+      )}
     </span>
   );
 

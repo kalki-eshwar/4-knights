@@ -68,6 +68,7 @@ export const RIVALS: { id: RivalId; name: string; about: string }[] = [
   { id: 'kofi', name: 'Grandpa Kofi', about: 'Has played under the same tree for fifty years' },
   { id: 'arjun', name: 'Arjun', about: 'Quick hands, and he enjoys a good move, yours too' },
   { id: 'betty', name: 'Grandma Betty', about: 'Bakes on Sundays and takes your pawns on Mondays' },
+  { id: 'daisy', name: 'Daisy', about: 'Eight years old, and claps when she wins' },
 ];
 
 export const PLACE_IDS: PlaceId[] = ['park', 'library', 'beach', 'roof', 'lake'];

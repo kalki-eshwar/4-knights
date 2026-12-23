@@ -7,7 +7,7 @@
 // along +z (see `people.ts`); `home` says where that is beside the board.
 
 import * as THREE from 'three';
-import { ARM, armBone, boneOf, BONE_COUNT, FINGERS, FORE, GEARS, REST, UPPER, type Bone, type PersonId } from './people';
+import { ARM, armBone, boneOf, BONE_COUNT, BUNCH, FINGERS, FORE, GEARS, REST, UPPER, type Bone, type PersonId } from './people';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const { PI, abs, atan2, exp, hypot, max, min, sin, cos } = Math;
@@ -105,7 +105,7 @@ class ArmMotion {
     const u = clamp((t - this.start) / this.dur, 0, 1);
     const k = machine ? clockwork(u, max(2, Math.round(this.dur * 9))) : soft(u);
     const place = (p: Pose) => (p.onHead ? p.p.clone().applyMatrix4(head) : p.p);
-    const turn = (p: Pose) => (p.onHead ? new THREE.Quaternion().setFromRotationMatrix(head).multiply(p.q) : p.q);
+    const turn = (p: Pose) => (p.onHead ? new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(head)).multiply(p.q) : p.q);
     const p = place(this.from).clone().lerp(place(this.goal), k);
     p.y += this.lift * sin(PI * k);
     this.now = {
@@ -139,11 +139,12 @@ interface Mood {
 const CALM: Mood = { smile: 0.12, brow: 0, frown: 0, open: 0, squint: 0 };
 
 /** What each of them is like. */
-const MANNER: Record<PersonId, { pace: number; calm: Mood; machine?: boolean; beard?: boolean; glasses?: boolean; hands: number }> = {
+const MANNER: Record<PersonId, { pace: number; calm: Mood; machine?: boolean; beard?: boolean; glasses?: boolean; child?: boolean; hands: number }> = {
   turk: { pace: 1.18, calm: { ...CALM, smile: 0, brow: 0.15 }, machine: true, hands: 0 },
   kofi: { pace: 1.12, calm: { ...CALM, smile: 0.25, squint: 0.15 }, beard: true, hands: 1 },
   arjun: { pace: 0.9, calm: CALM, hands: 1 },
   betty: { pace: 1.05, calm: { ...CALM, smile: 0.38, brow: 0.1 }, glasses: true, hands: 1 },
+  daisy: { pace: 0.92, calm: { ...CALM, smile: 0.42, brow: 0.22 }, child: true, hands: 1 },
 };
 
 export type Ended = 'won' | 'lost' | 'drawn';
@@ -191,6 +192,8 @@ export class Player {
   private nod = { at: -9, times: 0, shake: false };
   private pinchAt: THREE.Vector3;
   private gearTurn = 0;
+  /** How far the bunches of hair hang out of line, sideways and forwards, and how fast they swing. */
+  private swing = { x: 0, vx: 0, z: 0, vz: 0, yaw: 0, pitch: 0 };
   private restPose: Record<-1 | 1, Pose>;
 
   constructor(readonly id: PersonId, shape: THREE.BufferGeometry, material: THREE.Material) {
@@ -252,7 +255,7 @@ export class Player {
     const calm = this.manner.calm;
     if (kind === 'hit') this.feel({ ...calm, smile: -0.35, brow: 0.7, frown: 0.25, open: 0.15 }, 1.6);
     else if (kind === 'check') this.feel({ ...calm, smile: -0.1, brow: 0.9, frown: 0, open: 0.35 }, 1.4);
-    else if (kind === 'gotOne') this.feel({ ...calm, smile: 0.75, brow: 0.2, frown: 0, open: 0, squint: 0.35 }, 2.2);
+    else if (kind === 'gotOne') this.feel({ ...calm, smile: this.manner.child ? 1 : 0.75, brow: 0.2, frown: 0, open: this.manner.child ? 0.4 : 0, squint: 0.35 }, 2.2);
     else {
       this.feel({ ...calm, smile: 0.5, brow: 0.45, frown: 0, open: 0, squint: 0.1 }, 2);
       // The Turk nodded three times to say check.
@@ -436,11 +439,29 @@ export class Player {
     this.watch = this.you.clone();
     this.nextLook = this.clock + 6;
     this.feel({ ...this.manner.calm, smile: 1, brow: 0.35, frown: 0, open: this.manner.machine ? 0 : 0.25, squint: 0.6 }, 6);
+    if (this.manner.child) {
+      yield* this.clapping(7);
+      return yield* this.settle(0.7);
+    }
     yield* this.settle(0.8);
     this.posture = -0.12;
     this.nod = { at: this.clock, times: 2, shake: false };
     yield 5;
     this.posture = 0.05;
+  }
+
+  /** Claps her hands before her chest. */
+  private *clapping(times: number): Script {
+    this.posture = -0.04;
+    const hand = (s: -1 | 1, wide: number): Pose => ({ p: V(s * (0.34 + wide), 3.9, 3.5), q: turned(V(-s * 0.18, 0.86, 0.5), V(-s, 0, 0)), grip: GRIPS.flat });
+    for (const s of [-1, 1] as const) this.arms[s].go(this.clock, hand(s, 1.1), 0.5, 0.2);
+    yield 0.5;
+    for (let i = 0; i < times; i++) {
+      for (const s of [-1, 1] as const) this.arms[s].go(this.clock, hand(s, 0), 0.1);
+      yield 0.11;
+      for (const s of [-1, 1] as const) this.arms[s].go(this.clock, hand(s, 0.8), 0.15);
+      yield 0.16;
+    }
   }
 
   /** A good game: a hand over the board. */
@@ -488,7 +509,31 @@ export class Player {
       }
       return;
     }
-    if (glasses && pick < 0.35) {
+    if (this.manner.child && pick < 0.4) {
+      if (pick < 0.2) {
+        // She plays with one of her bunches.
+        const s = -1;
+        const at = (y: number, z: number): Pose => ({ onHead: true, p: V(s * 2.75, y, z), q: turned(V(-s * 0.1, 1, 0.05), V(-s * 0.9, 0, -0.45)), grip: GRIPS.stroke });
+        this.headTilt = -s * 0.12;
+        this.arms[s].go(t, at(-3.5, 1.1), 0.8, 0.2);
+        yield 0.85;
+        for (let i = 0; i < 3; i++) {
+          this.arms[s].go(this.clock, at(-4.1, 0.9), 0.35);
+          this.swing.vx += 0.7;
+          yield 0.4;
+          this.arms[s].go(this.clock, at(-3.5, 1.1), 0.3);
+          yield 0.35;
+        }
+        this.headTilt = 0;
+      } else {
+        // She hums, and sways to it.
+        for (let i = 0; i < 6; i++) {
+          this.headTilt = i % 2 ? 0.17 : -0.17;
+          yield 0.5;
+        }
+        this.headTilt = 0;
+      }
+    } else if (glasses && pick < 0.35) {
       // She puts her glasses straight.
       const s = -1;
       this.arms[s].go(t, { onHead: true, p: V(-2.05, -2.15, 2.3), q: turned(V(0.32, 1, -0.25), V(0.9, -0.1, -0.5)), grip: GRIPS.open }, 0.75, 0.2);
@@ -589,7 +634,7 @@ export class Player {
   }
 
   private bend(t: number, dt: number) {
-    const { machine } = this.manner;
+    const { machine, child } = this.manner;
     const set = (b: Bone) => this.d[boneOf(b)];
     const turn = (x: number, y: number, z: number) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
     const breath = machine ? 0 : sin(t * 1.45) * 0.5 + 0.5;
@@ -646,13 +691,13 @@ export class Player {
       hp = notch(hp);
     }
     this.joint(set('neck'), set('chest'), REST.neck, turn(hp * 0.42, hy * 0.4, -hr * 0.4));
-    this.joint(set('head'), set('neck'), REST.head, turn(hp * 0.58, hy * 0.6, -hr * 0.6));
+    this.joint(set('head'), set('neck'), REST.head, turn(hp * 0.58, hy * 0.6, -hr * 0.6), undefined, child ? V(1.13, 1.13, 1.13) : undefined);
 
     const f = this.face;
     const m = this.mood;
     const smile = f.smile.to(m.smile, dt);
     const brow = f.brow.to(m.brow, dt);
-    const frown = f.frown.to(m.frown, dt);
+    const frown = f.frown.to(child ? m.frown * 0.35 : m.frown, dt);
     const open = f.open.to(m.open, dt);
     const squint = f.squint.to(m.squint + max(0, smile) * 0.25, dt);
     const ey = this.eyeYaw.to(clamp(wantYaw - yaw - hy, -0.5, 0.5), dt);
@@ -667,7 +712,7 @@ export class Player {
       // The eyes look at one thing that is near: a little inwards.
       const cross = clamp(0.68 / max(6, to.length()), 0, 0.1);
       this.joint(set(`eye${n}`), H, eye, turn(ep, ey - s * cross, 0));
-      const lift = 0.36 + 0.16 * brow - 0.22 * squint - 0.12 * frown;
+      const lift = (child ? 0.5 : 0.36) + 0.16 * brow - 0.22 * squint - 0.12 * frown;
       const upper = -lift + ep * 0.75;
       this.joint(set(`lid${n}`), H, eye, turn(upper + (0.34 - upper) * shut, 0, s * 0.05));
       this.joint(set(`under${n}`), H, eye, turn(0.4 - 0.24 * squint + ep * 0.3 - 0.06 * shut, 0, s * -0.04));
@@ -679,7 +724,27 @@ export class Player {
 
     // The works in the chest go faster when it thinks.
     this.gearTurn += dt * (this.thinking || this.busyMoving ? 2.6 : 0.7);
-    for (const g of GEARS) {
+    if (child) {
+      // The bunches lag behind the head, and swing on when it stops.
+      const w = this.swing;
+      const n = Math.ceil(dt / 0.012);
+      for (let i = 0; i < n; i++) {
+        const h = dt / n;
+        w.vx += h * (-95 * w.x - 5 * w.vx);
+        w.vz += h * (-95 * w.z - 5 * w.vz);
+        w.x += h * w.vx;
+        w.z += h * w.vz;
+      }
+      const [all, tip] = [yaw + hy, lean + hp];
+      w.x = clamp(w.x - (all - w.yaw) * 0.75, -0.5, 0.5);
+      w.z = clamp(w.z - (tip - w.pitch) * 0.7, -0.5, 0.5);
+      [w.yaw, w.pitch] = [all, tip];
+      for (const [s, b] of [[1, 'gearA'], [-1, 'gearB']] as const) {
+        // They hang down whichever way the head leans; the head is in the way inwards.
+        const out = max(-0.12, s * (hr * 0.8 + w.x * 0.35));
+        this.joint(set(b), H, V(s * BUNCH.x, BUNCH.y, BUNCH.z), turn(-tip * 0.55 - w.z - s * w.x, 0, s * out));
+      }
+    } else for (const g of GEARS) {
       const at = V(g.x, 3.2 + g.y, 1.72 + g.z);
       const way = g.bone === 'gearA' ? 1 : -1;
       const notch = clockwork((this.gearTurn * 1.6) % 1, 1) + Math.floor(this.gearTurn * 1.6);
@@ -709,7 +774,7 @@ export class Player {
     const S = S0.clone().applyMatrix4(chest);
     const reach = clamp((pose.p.distanceTo(S) - (UPPER + FORE) * 0.82) / 2, 0, 1);
     const up = clamp((pose.p.y - 5) / 5, 0, 1);
-    const move = V(-s * 0.3 * reach, 0.35 * up + 0.12 * reach, 0.75 * reach);
+    const move = V(-s * (0.3 * reach + (this.manner.child ? 0.5 : 0)), 0.35 * up + 0.12 * reach, 0.75 * reach);
     this.joint(D('shoulder'), chest, S0, new THREE.Quaternion(), move);
     S.copy(S0).applyMatrix4(D('shoulder'));
     const W = pose.p.clone();

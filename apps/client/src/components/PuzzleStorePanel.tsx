@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { Shell } from '../App';
-import { inDesktopApp, inNativeApp, isMobile, pickFile } from '../api';
+import { onWebsite, inDesktopApp, inNativeApp, isMobile, pickFile } from '../api';
 import { setPref, usePref } from '../shell/prefs';
 import { addPuzzleFile, COLLECTION_PAGE, fetchPuzzles, installPuzzles, puzzleSets, removePuzzles, SIZES, stopPuzzles, usePuzzleStore, type PuzzleSet } from '../shell/puzzleStore';
 import { mb } from './BundledDatabases';
@@ -156,7 +156,7 @@ export function PuzzleStorePanel({ shell }: { shell: Shell }) {
           )}
         </div>
       )}
-      {choosing && (inNativeApp || !isMobile) && (
+      {choosing && !onWebsite && (inNativeApp || !isMobile) && (
         <details className="puzzle-source" open={!inNativeApp || !!noSets || undefined}>
           <summary className="small">Fetch from the source instead</summary>
           <p className="muted small">

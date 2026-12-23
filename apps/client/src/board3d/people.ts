@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { surface } from './shapes';
 
-export type PersonId = 'turk' | 'kofi' | 'arjun' | 'betty';
+export type PersonId = 'turk' | 'kofi' | 'arjun' | 'betty' | 'daisy';
 
 // --- Bones -------------------------------------------------------------
 
@@ -181,26 +181,31 @@ interface Face {
   warm: string;
   mouth: string;
   iris: string;
+  /** How large the eyes are. */
+  eye?: number;
+  /** 1 for a child: a short chin, a small upturned nose, a mouth nearer to it. */
+  young?: number;
   painted?: boolean;
 }
 
 const FY = REST.face.y;
 
 function faceField(f: Face): Field {
+  const kid = f.young ?? 0;
   return (x0, y0, z) => {
     const x = abs(x0);
     const y = y0 - FY;
     let d = egg(x, y, z, 0, 0.62, -0.3, 1.66, 1.7, 1.9);
-    d = join(d, egg(x, y, z, 0, -0.68, 0.34, 1.3 * f.jaw, 1.5, 1.4), 0.6);
-    d = join(d, ball(x, y, z, 0, -1.84, 1.14, 0.4 * f.chin), 0.55);
+    d = join(d, egg(x, y, z, 0, -0.68 + 0.08 * kid, 0.34, 1.3 * f.jaw, 1.5 - 0.17 * kid, 1.4), 0.6);
+    d = join(d, ball(x, y, z, 0, -1.84 + 0.2 * kid, 1.14, 0.4 * f.chin), 0.55);
     d = join(d, ball(x, y, z, 0.84, -0.52, 1.1, 0.5 * f.cheek), 0.45);
     d = join(d, rod(x, y, z, 0.12, 0.5, 1.6, 0.98, 0.46, 1.2, 0.19 * f.brow, 0.14 * f.brow), 0.3);
     // The hollows of the eyes, and room for the balls in them.
-    d = both(d, -ball(x, y, z, 0.7, 0.05, 1.88, 0.36), 0.4);
-    d = both(d, -ball(x, y, z, REST.eye.x, REST.eye.y, REST.eye.z, 0.425), 0.05);
+    d = both(d, -ball(x, y, z, 0.7, 0.05, 1.88 + 0.05 * kid, 0.36 - 0.06 * kid), 0.4);
+    d = both(d, -ball(x, y, z, REST.eye.x, REST.eye.y, REST.eye.z, 0.425 * (f.eye ?? 1)), 0.05);
     // The nose.
-    let n = rod(x, y, z, 0, 0.3, 1.6, 0, -0.36 * f.noseLong, 1.98, 0.13, 0.18);
-    n = join(n, ball(x, y, z, 0, -0.46 * f.noseLong, 2.03, 0.225 * f.nose), 0.16);
+    let n = rod(x, y, z, 0, 0.3, 1.6 - 0.08 * kid, 0, -0.36 * f.noseLong, 1.98 - 0.12 * kid, 0.13, 0.18 - 0.03 * kid);
+    n = join(n, ball(x, y, z, 0, -0.46 * f.noseLong + 0.03 * kid, 2.03 - 0.06 * kid, 0.225 * f.nose), 0.16);
     n = join(n, ball(x, y, z, 0.21 * f.nose, -0.54 * f.noseLong, 1.84, 0.155 * f.nose), 0.12);
     n = both(n, -ball(x, y, z, 0.12 * f.nose, -0.7 * f.noseLong, 1.97, 0.075), 0.05);
     d = join(d, n, 0.2);
@@ -239,7 +244,7 @@ function facePaint(f: Face): Paint {
     const x = abs(x0);
     const y = y0 - FY;
     let c = skin;
-    c = blend(c, warm, min(1, 0.75 * near(x, y, z, 0.86, -0.5, 1.5, 0.5) + 0.7 * near(x, y, z, 0, -0.46, 2.15, 0.34) + 0.6 * near(x, y, z, 1.75, 0, -0.1, 0.5) + 0.5 * near(x, y, z, 0.7, 0.02, 1.6, 0.42)) * (f.painted ? 0.8 : 1));
+    c = blend(c, warm, min(1, 0.75 * near(x, y, z, 0.86, -0.5, 1.5, 0.5) + 0.7 * near(x, y, z, 0, -0.46, 2.15, 0.34) + 0.6 * near(x, y, z, 1.75, 0, -0.1, 0.5) + 0.5 * (1 - (f.young ?? 0)) * near(x, y, z, 0.7, 0.02, 1.6, 0.42)) * (f.painted ? 0.8 : 1));
     c = blend(c, mouth, step(0.05, -0.02, lip(x, y, z)) * (z > 1.2 ? 1 : 0));
     // Dark between the lips, and in the nose.
     c = blend(c, dark, min(1, step(0.05, 0.0, rod(x, y, z, 0, -1.2, 1.85, 0.52, -1.165, 1.62, 0.02, 0.012)) + 0.8 * near(x, y, z, 0.12 * f.nose, -0.68 * f.noseLong, 1.95, 0.09)));
@@ -275,11 +280,11 @@ const facePulls: Pulls = (x, y0, z) => {
 
 /** Eyes with their lids: balls and shells that turn. */
 function eyes(sc: Sculptor, f: Face) {
-  const [white, iris, skin] = [hex(f.painted ? '#efe6d2' : '#ece7e0'), hex(f.iris), blend(hex(f.skin), hex(f.warm), 0.45)];
+  const [white, iris, skin] = [hex(f.painted ? '#efe6d2' : '#ece7e0'), hex(f.iris), blend(hex(f.skin), hex(f.warm), f.young ? 0.12 : 0.45)];
   const rim = blend(skin, [0.02, 0.01, 0.008], 0.75);
   for (const s of [1, -1]) {
     const c = V(s * REST.eye.x, FY + REST.eye.y, REST.eye.z);
-    const r = 0.375;
+    const r = 0.375 * (f.eye ?? 1);
     // Rings around the look, so that the edges of iris and pupil are sharp.
     const rings: [number, Rgb][] = [[0, [0.004, 0.004, 0.004]], [0.2, [0.004, 0.004, 0.004]], [0.215, blend(iris, [1, 1, 1], 0.22)], [0.42, iris], [0.52, blend(iris, [0, 0, 0], 0.55)], [0.555, blend(white, iris, 0.35)], [0.61, white], [0.9, white], [1.4, blend(white, [0.6, 0.2, 0.15], 0.25)], [2, white], [Math.PI, white]];
     const pos: number[] = [];
@@ -310,7 +315,7 @@ function eyes(sc: Sculptor, f: Face) {
     sc.add(g, { kind: 'plain', rough: 0.07 }, () => col[i++], only(B[s > 0 ? 'eyeL' : 'eyeR']));
     // The lids: the edge of each is level, half shut; opening turns them away.
     for (const upper of [true, false]) {
-      const shell = new THREE.SphereGeometry(0.425, 32, 14, 0, Math.PI * 2, upper ? 0 : Math.PI / 2, Math.PI / 2);
+      const shell = new THREE.SphereGeometry(0.425 * (f.eye ?? 1), 32, 14, 0, Math.PI * 2, upper ? 0 : Math.PI / 2, Math.PI / 2);
       shell.translate(c.x, c.y, c.z);
       sc.add(shell, f.painted ? { kind: 'wood', rough: 0.3 } : { kind: 'skin', rough: 0.5 }, (_x, y, z) => (z > c.z + 0.1 && abs(y - c.y) < 0.045 ? (upper ? rim : blend(skin, rim, 0.35)) : skin), only(B[`${upper ? 'lid' : 'under'}${s > 0 ? 'L' : 'R'}` as Bone]));
     }
@@ -325,7 +330,7 @@ function eyebrows(sc: Sculptor, color: string, thick: number, stuff: Stuff = { k
         const [a, y] = [x * s, y0 - FY];
         let d = rod(a, y, z, 0.27, 0.57, 1.8, 0.74, 0.55 + arch, 1.68, 0.075 * thick, 0.085 * thick);
         d = join(d, rod(a, y, z, 0.74, 0.55 + arch, 1.68, 1.14, 0.44, 1.3, 0.085 * thick, 0.03), 0.06);
-        return d + 0.018 * sin(a * 52 + y * 30);
+        return d + 0.018 * min(1, thick * thick) * sin(a * 52 + y * 30);
       },
       s > 0 ? [0.1, FY + 0.2, 1.1] : [-1.3, FY + 0.2, 1.1],
       s > 0 ? [1.3, FY + 0.85, 2.1] : [-0.1, FY + 0.85, 2.1],
@@ -461,7 +466,8 @@ function arms(sc: Sculptor, sl: Sleeve, skin: { stuff: Stuff; paint: Paint }, th
         d = both(d, cut, 0.08);
         const wave = 0.5 + 0.5 * step(1.2, 0, abs(t));
         d += 0.032 * wave * sin(t * 21 + x * 2 + sin(y * 3) * 1.6) + 0.03 * sin(y * 3.1 + x * 2.3 + z);
-        return both(d, -max(d + 0.16, -cut - 0.5), 0.05);
+        // Only there: the front of the upper arm may lie as far forward.
+        return both(d, -max(d + 0.16, max(-cut - 0.5, ball(x, y, z, C.x, C.y, C.z, 0.85))), 0.05);
       },
       [lx, -0.6, -1.7],
       [hx, 7, 6.6],
@@ -603,7 +609,7 @@ function shell(face: Field, off: number, rough: Field, where: Field): Field {
   return (x, y, z) => both(face(x, y, z) - off + rough(x, y, z), where(x, y, z), 0.1);
 }
 
-// --- The four ------------------------------------------------------------
+// --- Who there is ------------------------------------------------------------
 
 function turk(sc: Sculptor) {
   const f: Face = { jaw: 0.98, chin: 1.1, cheek: 0.95, nose: 1.0, noseLong: 1.12, lips: 0.85, brow: 1.15, ear: 1, age: 0.35, skin: '#c08a5c', warm: '#b5573c', mouth: '#8e2f27', iris: '#7a4a1e', painted: true };
@@ -981,7 +987,141 @@ function betty(sc: Sculptor) {
   legs(sc, '#4a4f63', '#4a2d2a', 1.05);
 }
 
-const MAKE: Record<PersonId, (sc: Sculptor) => void> = { turk, kofi, arjun, betty };
+/** Where the bunches of Daisy's hair hang from the head, for the left one. */
+export const BUNCH = V(1.86, FY + 0.5, -0.55);
+
+function daisy(sc: Sculptor) {
+  const f: Face = { jaw: 1, chin: 0.62, cheek: 1.36, nose: 0.8, noseLong: 0.86, lips: 0.62, brow: 0.3, ear: 0.86, age: 0, skin: '#e6b496', warm: '#e29580', mouth: '#d08478', iris: '#4f7d4a', eye: 1.3, young: 1 };
+  const skin: Stuff = { kind: 'skin', rough: 0.5 };
+  const hair: Stuff = { kind: 'hair', rough: 0.5 };
+  const [light, deep] = [hex('#a8552a'), hex('#6f3216')];
+  const base = facePaint(f);
+  // Freckles over the nose and the cheeks.
+  const spots = Array.from({ length: 26 }, (_, i) => {
+    const a = ((i * 0.618034) % 1) * 2 - 1;
+    return [a * 1.15, -0.28 - 0.34 * ((i * 0.7548777) % 1), 0.03 + 0.014 * ((i * 0.5698403) % 1)];
+  });
+  const freckle = hex('#a8623f');
+  sc.field(faceField(f), [-2.05, FY - 2.5, -2.4], [2.05, FY + 2.5, 2.45], 0.05, skin, (x, y, z) => {
+    let c = base(x, y, z);
+    if (z > 1) for (const [a, b, r] of spots) c = blend(c, freckle, 0.3 * step(r + 0.035, r, hypot(x - a, y - FY - b)));
+    return c;
+  }, facePulls);
+  eyes(sc, f);
+  sc.field((x, y, z) => rod(x, y, z, 0, 5.4, -0.35, 0, 8.7, -0.15, 0.8, 0.7), [-1.4, 4.6, -1.6], [1.4, 9.2, 1.3], 0.12, skin, plain(f.skin), (_x, y) => [
+    [B.chest, step(6.6, 5.9, y)],
+    [B.neck, step(5.9, 6.6, y) * step(8.3, 7.4, y)],
+    [B.head, step(7.4, 8.3, y)],
+  ]);
+  eyebrows(sc, '#9a5230', 0.6, hair, 0.16);
+  // Hair with a parting in the middle, combed to both sides, and a fringe.
+  const strands: Paint = (x, y, z) => blend(light, deep, 0.5 + 0.5 * sin(x * 19 + z * 8 + sin(y * 1.6) * 1.8));
+  sc.field(
+    (x, y0, z) => {
+      const y = y0 - FY;
+      let d = egg(x, y, z, 0, 0.7, -0.36, 1.86, 1.78, 2.12);
+      if (y > 0.9) d += 0.1 * Math.exp(-((x / 0.075) ** 2)) * step(1.3, 0.6, z);
+      const a = abs(x);
+      const fringe = 0.86 + 0.09 * sin(x * 8.5) - 0.32 * step(0.95, 1.55, a);
+      const line = z > 0.3 ? mix(-0.45, fringe, step(0.3, 0.9, z)) : -0.45 - 0.75 * step(0.2, -1.2, z);
+      d = both(d, line - y, 0.12);
+      return d + 0.017 * sin((a * 1.1 + z * 0.35) * 17 + sin(y * 1.3) * 1.5) + 0.006 * sin(x * 41 + y * 4);
+    },
+    [-2.2, FY - 1.7, -2.8],
+    [2.2, FY + 2.8, 2.2],
+    0.06,
+    hair,
+    strands,
+    onHead,
+  );
+  // Two bunches, which swing when she turns her head.
+  for (const s of [1, -1]) {
+    const bunch = only(B[s > 0 ? 'gearA' : 'gearB']);
+    sc.field(
+      (x0, y0, z0) => {
+        const [x, y, z] = [x0 * s - BUNCH.x, y0 - BUNCH.y, z0 - BUNCH.z];
+        let d = rod(x, y, z, 0.1, 0.02, 0, 0.5, -0.35, 0, 0.2, 0.46);
+        d = join(d, rod(x, y, z, 0.5, -0.35, 0, 0.62, -1.35, 0.1, 0.5, 0.46), 0.25);
+        d = join(d, rod(x, y, z, 0.62, -1.35, 0.1, 0.4, -2.25, 0.2, 0.44, 0.08), 0.25);
+        const turn = Math.atan2(z - 0.1, x - 0.55);
+        return d + 0.05 * sin(turn * 5 + y * 3.4) + 0.016 * sin(turn * 17 + y * 6);
+      },
+      s > 0 ? [1.5, FY - 2.4, -1.5] : [-3.3, FY - 2.4, -1.5],
+      s > 0 ? [3.3, FY + 1.1, 0.6] : [-1.5, FY + 1.1, 0.6],
+      0.06,
+      hair,
+      strands,
+      bunch,
+    );
+    // A band of cloth around each.
+    const band = new THREE.TorusGeometry(0.25, 0.12, 12, 28).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), V(s * 0.8, -0.55, 0).normalize()));
+    sc.add(band.translate(s * (BUNCH.x + 0.16), BUNCH.y - 0.03, BUNCH.z), { kind: 'cloth', rough: 0.8 }, plain('#e4574c'), bunch);
+  }
+  /** A daisy, facing along `out`. */
+  const flower = (at: THREE.Vector3, out: THREE.Vector3, r: number, pulls: Pulls) => {
+    const q = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), out.clone().normalize());
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2;
+      const p = new THREE.SphereGeometry(1, 12, 8).scale(r * 0.42, r * 0.19, r * 0.07).translate(r * 0.62, 0, 0).rotateZ(a);
+      sc.add(p.applyQuaternion(q).translate(at.x, at.y, at.z), { kind: 'plain', rough: 0.7 }, plain('#f6f3ea'), pulls);
+    }
+    sc.add(new THREE.SphereGeometry(r * 0.3, 16, 10).scale(1, 1, 0.55).translate(0, 0, r * 0.07).applyQuaternion(q).translate(at.x, at.y, at.z), { kind: 'cloth', rough: 0.9 }, plain('#f0b323'), pulls);
+  };
+  flower(V(-1.22, FY + 1.72, 1.02), V(-0.62, 0.62, 0.62), 0.52, onHead);
+  // A striped shirt under dungarees.
+  const [yellow, white, denim, seam] = [hex('#f2bd3d'), hex('#f7efdd'), hex('#3f618f'), hex('#d9a35c')];
+  const body = torsoField(0.82, 0.92);
+  const stripes: Paint = (_x, y) => blend(yellow, white, step(-0.25, 0.25, sin(y * 4.4)));
+  // Around the sleeves they run across the arm.
+  const cuffs: Paint = (x, y, z) => {
+    const { S, E } = armAt(x < 0 ? -1 : 1);
+    return blend(yellow, white, step(-0.25, 0.25, sin(along(S, E, x, y, z) * UPPER * 4.4)));
+  };
+  sc.field(body, [-4, -5.2, -3], [4, 7.4, 3], 0.1, { kind: 'cloth', rough: 0.9 }, stripes, bodyPulls);
+  const over = torsoField(0.82, 0.92, 0.14);
+  sc.field(
+    (x0, y, z) => {
+      const x = abs(x0);
+      // The bib in front and behind, all around below it, and two straps.
+      const bib = max(x - 1.28, y - 4.15);
+      const low = y - 1.35 + 0.5 * step(1.2, 2.4, x);
+      const strap = max(abs(x - 1.02 - 0.05 * (y - 4)) - 0.27, 3.6 - y);
+      return both(both(over(x0, y, z), min(min(bib, low), strap), 0.08), -max(over(x0, y, z) + 0.3, -9), 0.02);
+    },
+    [-4, -5.3, -3],
+    [4, 7.4, 3],
+    0.085,
+    { kind: 'cloth', rough: 0.85 },
+    (x0, y, z) => {
+      const x = abs(x0);
+      const edge = y > 1.7 ? min(abs(x - 1.16), abs(y - 4.02) + (x > 1.2 ? 1 : 0)) : 1;
+      return blend(blend(denim, [0.02, 0.03, 0.06], 0.18 + 0.18 * sin(x0 * 3.1 + y * 2.3 + z)), seam, z > 0 && y < 4.2 ? 0.7 * step(0.06, 0.02, edge) : 0);
+    },
+    bodyPulls,
+  );
+  const front = (x: number, y: number) => {
+    let z = 3;
+    while (z > 0 && over(x, y, z) > 0) z -= 0.02;
+    return z;
+  };
+  for (const s of [-1, 1]) sc.add(new THREE.CylinderGeometry(0.21, 0.21, 0.09, 22).rotateX(Math.PI / 2).translate(s * 1.0, 3.82, front(1.0, 3.82) + 0.05), { kind: 'plain', rough: 0.28, metal: 1 }, plain('#d8b15a'), only(B.chest));
+  flower(V(0, 2.75, front(0, 2.75) + 0.05), V(0, 0.02, 1), 0.62, only(B.chest));
+  arms(sc, { to: 0.13, thick: 0.86, flare: 0.3, stuff: { kind: 'cloth', rough: 0.9 }, paint: cuffs }, { stuff: skin, paint: plain(f.skin) }, 0.8);
+  // A bracelet of beads she threaded herself.
+  const { E, W } = armAt(-1);
+  const at = E.clone().lerp(W, 0.9);
+  const turn = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), W.clone().sub(E).normalize());
+  const beads = ['#e4574c', '#f0b323', '#4f9d69', '#4a86c5', '#a56bb5'];
+  for (let i = 0; i < 15; i++) {
+    const a = (i / 15) * Math.PI * 2;
+    const p = V(cos(a) * 0.43, sin(a) * 0.43, 0).applyQuaternion(turn).add(at);
+    sc.add(new THREE.SphereGeometry(0.095, 12, 8).translate(p.x, p.y, p.z), { kind: 'plain', rough: 0.25 }, plain(beads[i % 5]), only(armBone(-1, 'fore')));
+  }
+  hands(sc, skin, { skin: '#dfa98a', palm: '#e8b09c', nail: '#efc3b2' }, 0.86);
+  legs(sc, '#3f618f', '#c94b45', 0.85);
+}
+
+const MAKE: Record<PersonId, (sc: Sculptor) => void> = { turk, kofi, arjun, betty, daisy };
 
 export function sculpt(id: PersonId, coarse = 1): THREE.BufferGeometry {
   const sc = new Sculptor(coarse);

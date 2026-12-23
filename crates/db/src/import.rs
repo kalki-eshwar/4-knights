@@ -483,7 +483,7 @@ impl Database {
             let data = std::fs::read(path)?;
             self.import_pgn_bytes(&data, options, progress)
         } else {
-            let map = unsafe { memmap2::Mmap::map(&file)? };
+            let map = unsafe { crate::map::Mmap::map(&file)? };
             self.import_pgn_bytes(&map, options, progress)
         }
     }

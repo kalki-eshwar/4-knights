@@ -66,6 +66,8 @@ pub struct Database {
     /// The count of changes to stored games (`edits` in the `info` table)
     /// that `meta` includes: another program's change raises it.
     pub(crate) edits: i64,
+    /// The fingerprints of its games, once they were asked for.
+    pub(crate) prints: std::sync::Mutex<crate::sync::Prints>,
 }
 
 /// One stored game with its main line decoded.
@@ -218,6 +220,7 @@ impl Database {
             interners: None,
             deleted: 0,
             edits: 0,
+            prints: Default::default(),
         };
         let lock = db.lock_disk(Some(LOCK_WAIT))?;
         db.sync(&lock)?;

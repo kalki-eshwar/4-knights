@@ -236,6 +236,11 @@ export function surface(f: (x: number, y: number, z: number) => number, lo: numb
   for (let k = 0; k < n[2] - 1; k++) {
     for (let j = 0; j < n[1] - 1; j++) {
       for (let i = 0; i < n[0] - 1; i++) {
+        // Most cells are all inside or all outside.
+        const o = at(i, j, k);
+        const [dj, dk] = [n[0], n[0] * n[1]];
+        const inside = val[o] < 0;
+        if (inside === val[o + 1] < 0 && inside === val[o + dj] < 0 && inside === val[o + dj + 1] < 0 && inside === val[o + dk] < 0 && inside === val[o + dk + 1] < 0 && inside === val[o + dk + dj] < 0 && inside === val[o + dk + dj + 1] < 0) continue;
         const sum = [0, 0, 0];
         let hits = 0;
         for (let e = 0; e < 12; e++) {
@@ -263,7 +268,9 @@ export function surface(f: (x: number, y: number, z: number) => number, lo: numb
   for (let k = 1; k < n[2] - 1; k++) {
     for (let j = 1; j < n[1] - 1; j++) {
       for (let i = 1; i < n[0] - 1; i++) {
-        const here = val[at(i, j, k)] < 0;
+        const o = at(i, j, k);
+        const here = val[o] < 0;
+        if (here === val[o + 1] < 0 && here === val[o + n[0]] < 0 && here === val[o + n[0] * n[1]] < 0) continue;
         const quad = (next: number, a: number, b: number, c: number, d: number) => {
           if (here === val[next] < 0) return;
           const q = here ? [a, b, c, d] : [a, d, c, b];

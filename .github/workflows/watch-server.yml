@@ -1,0 +1,33 @@
+# Looks at the owner's server once a day. GitHub mails the owner when a run
+# fails: when the server does not answer, its certificate is about to run out,
+# or it has used 70 % of its room or of the month's downloads. New uploads are
+# refused well before anything beyond the server's own disk would be needed.
+
+name: Watch server
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  look:
+    if: ${{ vars.DEPLOY_DOMAIN != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Answers, with a valid certificate and room to spare
+        env:
+          DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+        run: |
+          test "$(curl -fsS --retry 5 --retry-all-errors --retry-delay 20 "https://$DOMAIN/health")" = ok ||
+            { echo "::error::The server does not answer."; exit 1; }
+          echo | openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" 2> /dev/null |
+            openssl x509 -noout -checkend $((10 * 24 * 3600)) ||
+            { echo "::error::The certificate runs out within ten days."; exit 1; }
+          status=$(curl -fsS --retry 5 --retry-all-errors "https://$DOMAIN/api/status")
+          echo "Percent used: $status"
+          test "$(echo "$status" | jq -r .warn)" = false ||
+            { echo "::error::The server is filling up: $status"; exit 1; }

@@ -22,7 +22,7 @@ describe('lichess sign-in', () => {
   });
 
   test('the page to approve names the app, the way back and what is asked for', () => {
-    const u = new URL(authorizeUrl({ port: 4242, challenge: 'abc', state: 'xyz' }));
+    const u = new URL(authorizeUrl({ back: redirectUri(4242), challenge: 'abc', state: 'xyz' }));
     assert.equal(u.origin + u.pathname, 'https://lichess.org/oauth');
     assert.equal(u.searchParams.get('response_type'), 'code');
     assert.equal(u.searchParams.get('client_id'), CLIENT_ID);

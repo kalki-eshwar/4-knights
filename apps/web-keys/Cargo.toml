@@ -1,0 +1,13 @@
+[package]
+name = "sq-web-keys"
+description = "Password stretching for the website's sign-in page, before the core is there"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sq-keys = { path = "../../crates/keys" }

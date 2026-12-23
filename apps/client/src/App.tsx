@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reconcileEngines } from './engines';
-import { call, inDesktopApp, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
+import { call, onWebsite, inDesktopApp, inMobileApp, inNativeApp, isMobile, pickFolder, pickNewFolder, saveText } from './api';
 import { applyBoardPrefs, type BoardPrefs, loadBoardPrefs } from './boardTheme';
 import { START_FEN, storageGet, storageSet } from './chess';
 import { BoardSettings } from './components/BoardSettings';
@@ -59,7 +59,7 @@ import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
 import { mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
 import { buildTreePgn } from './shell/pgn';
-import { edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
+import { cleanName, edit as editKnown, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
 import { tacticPgn } from './shell/tactic';
 import { SaveToDialog } from './components/SaveToDialog';
 import { SaveGames, type SaveReason } from './components/SaveGames';
@@ -74,6 +74,8 @@ import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
 import { WorkBar } from './components/WorkBar';
+import { RecoveryCode } from './components/RecoveryCode';
+import { changed as syncSoon, moved as databaseMoved, startSyncing, useAccount } from './shell/cloud/account';
 import { comboFromEvent, owner } from './shortcuts';
 import { getPrefs, setPref, usePref } from './shell/prefs';
 import { DatabaseView } from './modules/Database';
@@ -202,6 +204,9 @@ export interface Shell {
   openText: (text: string, section?: SectionId) => Promise<void>;
   /** Same, but stays on the screen: for the screens that work on the game on the board. */
   loadText: (text: string) => Promise<boolean>;
+  /** Opens one group of the settings. */
+  openSettings: (group: 'account') => void;
+  settingsRequest: { group: 'account'; n: number } | null;
   /** The databases known on this device; the open one is the main database. */
   known: KnownDb[];
   /** Makes another known database the main one (the search, the opening tree and the games list read it). */
@@ -326,6 +331,8 @@ export default function App() {
     return stored === 'light' || stored === 'dark' ? stored : 'system';
   });
   const [backendError, setBackendError] = useState<string | null>(null);
+  const account = useAccount();
+  const [laterCloud, setLaterCloud] = useState(false);
   const [boardPrefs, setBoardPrefs] = useState<BoardPrefs>(loadBoardPrefs);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [askParts] = useState(() => inNativeApp && !askedParts());
@@ -363,8 +370,9 @@ export default function App() {
         setBackendError(null);
         let d = await call<DbInfo | null>('database_info');
         // On desktop, reopen the database used last time.
-        const last = storageGet<string | null>('sq.lastdb', null);
-        if (!d && last && !isMobile) {
+        // The website opens the one used last on any device that has one.
+        const last = storageGet<string | null>('sq.lastdb', null) ?? (onWebsite ? (loadKnown()[0]?.path ?? null) : null);
+        if (!d && last && (!isMobile || onWebsite)) {
           try {
             d = await call<DbInfo>('open_database', { path: last, create: false });
           } catch (e) {
@@ -387,7 +395,7 @@ export default function App() {
         setBackendError((e as Error).message);
         // In a browser the backend is `sq serve`, which may simply not be
         // started yet: keep trying, and the banner goes once it answers.
-        if (!inNativeApp) retry = window.setTimeout(start, 3000);
+        if (!inNativeApp && !onWebsite) retry = window.setTimeout(start, 3000);
       }
     };
     void start();
@@ -963,7 +971,8 @@ export default function App() {
       try {
         const d = await call<DbInfo>('open_database', { path, create });
         setDb(d);
-        notify(`${d.name} is now the main database: ${d.games.toLocaleString()} games`, 'success');
+        const known = knownNow.current.find((k) => k.path === d.path);
+        notify(`${known ? nameOf(known) : d.name} is now the main database: ${d.games.toLocaleString()} games`, 'success');
         if (!stay) openDatabaseTab(d.path);
       } catch (e) {
         notify((e as Error).message, 'error');
@@ -986,11 +995,26 @@ export default function App() {
   );
 
   const openDatabase = useCallback(async () => {
+    // A browser has no folders: the databases there are, are on this page.
+    if (onWebsite) return go('manager', 'database');
     const path = await pick(() => pickFolder('Open a database folder'));
     if (path) await openAt(path, false);
-  }, [openAt, pick]);
+  }, [go, openAt, pick]);
 
   const newDatabase = useCallback(async () => {
+    if (onWebsite) {
+      const label = cleanName(window.prompt('A name for the new database', 'My games') ?? '');
+      if (!label) return;
+      const plain = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'games';
+      try {
+        const d = await call<DbInfo>('open_database', { path: await call<string>('own_database_path', { name: `${plain}-${Date.now().toString(36)}` }), create: true });
+        addKnownDatabase(d, { label });
+        await openAt(d.path, false);
+      } catch (e) {
+        notify(`Could not create the database: ${(e as Error).message}`, 'error');
+      }
+      return;
+    }
     const path = await pick(() => pickNewFolder('Create a new database', 'My games'));
     if (path) await openAt(path, true);
   }, [openAt, pick]);
@@ -1021,6 +1045,15 @@ export default function App() {
     });
   }, []);
 
+  const [settingsRequest, setSettingsRequest] = useState<Shell['settingsRequest']>(null);
+  const openSettings = useCallback(
+    (group: 'account') => {
+      setSettingsRequest((r) => ({ group, n: (r?.n ?? 0) + 1 }));
+      go('settings');
+    },
+    [go],
+  );
+
   const [gamesVersion, setGamesVersion] = useState(0);
   /** Takes in a database's summary after its games changed. */
   const databaseChanged = useCallback((d: DbInfo) => {
@@ -1028,6 +1061,24 @@ export default function App() {
     setKnown((list) => (list.some((k) => k.path === d.path) ? remember(list, d) : list));
     setGamesVersion((n) => n + 1);
   }, []);
+  // The account's data is kept the same with its other devices while the app runs.
+  const renameNow = useRef<(path: string, name: string) => Promise<string | null>>(async () => null);
+  const knownNow = useRef(known);
+  knownNow.current = known;
+  useEffect(
+    () =>
+      startSyncing({
+        databases: () => knownNow.current.map((d) => ({ path: d.path, kind: kindOf(d), label: nameOf(d), games: d.games })),
+        databaseReady: (info, label, kind) => {
+          addKnownDatabase(info, { label, kind });
+          databaseChanged(info);
+        },
+        rename: (path, name) => renameNow.current(path, name),
+      }),
+    [addKnownDatabase, databaseChanged],
+  );
+  useEffect(() => syncSoon(), [gamesVersion, known]);
+
   const gameChanged = useCallback(
     (oldId: number, r: GameUpdated) => {
       const id = r.game.header.id;
@@ -1133,7 +1184,7 @@ export default function App() {
     [commit, databaseChanged, notify, restoreGames],
   );
 
-  const renameDatabase = useCallback(
+  const renameHere = useCallback(
     async (path: string, name: string): Promise<string | null> => {
       try {
         const r = await call<{ database: DbInfo; folder_renamed: boolean }>('rename_database', { path, name });
@@ -1160,6 +1211,15 @@ export default function App() {
     },
     [commit, notify, setActiveId],
   );
+  const renameDatabase = useCallback(
+    async (path: string, name: string) => {
+      const now = await renameHere(path, name);
+      if (now) await databaseMoved(path, now);
+      return now;
+    },
+    [renameHere],
+  );
+  renameNow.current = renameHere;
 
   const openOwnDatabase = useCallback(
     async (kind: 'lichess' | 'mine') => {
@@ -1473,6 +1533,8 @@ export default function App() {
     openText,
     loadText,
     known,
+    openSettings,
+    settingsRequest,
     switchDatabase,
     forgetDatabase,
     openDatabaseTab,
@@ -1514,6 +1576,7 @@ export default function App() {
   return (
     <div className={`app ${!phone && ribbon.length === 0 ? 'no-ribbon' : ''}`}>
       <WorkBar />
+      <RecoveryCode />
       {phone ? (
         <PhoneBar shell={shell} module={module} section={section} tools={ribbon.length > 0} onTools={() => setToolsOpen(true)} />
       ) : (
@@ -1539,7 +1602,7 @@ export default function App() {
       <main className="main">
         {backendError && (
           <div className="banner error">
-            {inNativeApp
+            {inNativeApp || onWebsite
               ? `The chess engine could not start: ${backendError}`
               : 'This browser preview has no chess service to talk to. Start it with `sq serve`; the page reconnects by itself.'}
           </div>
@@ -1572,6 +1635,17 @@ export default function App() {
                 {updates.app ? 'Details' : 'Review'}
               </button>
             )}
+          </div>
+        )}
+        {account.waiting && !account.syncing && !laterCloud && module !== 'settings' && (
+          <div className="banner info">
+            Your repertoire, progress or settings changed on another device.{' '}
+            <button className="link" onClick={() => location.reload()}>
+              Load them now
+            </button>{' '}
+            <button className="link" onClick={() => setLaterCloud(true)}>
+              Later
+            </button>
           </div>
         )}
         <section hidden={module !== 'home'} className="module">

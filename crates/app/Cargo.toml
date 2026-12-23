@@ -12,6 +12,7 @@ sq-pgn = { path = "../pgn" }
 sq-db = { path = "../db" }
 sq-engine = { path = "../engine" }
 sq-stockfish = { path = "../stockfish" }
+sq-keys = { path = "../keys" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

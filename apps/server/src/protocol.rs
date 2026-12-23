@@ -224,6 +224,10 @@ pub enum ServerMsg {
         games: Vec<LiveGameInfo>,
         online: usize,
     },
+    /// What changed in the lobby, for a connection made to
+    /// `/ws?lobby=changes`. It is sent the lobby whole first, and again
+    /// whenever it has missed changes.
+    LobbyChanges(LobbyChanges),
     Challenge {
         challenge: ChallengeInfo,
     },
@@ -306,6 +310,35 @@ pub struct SeekInfo {
     pub category: Category,
     pub rated: bool,
     pub color: ColorChoice,
+}
+
+/// To bring a lobby up to date: take out what is gone, then put in what is
+/// new, by number. A seek may be named as gone that was never listed.
+#[derive(Debug, Clone, Serialize)]
+pub struct LobbyChanges {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seeks: Vec<SeekInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seeks_gone: Vec<u64>,
+    /// Still open, but not among the newest any more: only for whoever
+    /// made them to keep.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seeks_unlisted: Vec<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<LiveGameInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub games_gone: Vec<String>,
+    pub online: usize,
+}
+
+impl LobbyChanges {
+    pub fn only_online(&self) -> bool {
+        self.seeks.is_empty()
+            && self.seeks_gone.is_empty()
+            && self.seeks_unlisted.is_empty()
+            && self.games.is_empty()
+            && self.games_gone.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

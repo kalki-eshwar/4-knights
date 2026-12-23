@@ -13,7 +13,8 @@ path = "src/main.rs"
 [dependencies]
 sq-rules = { path = "../../crates/rules" }
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,5 +24,16 @@ sha2 = "0.10"
 rand = "0.9"
 clap = { version = "4", features = ["derive"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[build-dependencies]
+flate2 = "1"
+
 [dev-dependencies]
 tokio-tungstenite = "0.27"
+# For examples/crowd.rs, which goes through the proxy as people do.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"

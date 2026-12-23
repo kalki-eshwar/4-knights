@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -38,14 +39,15 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::AbortHandle;
 
+use crate::cloud::{self, Cloud};
 use crate::game::{LiveGame, Player};
 use crate::glicko;
 use crate::limits::IpKey;
 use crate::protocol::{
-    Category, ChallengeInfo, ChatLine, ClientMsg, ColorChoice, PROTOCOL_VERSION, Profile,
-    RatingChange, RatingInfo, SeekInfo, ServerMsg, TimeControl, UserInfo,
+    Category, ChallengeInfo, ChatLine, ClientMsg, ColorChoice, LobbyChanges, PROTOCOL_VERSION,
+    Profile, RatingChange, RatingInfo, SeekInfo, ServerMsg, TimeControl, UserInfo,
 };
-use crate::store::{self, GameRecord, RatedResult, Store, StoreError, UserId};
+use crate::store::{self, GameRecord, Keys, RatedResult, Store, StoreError, UserId};
 
 pub type ConnId = u64;
 
@@ -135,18 +137,24 @@ const RECENT_GAMES: u32 = 20;
 /// held in memory) once there are more than this, even before they have
 /// been idle for `Config::guest_idle`.
 const MAX_GUESTS: usize = 50_000;
-/// The lobby goes out at most this often. Every connection signed in gets
-/// it whole, so sending it on every change would cost connections x
-/// changes; a burst of sign-ins or game starts is sent as one update
-/// instead.
+/// The lobby goes out at most this often: a burst of sign-ins or game
+/// starts is sent as one update.
 pub const LOBBY_EVERY: Duration = Duration::from_millis(500);
 /// Lobby updates sent per second, in bytes summed over every connection,
 /// at most: with many players online the lobby goes out less often than
-/// `LOBBY_EVERY`. A full lobby (`LOBBY_SEEKS` seeks and `LOBBY_GAMES`
-/// games) is about 50 KB, so sent to 6,500 connections (signed in and not
-/// playing) it is 6,500 x 50 KB = 325 MB a time, and goes out about every
-/// 325 MB / 64 MiB/s = 4.8 s.
-const LOBBY_BYTES_PER_SEC: f64 = 64.0 * 1024.0 * 1024.0;
+/// `LOBBY_EVERY`. A connection gets the lobby whole once and then what
+/// changed (`ServerMsg::LobbyChanges`), usually a few hundred bytes; even
+/// at the limit a whole month of it stays under what small servers may
+/// send for nothing (10 TB).
+const LOBBY_BYTES_PER_SEC: f64 = 2.5 * 1024.0 * 1024.0;
+/// The same for apps up to 0.19, which only understand the lobby whole: a
+/// full one is about 50 KB.
+const OLD_LOBBY_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
+/// Once the month's traffic is used up the lobby goes out only this often.
+const LOBBY_WHEN_USED_UP: Duration = Duration::from_secs(30);
+/// What sending one message costs besides its text: encryption and
+/// packets around it.
+pub(crate) const MESSAGE_OVERHEAD: usize = 100;
 /// Live games listed in the lobby: the ones started last. A list of every
 /// game would make each update (to every connection) grow with the number
 /// of games. Players are not sent the lobby during their own game, so
@@ -175,25 +183,80 @@ const HASHING_AT_ONCE: usize = 4;
 /// still waiting, so a client on a slow link has at most one lobby
 /// waiting and its moves never queue behind old ones. The writer sends
 /// it once everything queued before has gone (see `next_out` in `lib.rs`).
+///
+/// A connection that understands changes gets those instead of the whole
+/// lobby, unless it has missed some.
 #[derive(Default)]
 pub struct LatestLobby {
-    text: Mutex<Option<Utf8Bytes>>,
+    /// Whether the app at the other end understands changes.
+    changes: bool,
+    waiting: Mutex<Waiting>,
     ready: Notify,
 }
 
+#[derive(Default)]
+struct Waiting {
+    /// One whole lobby, or changes, or one and then the other.
+    texts: VecDeque<Utf8Bytes>,
+    /// Whether what was sent and what waits add up to the lobby as last
+    /// broadcast, so that changes to that can follow.
+    up_to_date: bool,
+}
+
 impl LatestLobby {
+    pub fn new(changes: bool) -> LatestLobby {
+        LatestLobby {
+            changes,
+            ..LatestLobby::default()
+        }
+    }
+
     pub(crate) fn put(&self, text: Utf8Bytes) {
-        *self.slot() = Some(text);
+        let mut w = self.waiting();
+        w.texts.clear();
+        w.texts.push_back(text);
+        w.up_to_date = true;
+        drop(w);
         self.ready.notify_one();
     }
 
+    /// Puts what changed, or the lobby as it is now for a connection that
+    /// has missed changes or is falling behind. Returns the bytes added.
+    fn put_change(&self, change: &Utf8Bytes, whole: impl FnOnce() -> Utf8Bytes) -> usize {
+        let mut w = self.waiting();
+        if w.up_to_date && w.texts.len() < 8 {
+            w.texts.push_back(change.clone());
+            drop(w);
+            self.ready.notify_one();
+            return change.len();
+        }
+        drop(w);
+        let whole = whole();
+        let len = whole.len();
+        self.put(whole);
+        len
+    }
+
+    /// The whole lobby has gone out another way.
+    fn sent(&self) {
+        let mut w = self.waiting();
+        w.texts.clear();
+        w.up_to_date = true;
+    }
+
+    /// Drops what waits. The next lobby is a whole one.
     fn clear(&self) {
-        self.slot().take();
+        *self.waiting() = Waiting::default();
     }
 
     /// Takes the lobby waiting, if there is one.
     pub fn take(&self) -> Option<Utf8Bytes> {
-        self.slot().take()
+        let mut w = self.waiting();
+        let text = w.texts.pop_front();
+        if !w.texts.is_empty() {
+            self.ready.notify_one();
+        }
+        text
     }
 
     /// Completes when a lobby may be waiting (one put since the last
@@ -202,8 +265,8 @@ impl LatestLobby {
         self.ready.notified().await;
     }
 
-    fn slot(&self) -> MutexGuard<'_, Option<Utf8Bytes>> {
-        self.text.lock().unwrap_or_else(|e| e.into_inner())
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -241,7 +304,15 @@ struct Guest {
     seen: Instant,
 }
 
+/// The seeks and games a lobby lists.
+#[derive(Default)]
+struct Shown {
+    seeks: BTreeSet<u64>,
+    games: BTreeSet<String>,
+}
+
 /// The lobby as sent to everyone.
+#[derive(Default)]
 struct Lobby {
     text: Utf8Bytes,
     /// Seeks with a smaller id are not listed (there are more than
@@ -253,6 +324,8 @@ struct Lobby {
 /// with seeks too old to be listed gets the shared text with theirs put
 /// in here (see `State::lobby_for`).
 const LOBBY_HEAD: &str = r#"{"t":"lobby","seeks":["#;
+/// What comes before the last thing in it, the number of people online.
+const ONLINE: &str = r#","online":"#;
 
 struct Seek {
     id: u64,
@@ -342,7 +415,17 @@ struct State {
     /// When accounts were made, per address, within the last hour.
     new_accounts: HashMap<IpKey, VecDeque<Instant>>,
     next_id: u64,
-    /// The lobby has changed since it was last sent.
+    /// What the lobby last sent as changes listed.
+    shown: Shown,
+    /// That lobby whole. Whoever comes in before the next changes gets
+    /// this one, so that those fit.
+    shown_lobby: Lobby,
+    /// Seeks and games gone since then, listed or not: somebody who signed
+    /// in meanwhile may have been sent them.
+    gone: Shown,
+    /// Seeks from this number on were made since then.
+    shown_until: u64,
+    /// Whether the lobby has changed since.
     lobby_dirty: bool,
     /// Wakes the thread that sends the lobby.
     lobby_wake: Option<mpsc::SyncSender<()>>,
@@ -460,6 +543,9 @@ fn with_seeks(shared: &str, own: &[&Seek]) -> Option<String> {
     text.push_str(rest);
     Some(text)
 }
+
+const WRONG_PASSWORD: &str = "Wrong name or password.";
+const OLD_APP: &str = "This needs a newer version of 4Knights. Update the app and try again.";
 
 const NOT_SIGNED_IN: &str = "Sign in or play as a guest first.";
 
@@ -689,6 +775,7 @@ impl State {
 
     fn remove_seek(&mut self, id: u64) -> Option<Seek> {
         let seek = self.seeks.remove(&id)?;
+        self.gone.seeks.insert(id);
         if let Some(ids) = self.seek_ids.get_mut(&seek.by.id) {
             ids.retain(|&s| s != id);
             if ids.is_empty() {
@@ -705,6 +792,7 @@ impl State {
         };
         for seek in ids {
             self.seeks.remove(&seek);
+            self.gone.seeks.insert(seek);
         }
         true
     }
@@ -761,14 +849,18 @@ impl State {
 
     /// Takes a game that has ended off the list of live games.
     fn game_over(&mut self, id: &str) {
-        if let Some(game) = self.games.get(id) {
-            self.live.remove(&(game.started, id.to_owned()));
+        if let Some(game) = self.games.get(id)
+            && self.live.remove(&(game.started, id.to_owned()))
+        {
+            self.gone.games.insert(id.to_owned());
         }
     }
 
     fn remove_game(&mut self, id: &str) -> Option<LiveGame> {
         let game = self.games.remove(id)?;
-        self.live.remove(&(game.started, id.to_owned()));
+        if self.live.remove(&(game.started, id.to_owned())) {
+            self.gone.games.insert(id.to_owned());
+        }
         for p in &game.players {
             if let Some(ids) = self.game_ids.get_mut(&p.account.id) {
                 ids.retain(|g| g != id);
@@ -904,22 +996,17 @@ impl State {
         }
     }
 
-    /// Hands the lobby to each connection of `id` to send (see
-    /// `LatestLobby`). Returns the bytes, summed over the connections.
-    fn put_lobby(&self, id: &AccountId, lobby: &Lobby) -> usize {
-        let conns = self.conns_of(id);
-        if conns.is_empty() {
-            return 0;
+    /// The lobby for one connection of `id` that has none or an old one.
+    fn lobby_now(&self, id: &AccountId, conn: &Conn) -> Utf8Bytes {
+        if !conn.lobby.changes || self.shown_lobby.text.is_empty() {
+            return self.lobby_for(&self.lobby(), id);
         }
-        let text = self.lobby_for(lobby, id);
-        let mut sent = 0;
-        for conn in conns {
-            if let Some(c) = self.conns.get(conn) {
-                c.lobby.put(text.clone());
-                sent += text.len();
-            }
+        let text = self.lobby_for(&self.shown_lobby, id);
+        // How many are online now, them included.
+        match text.rsplit_once(ONLINE) {
+            Some((before, _)) => format!("{before}{ONLINE}{}}}", self.online.len()).into(),
+            None => text,
         }
-        sent
     }
 
     /// Notes that the lobby changed. It goes out to everyone signed in
@@ -933,26 +1020,119 @@ impl State {
             Some(wake) => {
                 let _ = wake.try_send(());
             }
-            None => {
-                self.send_lobby();
-            }
+            None => self.send_lobby(),
         }
     }
 
-    /// Sends the lobby to every connection signed in, except players at
-    /// the board (see `at_board`): written once and shared, apart from
-    /// players with seeks too old to be listed. Returns the bytes sent,
-    /// summed over the connections.
-    fn send_lobby(&mut self) -> usize {
+    /// Sends the lobby to everybody now.
+    fn send_lobby(&mut self) {
         self.lobby_dirty = false;
-        let lobby = self.lobby();
+        self.send_lobby_whole();
+        self.send_lobby_changes(true);
+    }
+
+    /// Sends the lobby to every connection signed in that only understands
+    /// it whole, except players at the board (see `at_board`): written once
+    /// and shared, apart from players with seeks too old to be listed.
+    /// Returns the bytes sent, summed over the connections.
+    fn send_lobby_whole(&self) -> usize {
+        let mut lobby = None;
         let mut sent = 0;
-        for id in self.online.keys() {
-            if !self.at_board(id) {
-                sent += self.put_lobby(id, &lobby);
+        for (id, online) in &self.online {
+            let mut own = None;
+            for c in online.conns.iter().filter_map(|c| self.conns.get(c)) {
+                if c.lobby.changes || self.at_board(id) {
+                    continue;
+                }
+                let lobby = lobby.get_or_insert_with(|| self.lobby());
+                let text = own.get_or_insert_with(|| self.lobby_for(lobby, id));
+                c.lobby.put(text.clone());
+                sent += text.len() + MESSAGE_OVERHEAD;
             }
         }
         sent
+    }
+
+    /// Sends what changed in the lobby since the last time to every
+    /// connection signed in that understands that, except players at the
+    /// board, who are sent it whole afterwards. Returns the bytes sent,
+    /// summed over the connections. If only the number of people online
+    /// changed that can wait: without `all` nothing is sent then (None).
+    fn send_lobby_changes(&mut self, all: bool) -> Option<usize> {
+        let now = Shown {
+            seeks: self.seeks.keys().rev().take(LOBBY_SEEKS).copied().collect(),
+            games: self
+                .live
+                .iter()
+                .rev()
+                .take(LOBBY_GAMES)
+                .map(|(_, id)| id.clone())
+                .collect(),
+        };
+        let gone = &self.gone;
+        let was = &self.shown;
+        let changes = LobbyChanges {
+            seeks: now
+                .seeks
+                .difference(&was.seeks)
+                .filter_map(|id| self.seeks.get(id))
+                .map(Seek::info)
+                .collect(),
+            seeks_gone: gone.seeks.iter().copied().collect(),
+            seeks_unlisted: was
+                .seeks
+                .iter()
+                .filter(|id| !now.seeks.contains(id) && !gone.seeks.contains(id))
+                .copied()
+                .collect(),
+            games: now
+                .games
+                .difference(&was.games)
+                .filter_map(|id| self.games.get(id))
+                .map(LiveGame::info)
+                .collect(),
+            games_gone: was
+                .games
+                .difference(&now.games)
+                .chain(gone.games.difference(&was.games))
+                .cloned()
+                .collect(),
+            online: self.online.len(),
+        };
+        if !all && changes.only_online() {
+            return None;
+        }
+        // Seeks made since the last time that are already too old to be
+        // listed: whoever made them needs the lobby whole to see them.
+        let listed_from = now.seeks.first().copied().unwrap_or(u64::MAX);
+        for (_, seek) in self
+            .seeks
+            .range(self.shown_until.min(listed_from)..listed_from)
+        {
+            self.clear_lobby_of(&seek.by.id);
+        }
+        self.shown_until = self.seeks.keys().next_back().map_or(0, |id| id + 1);
+        self.shown = now;
+        self.shown_lobby = self.lobby();
+        self.gone = Shown::default();
+        let change = to_json(&ServerMsg::LobbyChanges(changes));
+        let mut sent = 0;
+        for (id, online) in &self.online {
+            let at_board = self.at_board(id);
+            for c in online.conns.iter().filter_map(|c| self.conns.get(c)) {
+                if !c.lobby.changes {
+                    continue;
+                }
+                if at_board {
+                    c.lobby.clear();
+                    continue;
+                }
+                sent += MESSAGE_OVERHEAD
+                    + c.lobby
+                        .put_change(&change, || self.lobby_for(&self.shown_lobby, id));
+            }
+        }
+        Some(sent)
     }
 
     /// Withdraws every challenge to or from `id`, telling the other side.
@@ -1075,17 +1255,17 @@ impl State {
 
 type Reply = Result<(), String>;
 
-fn internal(e: StoreError) -> String {
+pub(crate) fn internal(e: StoreError) -> String {
     eprintln!("store error: {e}");
     "Something went wrong on the server. Try again.".into()
 }
 
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     let bytes: [u8; 32] = rand::rng().random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random_id(len: usize) -> String {
+pub(crate) fn random_id(len: usize) -> String {
     rand::rng()
         .sample_iter(&Alphanumeric)
         .take(len)
@@ -1109,6 +1289,16 @@ fn check_name(name: &str) -> Reply {
     Ok(())
 }
 
+fn check_password_length(password: &str) -> Reply {
+    if password.chars().count() < 8 {
+        return Err("Use a password of at least 8 characters.".into());
+    }
+    if password.len() > 256 {
+        return Err("That password is too long.".into());
+    }
+    Ok(())
+}
+
 /// A password hash to check against when the name does not exist, so the
 /// reply takes as long as for a real account.
 /// Computed on a blocking thread, like every hash.
@@ -1128,10 +1318,29 @@ pub struct Hub {
     /// Finished games to save, in order.
     saves: mpsc::Sender<SaveJob>,
     admitted: Mutex<Admitted>,
+    /// Storage for people's files, if this server offers it.
+    cloud: Option<Cloud>,
+    pub(crate) requests: crate::accounts::Requests,
+    /// Bytes sent and not yet counted towards the month's (see `count_sent`).
+    sent: AtomicU64,
 }
 
 impl Hub {
     pub fn new(store: Store, config: Config) -> Arc<Hub> {
+        Hub::build(store, config, None)
+    }
+
+    /// A server that also keeps people's files for them.
+    pub fn with_cloud(
+        store: Store,
+        config: Config,
+        settings: cloud::Settings,
+    ) -> std::io::Result<Arc<Hub>> {
+        let cloud = Cloud::open(settings, &store)?;
+        Ok(Hub::build(store, config, Some(cloud)))
+    }
+
+    fn build(store: Store, config: Config, cloud: Option<Cloud>) -> Arc<Hub> {
         let (saves, jobs) = mpsc::channel::<SaveJob>();
         // Ends when the hub is dropped and the queue is empty.
         std::thread::Builder::new()
@@ -1155,6 +1364,9 @@ impl Hub {
             hashing: Semaphore::new(HASHING_AT_ONCE),
             saves,
             admitted: Mutex::new(Admitted::default()),
+            cloud,
+            requests: Default::default(),
+            sent: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&hub);
         let every = hub.config.sweep_every;
@@ -1170,34 +1382,66 @@ impl Hub {
     /// less often, to keep within `LOBBY_BYTES_PER_SEC`), and runs `sweep`
     /// every `sweep_every`.
     fn housekeeping(hub: &Weak<Hub>, woken: &mpsc::Receiver<()>, sweep_every: Duration) {
-        let mut next_send = Instant::now();
-        let mut last_sweep = Instant::now();
+        let start = Instant::now();
+        // When each may go out next, and whether it is to.
+        let (mut next_changes, mut changed) = (start, false);
+        let (mut next_whole, mut whole_changed) = (start, false);
+        // When to send the number of people online even if only that changed.
+        let mut count_due = None;
+        let mut last_sweep = start;
         loop {
             let next_sweep = last_sweep + sweep_every;
-            let wait = next_sweep.saturating_duration_since(Instant::now());
-            match woken.recv_timeout(wait) {
-                Ok(()) => {
-                    std::thread::sleep(next_send.saturating_duration_since(Instant::now()));
-                    let Some(hub) = hub.upgrade() else {
-                        return;
-                    };
-                    let mut st = hub.lock();
-                    if st.lobby_dirty {
-                        let bytes = st.send_lobby();
-                        drop(st);
-                        let pause = Duration::from_secs_f64(bytes as f64 / LOBBY_BYTES_PER_SEC);
-                        next_send = Instant::now() + pause.max(LOBBY_EVERY);
-                    }
-                }
+            let until = [
+                Some(next_sweep),
+                changed.then_some(next_changes),
+                whole_changed.then_some(next_whole),
+                count_due,
+            ];
+            let until = until.into_iter().flatten().min().unwrap_or(next_sweep);
+            match woken.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(()) => (changed, whole_changed) = (true, true),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            if Instant::now() >= next_sweep {
-                let Some(hub) = hub.upgrade() else {
-                    return;
+            let Some(hub) = hub.upgrade() else {
+                return;
+            };
+            let pause = |bytes: usize, per_sec: f64| {
+                let least = if hub.traffic_used_up() {
+                    LOBBY_WHEN_USED_UP
+                } else {
+                    LOBBY_EVERY
                 };
-                hub.sweep(Instant::now());
-                last_sweep = Instant::now();
+                least.max(Duration::from_secs_f64(bytes as f64 / per_sec))
+            };
+            let now = Instant::now();
+            let count_now = count_due.is_some_and(|at| now >= at);
+            if (changed || count_now) && now >= next_changes {
+                changed = false;
+                let mut st = hub.lock();
+                st.lobby_dirty = false;
+                let sent = st.send_lobby_changes(count_now);
+                let online = st.online.len();
+                drop(st);
+                if let Some(bytes) = sent {
+                    count_due = None;
+                    next_changes = Instant::now() + pause(bytes, LOBBY_BYTES_PER_SEC);
+                } else {
+                    // The more people, the less one more matters.
+                    let wait = (online as u64 * 5).clamp(500, 10_000);
+                    count_due.get_or_insert(now + Duration::from_millis(wait));
+                    next_changes = now + LOBBY_EVERY;
+                }
+            }
+            if whole_changed && now >= next_whole {
+                whole_changed = false;
+                let bytes = hub.lock().send_lobby_whole();
+                next_whole = Instant::now() + pause(bytes, OLD_LOBBY_BYTES_PER_SEC);
+            }
+            if now >= next_sweep {
+                hub.sweep(now);
+                hub.look_after_cloud();
+                last_sweep = now;
             }
         }
     }
@@ -1319,6 +1563,44 @@ impl Hub {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn cloud(&self) -> Option<&Cloud> {
+        self.cloud.as_ref()
+    }
+
+    /// Counts bytes sent that are not refused when the month's are used up:
+    /// games go on. (Downloads and the website: `Cloud::send`.)
+    pub(crate) fn count_sent(&self, bytes: usize) {
+        self.sent.fetch_add(bytes as u64, Relaxed);
+    }
+
+    /// Whether as much was sent this month as may be.
+    fn traffic_used_up(&self) -> bool {
+        self.cloud.as_ref().is_some_and(Cloud::used_up)
+    }
+
+    /// Writes down what was sent, and says in the log when the
+    /// storage or the month's downloads are filling up.
+    fn look_after_cloud(&self) {
+        self.requests.sweep(Instant::now());
+        let Some(cloud) = &self.cloud else {
+            return;
+        };
+        cloud.count(self.sent.swap(0, Relaxed));
+        cloud.flush(&self.store);
+        match cloud.fullness(&self.store) {
+            Ok(full) if self.requests.should_warn(full) => eprintln!(
+                "warning: cloud storage is {}% full, and {}% of this month's traffic is used",
+                full.storage, full.month
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!("store error: {e}"),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1506,39 +1788,16 @@ impl Hub {
     // ---- Accounts ----
 
     async fn register(self: &Arc<Self>, conn: ConnId, name: String, password: String) -> Reply {
-        let name = name.trim().to_owned();
-        check_name(&name)?;
-        if password.chars().count() < 8 {
-            return Err("Use a password of at least 8 characters.".into());
+        // With cloud storage the password must never come here: only what
+        // the app makes from it (see accounts.rs), over /api.
+        if self.cloud.is_some() {
+            return Err(OLD_APP.into());
         }
-        if password.len() > 256 {
-            return Err("That password is too long.".into());
-        }
-        let from = self.lock().conns.get(&conn).map(|c| c.from);
-        // The place is taken now, not once the account exists: hashing
-        // takes a while, and registrations sent at once from many
-        // connections would otherwise all pass the check.
-        let reserved = match from {
-            Some(from) => match self.reserve_account(from) {
-                Some(at) => Some((from, at)),
-                None => {
-                    return Err("Too many new accounts from your network. Try again later.".into());
-                }
-            },
-            None => None,
+        let Some(from) = self.lock().conns.get(&conn).map(|c| c.from) else {
+            return Ok(());
         };
-        let created = self.create_account(&name, password).await;
-        let id = match created {
-            Ok(id) => id,
-            Err(message) => {
-                if let Some((from, at)) = reserved {
-                    self.release_account(from, at);
-                }
-                return Err(message);
-            }
-        };
-        let token = new_token();
-        self.store.create_session(&token, id).map_err(internal)?;
+        let (id, name) = self.open_account(from, &name, password, None).await?;
+        let token = self.new_session(id)?;
         self.sign_in(
             conn,
             Account {
@@ -1550,20 +1809,53 @@ impl Hub {
         Ok(())
     }
 
-    /// Hashes the password and adds the user.
-    async fn create_account(&self, name: &str, password: String) -> Result<UserId, String> {
-        let hash = {
-            let _permit = self.hashing.acquire().await.map_err(|e| e.to_string())?;
-            tokio::task::spawn_blocking(move || store::hash_password(&password))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(internal)?
+    /// Makes an account for someone at `from`. Returns its id and name.
+    pub(crate) async fn open_account(
+        &self,
+        from: IpKey,
+        name: &str,
+        password: String,
+        keys: Option<Keys>,
+    ) -> Result<(UserId, String), String> {
+        let name = name.trim().to_owned();
+        check_name(&name)?;
+        check_password_length(&password)?;
+        // The place is taken now, not once the account exists: hashing
+        // takes a while, and registrations sent at once from many
+        // connections would otherwise all pass the check.
+        let Some(at) = self.reserve_account(from) else {
+            return Err("Too many new accounts from your network. Try again later.".into());
         };
-        match self.store.create_user(name, &hash) {
-            Ok(id) => Ok(id),
-            Err(StoreError::NameTaken) => Err("That name is taken.".into()),
-            Err(e) => Err(internal(e)),
+        let made = async {
+            let hash = self.hash(password).await?;
+            match self.store.create_account(&name, &hash, keys.as_ref()) {
+                Ok(id) => Ok(id),
+                Err(StoreError::NameTaken) => Err("That name is taken.".into()),
+                Err(e) => Err(internal(e)),
+            }
         }
+        .await;
+        match made {
+            Ok(id) => Ok((id, name)),
+            Err(message) => {
+                self.release_account(from, at);
+                Err(message)
+            }
+        }
+    }
+
+    pub(crate) fn new_session(&self, user: UserId) -> Result<String, String> {
+        let token = new_token();
+        self.store.create_session(&token, user).map_err(internal)?;
+        Ok(token)
+    }
+
+    pub(crate) async fn hash(&self, password: String) -> Result<String, String> {
+        let _permit = self.hashing.acquire().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || store::hash_password(&password))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(internal)
     }
 
     /// Takes one of the address's places for a new account this hour, if
@@ -1603,25 +1895,55 @@ impl Hub {
     }
 
     async fn login(self: &Arc<Self>, conn: ConnId, name: String, password: String) -> Reply {
-        // No account has a name that could not be registered, and nothing
-        // is remembered about one: it could be of any length.
-        if password.len() > 256 || check_name(name.trim()).is_err() {
-            return Err("Wrong name or password.".into());
-        }
         let Some(from) = self.lock().conns.get(&conn).map(|c| c.from) else {
             return Ok(());
         };
-        let key = name.trim().to_ascii_lowercase();
-        let counted = [
-            Guessing::NameFrom(key.clone(), from),
-            Guessing::From(from),
-            Guessing::Name(key),
-        ];
-        // Counted as wrong until it proves right. Checking takes a while,
-        // and attempts sent at once from many connections must not all get
-        // through before the first one has failed.
-        self.lock().count_guess(&counted, Instant::now())?;
-        let user = self.store.user_by_name(name.trim()).map_err(internal)?;
+        // An app from before cloud storage would send the password itself.
+        if let Some((id, ..)) = self.known_user(&name)?
+            && self.store.keys(id).map_err(internal)?.is_some()
+        {
+            return Err(OLD_APP.into());
+        }
+        let (id, name, _) = self.check_password(from, &name, password).await?;
+        let token = self.new_session(id)?;
+        self.sign_in(
+            conn,
+            Account {
+                id: AccountId::User(id),
+                name,
+            },
+            token,
+        );
+        Ok(())
+    }
+
+    /// The user with this name, with the password's hash. No account has a
+    /// name that could not be registered.
+    pub(crate) fn known_user(
+        &self,
+        name: &str,
+    ) -> Result<Option<(UserId, String, String)>, String> {
+        if check_name(name.trim()).is_err() {
+            return Ok(None);
+        }
+        self.store.user_by_name(name.trim()).map_err(internal)
+    }
+
+    /// Checks a password sent from `from`. Returns the account's id, name
+    /// and password hash.
+    pub(crate) async fn check_password(
+        &self,
+        from: IpKey,
+        name: &str,
+        password: String,
+    ) -> Result<(UserId, String, String), String> {
+        // Nothing is remembered about a name that cannot be an account's:
+        // it could be of any length.
+        if password.len() > 256 || check_name(name.trim()).is_err() {
+            return Err(WRONG_PASSWORD.into());
+        }
+        let counted = self.count_try(name, from)?;
+        let user = self.known_user(name)?;
         let hash = user.as_ref().map(|(_, _, h)| h.clone());
         let ok = {
             let _permit = self.hashing.acquire().await.map_err(|e| e.to_string())?;
@@ -1632,22 +1954,94 @@ impl Hub {
             .await
             .unwrap_or(false)
         };
-        let Some((id, name, _)) = user.filter(|_| ok) else {
+        let Some(user) = user.filter(|_| ok) else {
             // Already counted.
-            return Err("Wrong name or password.".into());
+            return Err(WRONG_PASSWORD.into());
         };
         self.lock().right_password(&counted);
-        let token = new_token();
-        self.store.create_session(&token, id).map_err(internal)?;
-        self.sign_in(
-            conn,
-            Account {
-                id: AccountId::User(id),
-                name,
-            },
-            token,
-        );
-        Ok(())
+        Ok(user)
+    }
+
+    /// Checks what a recovery code proves itself with, like a password.
+    pub(crate) fn check_recovery(
+        &self,
+        from: IpKey,
+        name: &str,
+        auth: &str,
+    ) -> Result<(UserId, String, String), String> {
+        const WRONG: &str = "Wrong name or recovery code.";
+        if check_name(name.trim()).is_err() {
+            return Err(WRONG.into());
+        }
+        let counted = self.count_try(name, from)?;
+        let Some(user) = self.known_user(name)? else {
+            return Err(WRONG.into());
+        };
+        if !self
+            .store
+            .recovery_matches(user.0, auth)
+            .map_err(internal)?
+        {
+            return Err(WRONG.into());
+        }
+        self.lock().right_password(&counted);
+        Ok(user)
+    }
+
+    /// Counted as wrong until it proves right. Checking takes a while, and
+    /// attempts sent at once from many connections must not all get through
+    /// before the first one has failed.
+    fn count_try(&self, name: &str, from: IpKey) -> Result<[Guessing; 3], String> {
+        let key = name.trim().to_ascii_lowercase();
+        let counted = [
+            Guessing::NameFrom(key.clone(), from),
+            Guessing::From(from),
+            Guessing::Name(key),
+        ];
+        self.lock().count_guess(&counted, Instant::now())?;
+        Ok(counted)
+    }
+
+    /// Whether the user is playing a game now.
+    pub(crate) fn user_playing(&self, user: UserId) -> bool {
+        self.lock().in_game(&AccountId::User(user))
+    }
+
+    /// Signs out the user's connections of one session.
+    pub(crate) fn end_session(&self, user: UserId, token: &str) {
+        let conn = {
+            let st = self.lock();
+            st.conns_of(&AccountId::User(user))
+                .iter()
+                .copied()
+                .find(|c| {
+                    st.conns
+                        .get(c)
+                        .is_some_and(|c| c.token.as_deref() == Some(token))
+                })
+        };
+        if let Some(conn) = conn {
+            self.sign_out(conn);
+        }
+    }
+
+    /// Signs out the user's connections whose sessions have ended: all but
+    /// those of session `keep`.
+    pub(crate) fn end_connections(&self, user: UserId, keep: Option<&str>) {
+        let conns: Vec<ConnId> = {
+            let st = self.lock();
+            st.conns_of(&AccountId::User(user))
+                .iter()
+                .copied()
+                .filter(|c| {
+                    let token = st.conns.get(c).and_then(|c| c.token.as_deref());
+                    keep.is_none() || token != keep
+                })
+                .collect()
+        };
+        for conn in conns {
+            self.sign_out(conn);
+        }
     }
 
     fn guest(&self, conn: ConnId) -> Reply {
@@ -1813,12 +2207,11 @@ impl Hub {
         if let Some(c) = st.conns.get(&conn) {
             c.lobby.clear();
         }
-        if !st.at_board(&account.id) {
-            let lobby = st.lobby();
-            let text = st.lobby_for(&lobby, &account.id);
-            if let Some(c) = st.conns.get(&conn) {
-                c.push(text);
-            }
+        if !st.at_board(&account.id)
+            && let Some(c) = st.conns.get(&conn)
+        {
+            c.push(st.lobby_now(&account.id, c));
+            c.lobby.sent();
         }
         st.broadcast_lobby();
         // Games in progress, and games that ended while this player was
@@ -2614,10 +3007,9 @@ impl Hub {
                 }
             }
         }
-        if !back.is_empty() {
-            let lobby = st.lobby();
-            for p in &back {
-                st.put_lobby(p, &lobby);
+        for p in &back {
+            for c in st.conns_of(p).iter().filter_map(|c| st.conns.get(c)) {
+                c.lobby.put(st.lobby_now(p, c));
             }
         }
     }
@@ -2812,8 +3204,12 @@ mod tests {
 
     impl Fake {
         fn new(hub: &Hub) -> Fake {
+            Fake::with(hub, LatestLobby::default())
+        }
+
+        fn with(hub: &Hub, lobby: LatestLobby) -> Fake {
             let (tx, rx) = tokio::sync::mpsc::channel(8);
-            let lobby = Arc::new(LatestLobby::default());
+            let lobby = Arc::new(lobby);
             let kick = Arc::new(Notify::new());
             let from = IpKey::from(IpAddr::from([127, 0, 0, 1]));
             let conn = hub.connect(tx, Arc::clone(&kick), Arc::clone(&lobby), from);
@@ -2958,6 +3354,189 @@ mod tests {
         hub.logout(a.conn).unwrap();
         assert!(a.lobby().is_none());
         assert_eq!(a.queued()[0]["t"], "logged_out");
+    }
+
+    /// What an app that takes changes makes of the messages it gets.
+    fn follow(view: &mut serde_json::Value, me: &str, msg: serde_json::Value) {
+        match msg["t"].as_str().unwrap() {
+            "lobby" => *view = msg,
+            "lobby_changes" => {
+                let has = |list: &str, id: &serde_json::Value| {
+                    msg[list].as_array().is_some_and(|l| l.contains(id))
+                };
+                for (kind, gone) in [("seeks", "seeks_gone"), ("games", "games_gone")] {
+                    let new = msg[kind].as_array().cloned().unwrap_or_default();
+                    let list = view[kind].as_array_mut().unwrap();
+                    list.retain(|x| {
+                        !has(gone, &x["id"])
+                            && !new.iter().any(|n| n["id"] == x["id"])
+                            && (x["by"] == me || !has("seeks_unlisted", &x["id"]))
+                    });
+                    list.extend(new);
+                    list.sort_by_key(|x| (x["id"].as_u64(), x["id"].as_str().map(str::to_owned)));
+                }
+                view["online"] = msg["online"].clone();
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn changes_add_up_to_the_lobby() {
+        let (mut whole, mut changes) = (0, 0);
+        for seed in 0..5 {
+            let sent = changes_add_up(seed);
+            (whole, changes) = (whole + sent.0, changes + sent.1);
+        }
+        assert!(
+            whole > 100 && changes > whole,
+            "{whole} whole, {changes} changes"
+        );
+    }
+
+    fn changes_add_up(seed: u64) -> (u32, u32) {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let hub = quiet_hub();
+        let mut rng = StdRng::seed_from_u64(seed);
+        let sign_in = || {
+            let mut fake = Fake::with(&hub, LatestLobby::new(true));
+            hub.guest(fake.conn).unwrap();
+            let account = hub.lock().conns[&fake.conn].account.clone().unwrap();
+            let mut view = serde_json::Value::Null;
+            for msg in fake.queued() {
+                follow(&mut view, &account.name, msg);
+            }
+            (fake, account, view)
+        };
+        let mut people: Vec<_> = (0..12).map(|_| sign_in()).collect();
+        let (mut whole, mut changes) = (0, 0);
+        for round in 0..600 {
+            // Now and then more seeks than are listed, all at once.
+            let burst = if round % 90 == 50 {
+                LOBBY_SEEKS + 20
+            } else {
+                1
+            };
+            for _ in 0..rng.random_range(0..4) * burst {
+                let by = people[rng.random_range(0..people.len())].1.clone();
+                let mut st = hub.lock();
+                let id = st.next_id();
+                st.add_seek(Seek {
+                    id,
+                    by,
+                    rating: None,
+                    time: BLITZ,
+                    rated: false,
+                    color: ColorChoice::Random,
+                });
+            }
+            for _ in 0..rng.random_range(0..4) * burst {
+                let mut st = hub.lock();
+                let n = rng.random_range(0..st.seeks.len().max(1));
+                if let Some(id) = st.seeks.keys().nth(n).copied() {
+                    st.remove_seek(id);
+                }
+            }
+            match rng.random_range(0..6) {
+                0 => people.push(sign_in()),
+                1 if people.len() > 6 => {
+                    let gone = people.swap_remove(rng.random_range(0..people.len()));
+                    hub.disconnect(gone.0.conn);
+                }
+                2 => {
+                    let mut st = hub.lock();
+                    let free: Vec<_> = people
+                        .iter()
+                        .filter(|p| !st.at_board(&p.1.id))
+                        .map(|p| p.1.clone())
+                        .take(2)
+                        .collect();
+                    if let Ok([a, b]) = <[Account; 2]>::try_from(free) {
+                        hub.start_game(
+                            &mut st,
+                            format!("g{round:04}"),
+                            (a, ColorChoice::White, b, BLITZ, false),
+                        );
+                    }
+                }
+                3 | 4 => {
+                    let playing = hub
+                        .lock()
+                        .playing
+                        .iter()
+                        .next()
+                        .map(|(p, g)| (p.clone(), g.clone()));
+                    if let Some((id, game)) = playing {
+                        let me = people.iter().find(|p| p.1.id == id).map(|p| p.1.clone());
+                        if let Some(me) = me {
+                            hub.resign(&me, &game).unwrap();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if rng.random_range(0..3) > 0 {
+                continue;
+            }
+            hub.lock().send_lobby();
+            for (fake, me, view) in &mut people {
+                fake.queued();
+                // Some are slow to read.
+                if rng.random_range(0..4) == 0 {
+                    continue;
+                }
+                while let Some(msg) = fake.lobby() {
+                    if msg["t"] == "lobby" {
+                        whole += 1
+                    } else {
+                        changes += 1
+                    }
+                    follow(view, &me.name, msg);
+                }
+                let st = hub.lock();
+                if st.at_board(&me.id) {
+                    continue;
+                }
+                let now = st.lobby_for(&st.lobby(), &me.id);
+                let now: serde_json::Value = serde_json::from_str(now.as_str()).unwrap();
+                let ids = |v: &serde_json::Value, kind: &str| -> Vec<serde_json::Value> {
+                    v[kind]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x["id"].clone())
+                        .collect()
+                };
+                for kind in ["seeks", "games"] {
+                    assert_eq!(ids(view, kind), ids(&now, kind), "{kind} in round {round}");
+                }
+                assert_eq!(view["online"], now["online"]);
+            }
+        }
+        (whole, changes)
+    }
+
+    #[tokio::test]
+    async fn one_more_online_can_wait_but_a_new_seek_cannot() {
+        let hub = quiet_hub();
+        let mut a = Fake::with(&hub, LatestLobby::new(true));
+        hub.guest(a.conn).unwrap();
+        assert_eq!(a.queued().len(), 3);
+        let (b, b_acc) = Fake::guest(&hub);
+        assert_eq!(hub.lock().send_lobby_changes(false), None);
+        assert!(a.lobby().is_none());
+        hub.seek(b.conn, b_acc, BLITZ, false, ColorChoice::Random)
+            .unwrap();
+        assert!(hub.lock().send_lobby_changes(false).is_some());
+        let msg = a.lobby().unwrap();
+        assert_eq!(msg["t"], "lobby_changes");
+        assert_eq!(msg["seeks"].as_array().unwrap().len(), 1);
+        assert_eq!(msg["online"], 2);
+        // The app from before gets it whole, and only that way.
+        assert!(b.lobby().is_none());
+        hub.lock().send_lobby_whole();
+        assert_eq!(b.lobby().unwrap()["t"], "lobby");
+        assert!(a.lobby().is_none());
     }
 
     #[tokio::test]

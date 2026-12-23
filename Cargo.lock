@@ -4242,6 +4242,7 @@ dependencies = [
  "serde_json",
  "sq-db",
  "sq-engine",
+ "sq-keys",
  "sq-pgn",
  "sq-rules",
  "sq-stockfish",
@@ -4293,6 +4294,7 @@ dependencies = [
  "rayon",
  "rusqlite",
  "ruzstd",
+ "sha2 0.10.9",
  "sq-pgn",
  "sq-rules",
 ]
@@ -4302,6 +4304,13 @@ name = "sq-engine"
 version = "0.6.1"
 dependencies = [
  "sq-rules",
+]
+
+[[package]]
+name = "sq-keys"
+version = "0.6.1"
+dependencies = [
+ "argon2",
 ]
 
 [[package]]
@@ -4322,15 +4331,22 @@ dependencies = [
  "argon2",
  "axum",
  "clap",
+ "flate2",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rand",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sq-rules",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.27.0",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4340,6 +4356,21 @@ dependencies = [
  "cc",
  "sha2 0.10.9",
  "ureq",
+]
+
+[[package]]
+name = "sq-web"
+version = "0.6.1"
+dependencies = [
+ "serde_json",
+ "sq-app",
+]
+
+[[package]]
+name = "sq-web-keys"
+version = "0.6.1"
+dependencies = [
+ "sq-keys",
 ]
 
 [[package]]

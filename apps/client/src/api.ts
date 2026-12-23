@@ -4,6 +4,11 @@
 
 import { importLimitBytes, importRefusal } from './importLimit';
 
+/** Defined when the app is built as the website (see vite.config.ts). */
+declare const __WEB_APP__: boolean | undefined;
+/** The website: the app in a browser, for people who are signed in. Its databases are in the browser, so there are no folders. */
+export const onWebsite = typeof __WEB_APP__ !== 'undefined' && __WEB_APP__;
+
 /** Running inside the native app (desktop or mobile) rather than a browser. */
 export const inNativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -169,8 +174,15 @@ export async function call<T>(cmd: string, args: object = {}): Promise<T> {
   }
 }
 
+/** The core in the page itself, which the website runs (see src/web/). */
+let inPage: (<T>(cmd: string, args: object) => Promise<T>) | null = null;
+export function useCore(f: NonNullable<typeof inPage>) {
+  inPage = f;
+}
+
 async function run<T>(cmd: string, args: object): Promise<T> {
   const limit = timeLimit(cmd);
+  if (inPage) return inPage<T>(cmd, args);
   if (inNativeApp) {
     const { invoke } = await import('@tauri-apps/api/core');
     let timer: ReturnType<typeof setTimeout> | undefined;

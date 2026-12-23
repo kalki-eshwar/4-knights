@@ -53,7 +53,7 @@ Please correct this page when something here is wrong or gets built.
 | Diagrams inside the notation, training questions, critical positions | **No** | |
 | Read moves aloud, enter moves by voice | **No** | |
 | 3D board | Yes | *Board style → 3D*: in a park, a library, on a beach at sunset, a city roof at night or a mountain lake, with wooden, marble or metal pieces. Ray traced while nothing moves, if you like |
-| Somebody across the board | Yes | *Play → The computer → Across the board*: the Mechanical Turk, Grandpa Kofi, Arjun or Grandma Betty sits at the 3D board, thinks, and plays the engine's moves by hand. Also in the endgame and middlegame training |
+| Somebody across the board | Yes | *Play → The computer → Across the board*: the Mechanical Turk, Grandpa Kofi, Arjun, Grandma Betty or Daisy sits at the 3D board, thinks, and plays the engine's moves by hand. Also in the endgame and middlegame training |
 
 ## Engines
 
@@ -101,14 +101,16 @@ Please correct this page when something here is wrong or gets built.
 | Live play | Yes | On Lichess or a 4Knights server |
 | Print and PDF | Yes | With diagrams |
 | Web pages, e-books and board pictures | **No** | |
-| Cloud databases, shared between devices | **No** | |
+| Cloud databases, shared between devices | Yes | Optional account with 10 GB: databases, notes, repertoire, progress and settings, encrypted on your device |
+| In a browser | Yes | The same app on the website, with an account. It uses the built-in engine; Stockfish is in the installed apps |
+| Sharing a database with other people | **No** | |
 | Correspondence chess | **No** | |
 | Electronic boards (DGT and others) | **No** | |
 | Languages other than English | **No** | |
 
 ## Also
 
-- It is free software: no price, no subscription, no account, and anyone can read and change the code.
+- It is free software: no price, no subscription, no account needed, and anyone can read and change the code.
 - The ribbon has only the tools for the page you are on, in named groups.
 - Closing a board, or the app, with moves or notes that are not saved asks what to do with them.
 - You choose what to install: the Masters Chess Database, puzzles and other downloads are asked about at first start, and added or removed under *Settings → Extras*.

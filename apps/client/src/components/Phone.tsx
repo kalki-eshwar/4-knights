@@ -2,6 +2,7 @@
 // bar of tools is a desktop idea; here the same tools are large rows you can hit
 // with a thumb.
 
+import { AccountButton } from './AccountButton';
 import type { ModuleId, Shell } from '../App';
 import { runTarget } from '../shell/run';
 import type { RibbonGroup } from '../shell/ribbon';
@@ -36,6 +37,7 @@ export function PhoneBar({
           <span>Tools</span>
         </button>
       )}
+      <AccountButton shell={shell} className="phone-tool round" size={22} />
       <button className="phone-tool round" onClick={() => shell.go('settings')} aria-label="Settings">
         <RIcon name="cog" size={22} />
       </button>

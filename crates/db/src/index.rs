@@ -39,7 +39,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use memmap2::Mmap;
+use crate::map::Mmap;
 use rayon::slice::ParallelSliceMut;
 
 use sq_rules::{Color, Position, Role};

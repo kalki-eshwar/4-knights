@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
+use sq_server::cloud::{GB, Settings};
 use sq_server::store::Store;
 use sq_server::{Config, Hub};
 
@@ -29,6 +30,23 @@ struct Args {
     /// every client looks like the proxy.
     #[arg(long)]
     trust_proxy: bool,
+    /// Offer cloud storage: keep people's files, which the app encrypts
+    /// before sending, in this folder.
+    #[arg(long)]
+    cloud: Option<PathBuf>,
+    /// Room for each person, in GB.
+    #[arg(long, default_value_t = 10)]
+    cloud_each_gb: u64,
+    /// Room for everybody together, in GB. New uploads are refused beyond it.
+    #[arg(long, default_value_t = 30)]
+    cloud_total_gb: u64,
+    /// Disk space always left free, in GB.
+    #[arg(long, default_value_t = 6)]
+    cloud_keep_free_gb: u64,
+    /// What the server may send in a month, in GB. Beyond it downloads and
+    /// the website stop until the next one; games go on.
+    #[arg(long, default_value_t = 4000)]
+    cloud_monthly_gb: u64,
 }
 
 #[tokio::main]
@@ -46,7 +64,25 @@ async fn main() -> ExitCode {
         trust_proxy: args.trust_proxy,
         ..Config::default()
     };
-    let hub = Hub::new(store, config);
+    let hub = match args.cloud {
+        None => Hub::new(store, config),
+        Some(dir) => {
+            let settings = Settings {
+                per_person: args.cloud_each_gb * GB,
+                total: args.cloud_total_gb * GB,
+                keep_free: args.cloud_keep_free_gb * GB,
+                monthly_download: args.cloud_monthly_gb * GB,
+                ..Settings::new(dir.clone())
+            };
+            match Hub::with_cloud(store, config, settings) {
+                Ok(hub) => hub,
+                Err(e) => {
+                    eprintln!("could not open the cloud folder {}: {e}", dir.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
     let listener = match tokio::net::TcpListener::bind((args.bind, args.port)).await {
         Ok(l) => l,
         Err(e) => {
@@ -62,7 +98,13 @@ async fn main() -> ExitCode {
     );
     let served = sq_server::serve(listener, Arc::clone(&hub), stop_requested()).await;
     // Games that just ended may still be waiting to be saved.
-    let _ = tokio::task::spawn_blocking(move || hub.wait_for_saves()).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        hub.wait_for_saves();
+        if let Some(cloud) = hub.cloud() {
+            cloud.flush(hub.store());
+        }
+    })
+    .await;
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

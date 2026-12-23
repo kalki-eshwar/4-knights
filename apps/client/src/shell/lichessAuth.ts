@@ -9,7 +9,8 @@
 // (the `oauth_*` commands in the app), so it works the same on every desktop
 // and in the browser build used for development.
 
-import { call, inNativeApp } from '../api';
+import { call, inNativeApp, onWebsite } from '../api';
+import { comeBackTo, lichessAnswer } from '../web/lichess';
 
 const BASE = 'https://lichess.org';
 /** How 4Knights names itself on the page where the person approves it. */
@@ -33,11 +34,11 @@ export async function makePkce(random: (n: number) => Uint8Array = (n) => crypto
 export const redirectUri = (port: number): string => `http://127.0.0.1:${port}/callback`;
 
 /** The page on lichess.org where the person approves 4Knights. */
-export function authorizeUrl(a: { port: number; challenge: string; state: string }): string {
+export function authorizeUrl(a: { back: string; challenge: string; state: string }): string {
   const q = new URLSearchParams({
     response_type: 'code',
     client_id: CLIENT_ID,
-    redirect_uri: redirectUri(a.port),
+    redirect_uri: a.back,
     code_challenge_method: 'S256',
     code_challenge: a.challenge,
     scope: SCOPES.join(' '),
@@ -57,13 +58,13 @@ export async function openInBrowser(url: string): Promise<void> {
 }
 
 /** Trades the one-time code for a token. */
-async function exchange(code: string, verifier: string, port: number): Promise<string> {
+async function exchange(code: string, verifier: string, back: string): Promise<string> {
   let r: Response;
   try {
     r = await fetch(`${BASE}/api/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri(port), client_id: CLIENT_ID }),
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: back, client_id: CLIENT_ID }),
     });
   } catch {
     throw new Error('Could not reach lichess.org. Check the internet connection.');
@@ -84,6 +85,7 @@ export async function revokeToken(token: string): Promise<void> {
 
 /** The whole sign-in. Resolves with the token; rejects if cancelled, refused or timed out. */
 export async function signInWithLichess(): Promise<string> {
+  if (onWebsite) return signInOnWebsite();
   const { port } = await call<{ port: number }>('oauth_begin', {});
   try {
     const { verifier, challenge } = await makePkce();
@@ -91,14 +93,29 @@ export async function signInWithLichess(): Promise<string> {
     // Waiting starts before the browser opens, so the way back is ready.
     const waiting = call<{ code: string }>('oauth_wait', { state, seconds: 300 });
     waiting.catch(() => undefined);
-    await openInBrowser(authorizeUrl({ port, challenge, state }));
+    await openInBrowser(authorizeUrl({ back: redirectUri(port), challenge, state }));
     const { code } = await waiting;
-    return await exchange(code, verifier, port);
+    return await exchange(code, verifier, redirectUri(port));
   } catch (e) {
     void call('oauth_cancel', {}).catch(() => undefined);
     throw e;
   }
 }
 
+let cancelOnWebsite = () => {};
+
+async function signInOnWebsite(): Promise<string> {
+  const { verifier, challenge } = await makePkce();
+  const state = base64url(crypto.getRandomValues(new Uint8Array(16)));
+  const answer = lichessAnswer(state, 300_000);
+  cancelOnWebsite = answer.cancel;
+  answer.code.catch(() => undefined);
+  await openInBrowser(authorizeUrl({ back: comeBackTo(), challenge, state }));
+  return exchange(await answer.code, verifier, comeBackTo());
+}
+
 /** Ends a sign-in that is waiting for the browser. */
-export const cancelSignIn = (): Promise<unknown> => call('oauth_cancel', {}).catch(() => undefined);
+export async function cancelSignIn(): Promise<void> {
+  cancelOnWebsite();
+  if (!onWebsite) await call('oauth_cancel', {}).catch(() => undefined);
+}

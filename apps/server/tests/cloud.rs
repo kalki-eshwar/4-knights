@@ -1,0 +1,449 @@
+//! Accounts and encrypted files over HTTP, against a real server.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use sq_server::cloud::Settings;
+use sq_server::store::Store;
+use sq_server::{Config, Hub};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
+
+struct Server {
+    addr: String,
+    hub: Arc<Hub>,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Got {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Got {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap_or("").to_owned()
+    }
+}
+
+async fn start(name: &str, change: impl FnOnce(&mut Settings, &mut Config)) -> Server {
+    let dir = std::env::temp_dir().join(format!("sq-cloud-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut settings = Settings::new(dir.clone());
+    settings.keep_free = 0;
+    let mut config = Config {
+        accounts_per_hour: 100,
+        ..Config::default()
+    };
+    change(&mut settings, &mut config);
+    let hub = Hub::with_cloud(Store::open_in_memory().unwrap(), config, settings).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(sq_server::serve(
+        listener,
+        Arc::clone(&hub),
+        std::future::pending(),
+    ));
+    Server { addr, hub, dir }
+}
+
+fn keys(password: &str) -> Value {
+    // What the app would derive; here only its shape matters.
+    let hex = |c: &str, n: usize| c.repeat(n);
+    let digit = format!("{:x}", password.len() % 16);
+    json!({
+        "salt": hex("a", 32), "auth": hex(&digit, 64), "wrapped": hex("b", 120),
+        "recovery_auth": hex("c", 64), "recovery_wrapped": hex("d", 120),
+    })
+}
+
+impl Server {
+    async fn ask(&self, method: &str, path: &str, token: &str, body: &[u8]) -> Got {
+        self.ask_sized(method, path, token, body, body.len()).await
+    }
+
+    /// `says`: the length the request claims to have.
+    async fn ask_sized(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: &[u8],
+        says: usize,
+    ) -> Got {
+        let mut s = TcpStream::connect(&self.addr).await.unwrap();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {says}\r\nAuthorization: Bearer {token}\r\n\r\n",
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        let _ = s.write_all(body).await;
+        if says > body.len() {
+            s.shutdown().await.unwrap();
+        }
+        let mut all = Vec::new();
+        let _ = s.read_to_end(&mut all).await;
+        let at = all
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(all.len().saturating_sub(4));
+        let head = String::from_utf8_lossy(&all[..at]).to_lowercase();
+        Got {
+            status: head
+                .split(' ')
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            head,
+            body: all[at + 4..].to_vec(),
+        }
+    }
+
+    async fn post(&self, path: &str, token: &str, body: Value) -> Got {
+        self.ask("POST", path, token, body.to_string().as_bytes())
+            .await
+    }
+
+    async fn register(&self, name: &str) -> String {
+        let mut body = keys("password");
+        body["name"] = json!(name);
+        let got = self.post("/api/account/register", "", body).await;
+        assert_eq!(got.status, 200, "{}", got.error());
+        got.json()["token"].as_str().unwrap().to_owned()
+    }
+
+    fn files_on_disk(&self) -> usize {
+        fn count(dir: &std::path::Path) -> usize {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        count(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        }
+        count(&self.dir)
+    }
+}
+
+const A: &str = "0123456789abcdef0123456789abcdef";
+const B: &str = "ffffffffffffffffffffffffffffffff";
+
+#[tokio::test]
+async fn an_account_is_made_signed_in_to_and_recovered() {
+    let s = start("account", |_, _| {}).await;
+    let token = s.register("Magnus").await;
+    let mut again = keys("password");
+    again["name"] = json!("magnus");
+    let taken = s.post("/api/account/register", "", again).await;
+    assert_eq!(taken.error(), "That name is taken.");
+
+    let salt = s
+        .post("/api/account/salt", "", json!({"name": "MAGNUS"}))
+        .await;
+    assert_eq!(salt.json()["salt"], "a".repeat(32));
+    let nobody = s
+        .post("/api/account/salt", "", json!({"name": "Nobody"}))
+        .await;
+    assert_eq!(nobody.status, 404);
+
+    let auth = keys("password")["auth"].clone();
+    let signed = s
+        .post(
+            "/api/account/login",
+            "",
+            json!({"name": "Magnus", "auth": auth}),
+        )
+        .await;
+    assert_eq!(signed.json()["wrapped"], "b".repeat(120));
+    let second = signed.json()["token"].as_str().unwrap().to_owned();
+    let wrong = s
+        .post(
+            "/api/account/login",
+            "",
+            json!({"name": "Magnus", "auth": "0"}),
+        )
+        .await;
+    assert_eq!((wrong.status, wrong.json()["token"].is_null()), (400, true));
+
+    // A new password with the recovery code ends every session.
+    let recover = |code: &str| json!({"name": "Magnus", "recovery_auth": code.repeat(64)});
+    let bad = s.post("/api/account/recover", "", recover("e")).await;
+    assert_eq!(bad.error(), "Wrong name or recovery code.");
+    let good = s.post("/api/account/recover", "", recover("c")).await;
+    assert_eq!(good.json()["recovery_wrapped"], "d".repeat(120));
+    let mut new = keys("a longer password");
+    new["recovery_auth"] = json!("f".repeat(64));
+    let reset = json!({"name": "Magnus", "code": "c".repeat(64), "keys": new});
+    let done = s.post("/api/account/reset", "", reset.clone()).await;
+    assert_eq!(done.status, 200, "{}", done.error());
+    // The old code is used up.
+    assert_eq!(
+        s.post("/api/account/reset", "", reset).await.error(),
+        "Wrong name or recovery code."
+    );
+    for old in [&token, &second] {
+        assert_eq!(s.ask("GET", "/api/account", old, b"").await.status, 401);
+    }
+    let fresh = done.json()["token"].as_str().unwrap().to_owned();
+    let me = s.ask("GET", "/api/account", &fresh, b"").await.json();
+    assert_eq!(
+        (&me["name"], &me["used"], &me["limit"]),
+        (&json!("Magnus"), &json!(0), &json!(10_000_000_000u64))
+    );
+}
+
+#[tokio::test]
+async fn changing_the_password_needs_the_old_one_and_keeps_only_this_session() {
+    let s = start("password", |_, _| {}).await;
+    let here = s.register("Magnus").await;
+    let auth = keys("password")["auth"].clone();
+    let there = s
+        .post(
+            "/api/account/login",
+            "",
+            json!({"name": "Magnus", "auth": auth}),
+        )
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let new = keys("a longer password");
+    let wrong = s
+        .post(
+            "/api/account/password",
+            &here,
+            json!({"auth": "1".repeat(64), "keys": new}),
+        )
+        .await;
+    assert_eq!(wrong.error(), "Wrong name or password.");
+    let ok = s
+        .post(
+            "/api/account/password",
+            &here,
+            json!({"auth": auth, "keys": new}),
+        )
+        .await;
+    assert_eq!(ok.status, 204, "{}", ok.error());
+    assert_eq!(s.ask("GET", "/api/account", &here, b"").await.status, 200);
+    assert_eq!(s.ask("GET", "/api/account", &there, b"").await.status, 401);
+}
+
+#[tokio::test]
+async fn files_have_versions_and_belong_to_one_person() {
+    let s = start("files", |_, _| {}).await;
+    let (me, other) = (s.register("Magnus").await, s.register("Hikaru").await);
+    let at = |id: &str, was: u64| format!("/api/cloud/{id}?was={was}");
+    let put = s.ask("PUT", &at(A, 0), &me, b"first").await;
+    assert_eq!(put.json(), json!({"version": 1, "used": 5}));
+    // Someone who has not seen version 1 cannot replace it.
+    let stale = s.ask("PUT", &at(A, 0), &me, b"stale").await;
+    assert_eq!((stale.status, &stale.json()["version"]), (409, &json!(1)));
+    assert_eq!(
+        s.ask("PUT", &at(A, 1), &me, b"second!").await.json(),
+        json!({"version": 2, "used": 7})
+    );
+    let got = s.ask("GET", &format!("/api/cloud/{A}"), &me, b"").await;
+    assert_eq!(got.body, b"second!");
+    assert!(got.head.contains("x-version: 2"));
+    assert!(got.head.contains("access-control-allow-origin: *"));
+    // The version before is not kept on the disk.
+    assert_eq!(s.files_on_disk(), 1);
+
+    // Another person sees nothing of it, and can use the same name.
+    let path = format!("/api/cloud/{A}");
+    assert_eq!(s.ask("GET", &path, &other, b"").await.status, 404);
+    assert_eq!(s.ask("DELETE", &at(A, 2), &other, b"").await.status, 200);
+    assert_eq!(s.ask("GET", &path, &me, b"").await.status, 200);
+    assert_eq!(s.ask("PUT", &at(A, 0), &other, b"mine").await.status, 200);
+    assert_eq!(s.ask("GET", &path, "", b"").await.status, 401);
+    assert_eq!(s.ask("GET", "/api/cloud", "", b"").await.status, 401);
+
+    let list = s.ask("GET", "/api/cloud", &me, b"").await.json();
+    assert_eq!(list["files"].as_array().unwrap().len(), 1);
+    assert_eq!(list["files"][0]["size"], 7);
+    assert!(
+        list["files"][0]["file"].is_null(),
+        "names on disk stay here"
+    );
+    assert_eq!(s.ask("DELETE", &at(A, 1), &me, b"").await.status, 409);
+    assert_eq!(s.ask("DELETE", &at(A, 2), &me, b"").await.json()["used"], 0);
+}
+
+#[tokio::test]
+async fn names_that_could_leave_the_folder_and_cut_off_uploads_are_refused() {
+    let s = start("bad", |_, _| {}).await;
+    let me = s.register("Magnus").await;
+    for id in ["..%2f..%2fetc", "ABCDEF0123456789abcdef0123456789", "x"] {
+        let got = s
+            .ask("PUT", &format!("/api/cloud/{id}?was=0"), &me, b"x")
+            .await;
+        assert_eq!(got.status, 400, "{id}");
+    }
+    let path = format!("/api/cloud/{A}?was=0");
+    s.ask_sized("PUT", &path, &me, b"only part", 100).await;
+    assert_eq!(s.ask("PUT", &path, &me, b"").await.status, 413);
+    assert_eq!(
+        s.ask_sized("PUT", &path, &me, b"", 40_000_000).await.status,
+        413
+    );
+    for _ in 0..50 {
+        if s.files_on_disk() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(s.files_on_disk(), 0);
+    let list = s.ask("GET", "/api/cloud", &me, b"").await.json();
+    assert_eq!(list["used"], 0);
+}
+
+#[tokio::test]
+async fn storage_stops_at_each_persons_limit_and_at_everybodys() {
+    let s = start("limits", |settings, _| {
+        settings.per_person = 10;
+        settings.total = 15;
+    })
+    .await;
+    let (me, other) = (s.register("Magnus").await, s.register("Hikaru").await);
+    let a = format!("/api/cloud/{A}");
+    let b = format!("/api/cloud/{B}?was=0");
+    assert_eq!(
+        s.ask("PUT", &format!("{a}?was=0"), &me, &[1; 8])
+            .await
+            .status,
+        200
+    );
+    let full = s.ask("PUT", &b, &me, &[1; 8]).await;
+    assert_eq!(
+        (full.status, full.error().as_str()),
+        (507, "Your cloud storage is full.")
+    );
+    // Replacing a file counts only the difference for its owner; the disk
+    // holds both for a moment, so it must have room.
+    assert_eq!(
+        s.ask("PUT", &format!("{a}?was=1"), &me, &[1; 7])
+            .await
+            .status,
+        200
+    );
+    let no_room = s.ask("PUT", &b, &other, &[1; 9]).await;
+    assert_eq!(no_room.status, 507);
+    assert!(no_room.error().starts_with("The server has no room left"));
+    assert_eq!(s.ask("PUT", &b, &other, &[1; 6]).await.status, 200);
+    let status = s.ask("GET", "/api/status", "", b"").await.json();
+    assert_eq!(status, json!({"storage": 86, "month": 0, "warn": true}));
+}
+
+#[tokio::test]
+async fn deleting_an_account_removes_everything_of_it() {
+    let s = start("delete", |_, _| {}).await;
+    let me = s.register("Magnus").await;
+    let path = format!("/api/cloud/{A}?was=0");
+    assert_eq!(s.ask("PUT", &path, &me, b"x").await.status, 200);
+    let no = s
+        .post("/api/account/delete", &me, json!({"auth": "9".repeat(64)}))
+        .await;
+    assert_eq!(no.status, 400);
+    let auth = keys("password")["auth"].clone();
+    let done = s
+        .post("/api/account/delete", &me, json!({"auth": auth}))
+        .await;
+    assert_eq!(done.status, 204, "{}", done.error());
+    assert_eq!(s.files_on_disk(), 0);
+    assert_eq!(s.ask("GET", "/api/account", &me, b"").await.status, 401);
+    // The name is free again, but the new account is another one.
+    let new = s.register("Magnus").await;
+    let list = s.ask("GET", "/api/cloud", &new, b"").await.json();
+    assert_eq!(list["files"], json!([]));
+    let id = s.hub.store().user_by_name("Magnus").unwrap().unwrap().0;
+    assert_eq!(id, 2);
+}
+
+#[tokio::test]
+async fn leftovers_of_a_crash_are_cleared_at_the_next_start() {
+    let dir = std::env::temp_dir().join(format!("sq-cloud-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("7")).unwrap();
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
+    std::fs::write(dir.join("7/old"), b"x").unwrap();
+    std::fs::write(dir.join("tmp/half"), b"x").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"not ours").unwrap();
+    let store = Store::open_in_memory().unwrap();
+    Hub::with_cloud(store, Config::default(), Settings::new(dir.clone())).unwrap();
+    assert!(!dir.join("7").exists());
+    assert!(!dir.join("tmp/half").exists());
+    assert!(dir.join("notes.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn guessing_and_flooding_are_slowed_down() {
+    let s = start("guess", |_, _| {}).await;
+    s.register("Magnus").await;
+    let mut last = 0;
+    for _ in 0..7 {
+        let body = json!({"name": "Magnus", "recovery_auth": "e".repeat(64)});
+        last = s.post("/api/account/recover", "", body).await.status;
+    }
+    assert_eq!(last, 429);
+    let mut refused = false;
+    for _ in 0..600 {
+        if s.ask("GET", "/api/server", "", b"").await.status == 429 {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
+}
+
+#[tokio::test]
+async fn the_same_account_plays_online_and_old_apps_are_told_to_update() {
+    let s = start("online", |_, _| {}).await;
+    let token = s.register("Magnus").await;
+    let (mut ws, _) = connect_async(format!("ws://{}/ws", s.addr)).await.unwrap();
+    let mut next = async |send: Option<Value>, want: &str| -> Value {
+        if let Some(v) = send {
+            ws.send(Message::text(v.to_string())).await.unwrap();
+        }
+        loop {
+            let m = ws.next().await.unwrap().unwrap();
+            if let Message::Text(t) = m {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["t"] == want {
+                    return v;
+                }
+            }
+        }
+    };
+    next(None, "welcome").await;
+    for t in ["login", "register"] {
+        let old = json!({"t": t, "name": "Magnus", "password": "my real password"});
+        let told = next(Some(old), "error").await;
+        assert!(told["message"].as_str().unwrap().contains("newer version"));
+    }
+    let back = next(Some(json!({"t": "resume", "token": token})), "session").await;
+    assert_eq!(back["user"]["name"], "Magnus");
+    // Signing out of the account ends online play with it.
+    let out = s.post("/api/account/logout", &token, json!({})).await;
+    assert_eq!(out.status, 204);
+    next(None, "logged_out").await;
+}

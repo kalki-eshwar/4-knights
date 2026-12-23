@@ -9,7 +9,7 @@ import type { Piece } from '../chess';
 import type { Color } from '../types';
 import type { Tint } from './materials';
 import type { Role } from './shapes';
-import { raysFailed, stageFailed } from './stage';
+import { raysFailed, stageFailed, stageRetry } from './stage';
 import { View3D, type Arrow3D, type Rival3D } from './view';
 
 /** The one view, and its canvas, which goes to the board that shows it. */
@@ -17,6 +17,10 @@ let view: View3D | null = null;
 let canvas: HTMLCanvasElement | null = null;
 let ending = 0;
 let progress: ((part: number) => void) | null = null;
+/** Told when the system took the graphics away. */
+let lost: (() => void) | null = null;
+/** When that happened lately while the app was in sight. */
+let losses: number[] = [];
 
 function drop() {
   view?.dispose();
@@ -35,7 +39,7 @@ function theView(): View3D {
   view.onNoRays = raysFailed;
   view.onLost = () => {
     drop();
-    stageFailed('The graphics chip gave up on the 3D board.');
+    lost?.();
   };
   return view;
 }
@@ -55,7 +59,47 @@ interface Props {
   check: Color | null;
 }
 
-export default function Board3D({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, handle, rival, check }: Props) {
+/**
+ * Phones take the graphics away from an app that is not in sight, and any
+ * device may when it is short of memory. The view is then made anew, with
+ * everybody in their place, as soon as the app is seen again.
+ */
+export default function Board3D(props: Props) {
+  const [turn, setTurn] = useState(0);
+  useLayoutEffect(() => {
+    let timer = 0;
+    const again = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', again);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setTurn((n) => n + 1), 250);
+    };
+    lost = () => {
+      if (!document.hidden) {
+        const now = Date.now();
+        losses = [...losses.filter((t) => now - t < 60_000), now];
+        if (losses.length > 3) return stageFailed('This device’s graphics stopped several times.');
+      }
+      document.addEventListener('visibilitychange', again);
+      again();
+    };
+    return () => {
+      lost = null;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, []);
+  return <Scene key={turn} {...props} />;
+}
+
+// After it gave up: another try whenever the app comes back into sight.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  losses = [];
+  stageRetry();
+});
+
+function Scene({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, handle, rival, check }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState(0);
 

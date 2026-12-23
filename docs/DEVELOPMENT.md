@@ -44,7 +44,9 @@ so a rename touches no code paths.
 | `crates/app` | The application API every interface uses: named JSON commands for databases, the board, analysis, play and tactics. |
 | `apps/cli` | `sq` command-line tool over the core, including `sq serve` (the API over HTTP on localhost). |
 | `apps/client` | The app for every platform: Tauri 2 (`src-tauri`) around a React + TypeScript interface (`src`). One code base builds the Windows, macOS, Linux, iOS and Android apps. |
-| `apps/server` | `sq-server`, the online play server: accounts, seeks and challenges, server-checked moves and clocks, Glicko-2 ratings, chat, spectators. One WebSocket per client; SQLite storage. |
+| `crates/keys` | Argon2id for passwords, the same in the app and on the website. |
+| `apps/web-core`, `apps/web-keys` | The Rust core and the password hashing as WebAssembly, for the website. |
+| `apps/server` | `sq-server`: accounts, cloud storage, the website, and online play: seeks and challenges, server-checked moves and clocks, Glicko-2 ratings, chat, spectators. One WebSocket per client; SQLite storage. |
 | `.github/workflows/build.yml` | CI: tests, lints and licence checks, then builds for every platform. |
 
 **Stockfish is built in.** Every build of 4Knights (desktop, Android, iOS) carries Stockfish 19 and
@@ -82,8 +84,6 @@ collections state no licence.
 **Search by position.** *Search database* on the Analysis board lists the games that reached the
 position on the board (the first 40 plies use the position index; later ones read every game);
 clicking one opens it at that move. The Database screen's search takes a FEN as well.
-
-Planned next: cloud sync.
 
 ## Build and test
 
@@ -403,6 +403,37 @@ the app API, the online server and the interface all use it:
   result, and a draw cannot be agreed before both sides have moved (abort
   instead).
 
+## Accounts and cloud storage
+
+One account serves online play and the cloud. The app works in full without one; the website needs one.
+
+**What the server can see**: account names, how many files somebody has, their sizes and when they changed.
+It never receives a password, a key, a file's name or anything that is in it.
+
+- The password is stretched on the device with Argon2id (`crates/keys`). Two keys come from the result: one signs in
+  (the server stores a hash of it), the other stays on the device and locks the *master key*, a random AES-256 key.
+  The recovery code (160 random bits) does the same a second time, for when the password is forgotten.
+- Every file has a key of its own, made from the master key with HKDF, and is encrypted with AES-256-GCM. Its name and
+  version are checked on opening it, so the server cannot pass off one file, or an old version, as another.
+- A database is cut into parts of whole games. Only changed parts are sent, and two devices that both changed a database
+  are merged game by game (`crates/db/src/sync.rs`, `apps/client/src/shell/cloud/sync.ts`).
+- In a browser the master key is kept as a key that scripts can use but not read out.
+
+The website's code comes from the server itself, so a browser trusts the server more than the installed app does.
+
+**Limits** (`sq-server --help`): 10 GB for each person, 30 GB for everybody together, 6 GB of the disk always left free,
+4 TB sent in a month, all of it counted: files, the website and online play. Beyond them uploads, downloads and the website are refused (games go on); nothing grows by itself. From 70 % on, the log
+and `/api/status` say so.
+
+**The website** is the client built with `vite build --mode web`, with the Rust core as WebAssembly in a worker instead of
+the desktop app's backend. `deploy/website.sh <folder>` builds it (it needs Docker), and `SQ_WEBSITE_DIR=<folder>` puts it
+into the server program. Databases are in the memory of the page, and kept encrypted in the browser between visits.
+
+```bash
+deploy/website.sh /tmp/website
+SQ_WEBSITE_DIR=/tmp/website cargo run --release -p sq-server -- --db online.sqlite --cloud cloud-files   # http://localhost:8165
+```
+
 ## Online play server
 
 `sq-server` runs online play. The app's Online screen connects to it.
@@ -431,10 +462,16 @@ cargo run --release -p sq-server -- --bind 0.0.0.0 --port 8165  # accept other m
   Five wrong passwords pause sign-in to that account for 10 minutes.
 - The lobby lists the newest 100 games and 200 seeks (a player whose own
   seeks are older sees those too; the server holds at most 1,000 open
-  seeks). It goes to everyone signed in who is not at the board, at most
-  twice a second (less often when thousands are connected: everything
-  sent stays within 64 MiB/s, so about every 5 seconds with 6,500
-  connections), at once to a client that signs in (unless it is in a
+  seeks). A client that connects to `/ws?lobby=changes` gets it whole once
+  and then only what changed (`lobby_changes`: take out what is named as
+  gone, put in what is new, by number), and whole again if it has missed
+  changes; one that does not say so (the app up to 0.19) gets it whole each
+  time. It goes to everyone signed in who is not at the board, at most
+  twice a second, and less often with thousands connected: changes stay
+  within 2.5 MiB/s in all and whole lobbies within 2 MiB/s, and once the
+  month's traffic is used up it goes out every 30 seconds. If only the
+  number of people online changed, that waits up to 10 seconds. It is sent
+  at once to a client that signs in (unless it is in a
   game, when it goes back to the board), and to both players right after
   the result of their game (and to a player the server lets go after a
   result that never came, 60 to 90 seconds later). The cap of 1,000 open
@@ -652,6 +689,13 @@ the top of the file shows a full run). With 6,500 connections (measured before t
 with watchers and chat, 40 password sign-ins at once) every game finished
 and every move arrived: move delay 0.16 ms typical, 39 ms at the 99th
 percentile; sign-in 98 ms typical; 584 MB peak memory.
+
+`apps/server/examples/crowd.rs` finds how many people a server can take:
+a mix of people syncing, in the lobby, watching, playing and visiting the
+website, through HTTPS and the proxy, growing in steps until it is too slow
+(the top of the file shows how). Run it against a server in a container as
+small as the real one: `--cpuset-cpus 0`, as programs start a thread for each
+processor they see, and `--cpu-quota` for a slower one.
 
 Synthetic games diverge from move two, so the index holds more distinct
 positions than real collections do; numbers on real data (for example the

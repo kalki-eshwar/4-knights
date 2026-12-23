@@ -4,14 +4,20 @@
 //! [`protocol`]. The server owns the truth: it checks every move, runs the
 //! clocks, rates games with Glicko-2 and stores accounts and finished games
 //! in SQLite. `GET /games/{id}` returns a game's PGN.
+//!
+//! [`accounts`] adds accounts over HTTPS with storage for people's encrypted
+//! files ([`cloud`]), and `website` the app for a browser.
 
+pub mod accounts;
 pub mod clock;
+pub mod cloud;
 pub mod game;
 pub mod glicko;
 pub mod hub;
 pub mod limits;
 pub mod protocol;
 pub mod store;
+mod website;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -20,11 +26,12 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
 use tokio::sync::{Notify, mpsc};
 
 pub use hub::{Config, Counts, Hub, LatestLobby, Refusal, Slot};
@@ -70,18 +77,12 @@ pub async fn serve(
 
 pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
-        .route("/", get(index))
         .route("/health", get(|| async { "ok\n" }))
         .route("/ws", get(upgrade))
         .route("/games/{id}", get(game_pgn))
+        .merge(accounts::router(Arc::clone(&hub)))
+        .fallback(get(website::serve))
         .with_state(hub)
-}
-
-async fn index(State(hub): State<Arc<Hub>>) -> String {
-    format!(
-        "{} online play server. Clients connect to /ws.\n",
-        hub.config().name
-    )
 }
 
 async fn game_pgn(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
@@ -99,9 +100,17 @@ async fn game_pgn(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Respon
     }
 }
 
+#[derive(Deserialize)]
+struct Wants {
+    /// `changes`: this app takes the lobby as changes. Older ones say
+    /// nothing and get it whole each time.
+    lobby: Option<String>,
+}
+
 async fn upgrade(
     State(hub): State<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(wants): Query<Wants>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -122,7 +131,10 @@ async fn upgrade(
     ws.max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .read_buffer_size(READ_BUFFER)
-        .on_upgrade(move |socket| client(socket, hub, slot))
+        .on_upgrade(move |socket| {
+            let changes = wants.lobby.as_deref() == Some("changes");
+            client(socket, hub, slot, LatestLobby::new(changes))
+        })
 }
 
 /// A token bucket: allows `RATE_PER_SEC` messages a second on average.
@@ -179,17 +191,21 @@ async fn next_out(
 
 /// Runs one connection. `slot` is its place on the server, given back
 /// when this returns.
-async fn client(socket: WebSocket, hub: Arc<Hub>, slot: Slot) {
+async fn client(socket: WebSocket, hub: Arc<Hub>, slot: Slot, lobby: LatestLobby) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Utf8Bytes>(OUTBOX);
     let kick = Arc::new(Notify::new());
-    let lobby = Arc::new(LatestLobby::default());
+    let lobby = Arc::new(lobby);
     let conn = hub.connect(tx, Arc::clone(&kick), Arc::clone(&lobby), slot.from());
 
+    let counter = Arc::clone(&hub);
     let mut writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
         while let Some(msg) = next_out(&mut rx, &lobby, &mut ping).await {
+            if let Message::Text(text) = &msg {
+                counter.count_sent(text.len() + hub::MESSAGE_OVERHEAD);
+            }
             if sink.send(msg).await.is_err() {
                 break;
             }

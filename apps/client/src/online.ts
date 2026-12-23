@@ -4,6 +4,8 @@
 // How a game ended is read with `endingFromServer` and put into words with
 // `endingText` (game/ending.ts).
 
+import { onWebsite } from './api';
+import { withChanges, type LobbyChanges, type LobbyOf } from './shell/lobby';
 import { OWN_COMPUTER } from './shell/server';
 
 export type Side = 'white' | 'black';
@@ -112,11 +114,14 @@ export interface GameState {
   ratings: RatingChange | null;
 }
 
+export type Lobby = LobbyOf<SeekInfo, LiveGameInfo>;
+
 export type ServerMsg =
   | { t: 'welcome'; server: string; protocol: number }
   | { t: 'session'; user: UserInfo; token: string }
   | { t: 'logged_out' }
-  | { t: 'lobby'; seeks: SeekInfo[]; games: LiveGameInfo[]; online: number }
+  | ({ t: 'lobby' } & Lobby)
+  | ({ t: 'lobby_changes' } & LobbyChanges<SeekInfo, LiveGameInfo>)
   | { t: 'challenge'; challenge: ChallengeInfo }
   | { t: 'challenge_gone'; id: number; reason: string }
   | { t: 'game'; game: GameState }
@@ -145,7 +150,7 @@ export type ClientMsg = { t: string } & Record<string, unknown>;
 export type ConnectionStatus = 'offline' | 'connecting' | 'online';
 
 /** The server built into the app, if there is one: nobody has to set it up. */
-export const PRESET_SERVER: string | null = (import.meta.env.VITE_ONLINE_SERVER as string | undefined) || null;
+export const PRESET_SERVER: string | null = onWebsite ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws` : (import.meta.env.VITE_ONLINE_SERVER as string | undefined) || null;
 
 /** The server the app connects to unless the user picks another. */
 export const DEFAULT_SERVER: string = PRESET_SERVER ?? OWN_COMPUTER;
@@ -334,7 +339,7 @@ export class OnlineConnection {
     this.handlers.onStatus('connecting');
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.url);
+      ws = new WebSocket(withChanges(this.url));
     } catch {
       this.retry();
       return;

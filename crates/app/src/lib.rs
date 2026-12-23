@@ -4,6 +4,7 @@
 //! interface behaves the same in the desktop window and in a browser.
 //! Positions travel as FEN and moves as UCI strings.
 
+mod cloud;
 mod library;
 mod marks;
 mod oauth;
@@ -102,6 +103,8 @@ pub struct App {
     /// its index and summary files, and delete each other's temporary ones.
     opening: Mutex<()>,
     db: Mutex<Option<Database>>,
+    /// The fingerprints of the games of databases that are synced, by folder.
+    prints: Mutex<HashMap<PathBuf, sq_db::Prints>>,
     /// What the command holding `db` is doing, for the busy message.
     db_task: Mutex<Option<&'static str>>,
     /// Stop flags of the analyses in progress, one per engine (the key is
@@ -111,6 +114,9 @@ pub struct App {
     /// What each running analysis has found so far (by the same key), with
     /// the position it is of, read by `analysis_progress`.
     progress: Mutex<HashMap<String, Progress>>,
+    /// Told of every report of an analysis, where nobody can ask in the
+    /// meantime (see [`App::watch_analysis`]).
+    watcher: std::sync::OnceLock<fn(&str, &AnalysisJson)>,
     /// When the progress of each engine was last asked for (same key): an
     /// analysis without a limit ends when nobody has looked for a while.
     asked: Arc<Mutex<HashMap<String, Instant>>>,
@@ -762,6 +768,10 @@ impl App {
             "rename_database" => to_json(self.rename_database(&parse(args)?)?),
             "delete_games" => to_json(self.delete_games(&parse(args)?, true)?),
             "restore_games" => to_json(self.delete_games(&parse(args)?, false)?),
+            "sync_list" => self.sync_list(&parse(args)?),
+            "sync_texts" => self.sync_texts(&parse(args)?),
+            "sync_apply" => self.sync_apply(&parse(args)?),
+            "stretch_password" => cloud::stretch_password(&parse(args)?),
             "database_pgn" => self.database_pgn(&parse::<PathArg>(args)?.path),
             "find_players" => to_json(self.find_players(&parse(args)?)?),
             "player_tree" => to_json(self.player_tree(&parse(args)?)?),
@@ -1213,6 +1223,9 @@ impl App {
     }
 
     fn require_engines(&self) -> Result<(), String> {
+        if cfg!(target_family = "wasm") {
+            return Err("The website cannot run other chess engines; the desktop app can.".into());
+        }
         if cfg!(any(target_os = "ios", target_os = "android")) {
             return Err("Phones and tablets cannot run other chess engines.".into());
         }
@@ -1693,7 +1706,8 @@ impl App {
         if let Some(previous) = lock(&self.analysis).insert(key.clone(), Arc::clone(&stop)) {
             previous.store(true, Ordering::Relaxed);
         }
-        if think_time(&a).is_none() {
+        // Without threads there is nobody to look; the page ends its worker.
+        if think_time(&a).is_none() && !cfg!(target_family = "wasm") {
             self.stop_when_forgotten(&key, &stop);
         }
         // Earlier positions of the game, when they lead to this one.
@@ -1733,6 +1747,13 @@ impl App {
         Ok(builtin_analysis(&pos, &info))
     }
 
+    /// Has `tell` called with the position and what was found so far at every
+    /// report of an analysis. For the website, whose engine has one thread
+    /// and cannot answer `analysis_progress` while it thinks.
+    pub fn watch_analysis(&self, tell: fn(&str, &AnalysisJson)) {
+        let _ = self.watcher.set(tell);
+    }
+
     fn report_progress(
         &self,
         key: &str,
@@ -1741,6 +1762,9 @@ impl App {
         found: AnalysisJson,
         nodes: Option<&Arc<AtomicU64>>,
     ) {
+        if let Some(tell) = self.watcher.get() {
+            tell(fen, &found);
+        }
         lock(&self.progress).insert(
             key.to_owned(),
             Progress {

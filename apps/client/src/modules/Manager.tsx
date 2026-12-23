@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import type { Shell } from '../App';
-import { call, pickFolder, pickNewFolder, inDesktopApp } from '../api';
+import { call, onWebsite, pickFolder, pickNewFolder, inDesktopApp, saveText } from '../api';
 import { RIcon } from '../components/Art';
 import { EditDatabase } from '../components/EditDatabase';
 import { importPgnFile, importSummary } from '../shell/importer';
@@ -77,6 +77,12 @@ export function Manager({ shell }: { shell: Shell }) {
   }
 
   async function exportAll() {
+    if (onWebsite) {
+      const r = await run('Exporting…', () => call<{ games: number; pgn: string | null }>('database_pgn', { path: db!.path }));
+      if (r && r.pgn === null) shell.notify('This database is too large to save from the website. The app can do it.', 'error');
+      else if (r) await saveText(`${db!.name}.pgn`, r.pgn!);
+      return;
+    }
     const path = await pickNewFolder('Export every game as PGN', 'games.pgn');
     if (!path) return;
     const r = await run('Exporting…', () => call<{ games: number; path: string }>('export_database', { path }));
@@ -94,9 +100,11 @@ export function Manager({ shell }: { shell: Shell }) {
       <p className="lead">Click a database to open it.</p>
 
       <div className="db-group">
-        <button className="button primary" onClick={shell.openDatabase} disabled={!!busy}>
-          <RIcon name="folder" size={18} /> Open a database…
-        </button>
+        {!onWebsite && (
+          <button className="button primary" onClick={shell.openDatabase} disabled={!!busy}>
+            <RIcon name="folder" size={18} /> Open a database…
+          </button>
+        )}
         <button className="button" onClick={shell.newDatabase} disabled={!!busy}>
           <RIcon name="plus" size={18} /> New database…
         </button>
@@ -109,9 +117,11 @@ export function Manager({ shell }: { shell: Shell }) {
           <button className="button" onClick={addPgn} disabled={!!busy}>
             <RIcon name="import" size={18} /> Add games from PGN…
           </button>
-          <button className="button" onClick={mergeFolder} disabled={!!busy}>
-            <RIcon name="layers" size={18} /> Merge a database folder…
-          </button>
+          {!onWebsite && (
+            <button className="button" onClick={mergeFolder} disabled={!!busy}>
+              <RIcon name="layers" size={18} /> Merge a database folder…
+            </button>
+          )}
           <button className="button" onClick={exportAll} disabled={db.games === 0 || !!busy} title="Save all its games as a PGN file">
             <RIcon name="export" size={18} /> Export as PGN…
           </button>
@@ -143,7 +153,7 @@ export function Manager({ shell }: { shell: Shell }) {
 
       {list.length === 0 ? (
         <p className="muted">
-          No database yet. Open or create one above; it is listed here afterwards. {inDesktopApp ? '' : 'Folders are on the machine that runs the chess backend.'}
+          No database yet. Open or create one above; it is listed here afterwards. {inDesktopApp || onWebsite ? '' : 'Folders are on the machine that runs the chess backend.'}
         </p>
       ) : (
         <ul className="db-list">
@@ -164,7 +174,7 @@ export function Manager({ shell }: { shell: Shell }) {
                       {(main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years) ? ` · ${main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years}` : ''}
                       {main ? '' : ` · last open ${ago(d.seen)}`}
                     </span>
-                    <span className="muted small block path">{d.path}</span>
+                    {!onWebsite && <span className="muted small block path">{d.path}</span>}
                   </span>
                 </button>
                 <span className="db-buttons">

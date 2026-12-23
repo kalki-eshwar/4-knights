@@ -11,6 +11,8 @@ export function sculpted(id: PersonId, coarse: number): Promise<THREE.BufferGeom
   let p = made.get(key);
   if (!p) {
     p = elsewhere(id, coarse).catch(() => sculpt(id, coarse));
+    // One that failed is tried again the next time.
+    p.catch(() => made.delete(key));
     made.set(key, p);
   }
   return p;
@@ -22,7 +24,7 @@ function elsewhere(id: PersonId, coarse: number): Promise<THREE.BufferGeometry> 
     const stop = window.setTimeout(() => {
       w.terminate();
       fail(new Error('too slow'));
-    }, 30_000);
+    }, 12_000);
     w.onerror = () => {
       window.clearTimeout(stop);
       w.terminate();

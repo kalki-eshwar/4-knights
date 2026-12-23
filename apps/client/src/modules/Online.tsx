@@ -4,6 +4,9 @@
 // other screens are in use, so a challenge or a started game can call the
 // player back here.
 
+import { AccountForm } from '../components/AccountForm';
+import { ACCOUNT_CHANGED, sessionEnded, useAccount } from '../shell/cloud/account';
+import { CloudServer, serviceOf } from '../shell/cloud/server';
 import {
   type FormEvent,
   useCallback,
@@ -31,15 +34,14 @@ import {
   type ConnectionStatus,
   PRESET_SERVER,
   type GameState,
-  type LiveGameInfo,
   loadToken,
+  type Lobby,
   normaliseServer,
   OnlineConnection,
   type PlayerInfo,
   type RatingChange,
   ratingLabel,
   saveToken,
-  type SeekInfo,
   type ServerMsg,
   type Side,
   TIME_CONTROLS,
@@ -48,6 +50,7 @@ import {
   categoryOf,
   type UserInfo,
 } from '../online';
+import { changedLobby } from '../shell/lobby';
 import { serverToUse } from '../shell/server';
 import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
 
@@ -111,7 +114,7 @@ function fromState(g: GameState): LiveView {
  *  when the server restarts. */
 const challengeKey = (c: ChallengeInfo) => `${c.id}|${c.from}|${c.to}`;
 
-const NO_LOBBY = { seeks: [] as SeekInfo[], games: [] as LiveGameInfo[], online: 0 };
+const NO_LOBBY: Lobby = { seeks: [], games: [], online: 0 };
 
 const sideColor = (s: Side): Color => (s === 'white' ? 'w' : 'b');
 const colorSide = (c: Color): Side => (c === 'w' ? 'white' : 'black');
@@ -122,7 +125,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
   const [serverDraft, setServerDraft] = useState(server);
   const [status, setStatus] = useState<{ state: ConnectionStatus; retryIn?: number }>({ state: 'offline' });
   const [user, setUser] = useState<UserInfo | null>(null);
-  const [lobby, setLobby] = useState<{ seeks: SeekInfo[]; games: LiveGameInfo[]; online: number }>(NO_LOBBY);
+  const [lobby, setLobby] = useState<Lobby>(NO_LOBBY);
   const [challenges, setChallengeList] = useState<ChallengeInfo[]>([]);
   const [game, setGameState] = useState<LiveView | null>(null);
   const flipped = useFlip(active, game?.id);
@@ -147,6 +150,18 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     password: '',
   });
   const [waiting, setWaiting] = useState(false);
+  const account = useAccount();
+  /** Whether the server's accounts are the ones with cloud storage; older servers have accounts of their own. */
+  const [modern, setModern] = useState(server === PRESET_SERVER);
+  useEffect(() => {
+    if (status.state !== 'online') return;
+    let on = true;
+    new CloudServer(serviceOf(server)).about().then(
+      (a) => on && setModern(!!a.cloud),
+      () => on && setModern(server === PRESET_SERVER),
+    );
+    return () => void (on = false);
+  }, [server, status.state]);
   const [challengeName, setChallengeName] = useState('');
   const [chatDraft, setChatDraft] = useState('');
   /** Move shown on the board while looking back (null: the live position). */
@@ -237,6 +252,9 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
           break;
         case 'lobby':
           setLobby({ seeks: m.seeks, games: m.games, online: m.online });
+          break;
+        case 'lobby_changes':
+          setLobby((l) => changedLobby(l, m, userRef.current?.name));
           break;
         case 'challenge': {
           const c = m.challenge;
@@ -360,6 +378,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
             // The saved sign-in is gone (it expired, or the server forgot
             // a guest): stop showing a signed-in player the server does
             // not know, so the sign-in form comes back.
+            if (tokenRef.current) sessionEnded(tokenRef.current);
             tokenRef.current = null;
             saveToken(serverRef.current, null);
             forgetUser();
@@ -402,6 +421,23 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     return () => conn.close();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Signing in to or out of the account does the same here.
+  useEffect(() => {
+    const follow = () => {
+      const token = loadToken(serverRef.current);
+      if (token === tokenRef.current) return;
+      tokenRef.current = token;
+      if (token) {
+        if (connRef.current?.send({ t: 'resume', token })) setWaiting(true);
+      } else if (userRef.current && !userRef.current.guest) {
+        connRef.current?.send({ t: 'logout' });
+        forgetUser();
+      }
+    };
+    window.addEventListener(ACCOUNT_CHANGED, follow);
+    return () => window.removeEventListener(ACCOUNT_CHANGED, follow);
+  }, [forgetUser]);
+
   function connect(address = serverDraft) {
     let url: string;
     try {
@@ -438,7 +474,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
 
   function signIn() {
     const sent =
-      auth.mode === 'guest' ? send({ t: 'guest' }) : send({ t: auth.mode, name: auth.name, password: auth.password });
+      modern || auth.mode === 'guest' ? send({ t: 'guest' }) : send({ t: auth.mode, name: auth.name, password: auth.password });
     if (!sent) return;
     setWaiting(true);
     setAuth((a) => ({ ...a, password: '' }));
@@ -937,14 +973,20 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
                   <Icon name="users" /> Sign in
                 </strong>
               </div>
-              <div className="segmented" role="radiogroup" aria-label="How to sign in">
+              {modern && (
+                <>
+                  <AccountForm />
+                  <h3 className="online-guest">Or without an account</h3>
+                </>
+              )}
+              {!modern && <div className="segmented" role="radiogroup" aria-label="How to sign in">
                 {(
                   [
                     ['guest', 'Guest'],
                     ['login', 'Sign in'],
                     ['register', 'New account'],
                   ] as const
-                ).map(([mode, label]) => (
+                ).filter(([mode]) => !modern || mode === 'guest').map(([mode, label]) => (
                   <button
                     key={mode}
                     role="radio"
@@ -955,7 +997,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
                     {label}
                   </button>
                 ))}
-              </div>
+              </div>}
               <form
                 className="auth-form"
                 onSubmit={(e) => {
@@ -963,7 +1005,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
                   signIn();
                 }}
               >
-                {auth.mode === 'guest' ? (
+                {modern || auth.mode === 'guest' ? (
                   <p className="muted small">
                     Guests play casual games under a temporary name. Create an account for rated games and a game
                     history.
@@ -991,11 +1033,11 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
                   </>
                 )}
                 <button
-                  className="button primary"
+                  className={modern ? 'button' : 'button primary'}
                   type="submit"
-                  disabled={waiting || (auth.mode !== 'guest' && (!auth.name.trim() || !auth.password))}
+                  disabled={waiting || (!modern && auth.mode !== 'guest' && (!auth.name.trim() || !auth.password))}
                 >
-                  {auth.mode === 'guest' ? 'Play as a guest' : auth.mode === 'login' ? 'Sign in' : 'Create account'}
+                  {modern || auth.mode === 'guest' ? 'Play as a guest' : auth.mode === 'login' ? 'Sign in' : 'Create account'}
                 </button>
               </form>
             </div>
@@ -1005,9 +1047,15 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
             <div className="panel">
               <div className="panel-head">
                 <strong>{user.name}</strong>
-                <button className="link" disabled={!connected} onClick={() => send({ t: 'logout' })}>
-                  Sign out
-                </button>
+                {!user.guest && account.session?.name === user.name && account.session.server === server ? (
+                  <button className="link" onClick={() => shell.openSettings('account')}>
+                    Account
+                  </button>
+                ) : (
+                  <button className="link" disabled={!connected} onClick={() => send({ t: 'logout' })}>
+                    Sign out
+                  </button>
+                )}
               </div>
               {user.guest ? (
                 <p className="muted small">Playing as a guest: casual games only.</p>

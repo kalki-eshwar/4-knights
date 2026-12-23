@@ -20,6 +20,8 @@ import { ExternalLink } from '../components/ExternalLink';
 import { Parts } from '../components/Parts';
 import { EngineList } from './Engines';
 import { Markdown } from '../components/Markdown';
+import { needsYou, useAccount } from '../shell/cloud/account';
+import { Account } from './Account';
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: 'system', label: 'Automatic' },
@@ -27,14 +29,20 @@ const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ];
 
-type Group = 'appearance' | 'engines' | 'lichess' | 'extras' | 'backup' | 'updates' | 'about';
+type Group = 'appearance' | 'account' | 'engines' | 'lichess' | 'extras' | 'backup' | 'updates' | 'about';
 
 export function Settings({ shell }: { shell: Shell }) {
   const [group, setGroup] = useState<Group>('appearance');
+  const wanted = shell.settingsRequest;
+  useEffect(() => {
+    if (wanted) setGroup(wanted.group);
+  }, [wanted]);
+  const account = useAccount();
   const updates = useUpdates();
   const waiting = (updates.app || updates.ready ? 1 : 0) + contentDue(updates).length;
   const groups: { id: Group; label: string; badge?: number; hidden?: boolean }[] = [
     { id: 'appearance', label: 'General' },
+    { id: 'account', label: 'Account', badge: needsYou(account) ? 1 : 0 },
     { id: 'engines', label: 'Engines' },
     { id: 'lichess', label: 'Lichess' },
     { id: 'extras', label: 'Extras' },
@@ -58,6 +66,7 @@ export function Settings({ shell }: { shell: Shell }) {
         </nav>
         <div className="settings-panel">
           {group === 'appearance' && <Appearance shell={shell} />}
+          {group === 'account' && <Account shell={shell} />}
           {group === 'engines' && <Engines shell={shell} />}
           {group === 'lichess' && <LichessSettings shell={shell} />}
           {group === 'extras' && <Extras shell={shell} />}

@@ -1,4 +1,5 @@
-# Builds the online play server and puts it on the owner's server.
+# Builds the server (online play, accounts, cloud storage and the website) and
+# puts it on the owner's server.
 #
 # Runs with every release (a tag such as v0.1.0) and by hand from the Actions
 # page. It does nothing until the server is set up; see "Deploying the online
@@ -24,7 +25,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  website:
+    name: Build the website
+    if: ${{ vars.DEPLOY_HOST != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - run: npm ci
+        working-directory: apps/client
+      - run: deploy/website.sh website
+      - uses: actions/upload-artifact@v6
+        with:
+          name: website
+          path: website
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: website
     name: Build (${{ matrix.arch }})
     if: ${{ vars.DEPLOY_HOST != '' }}
     strategy:
@@ -39,9 +62,15 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v6
+        with:
+          name: website
+          path: website
       - name: Tests
         run: cargo test --locked -p sq-server
       - name: Build
+        env:
+          SQ_WEBSITE_DIR: ${{ github.workspace }}/website
         run: |
           cargo build --locked --release -p sq-server
           cp target/release/sq-server "sq-server-${{ matrix.arch }}"

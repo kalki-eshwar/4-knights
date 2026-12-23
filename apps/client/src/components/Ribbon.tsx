@@ -1,6 +1,7 @@
 // Desktop: the top bar with back and the tabs, and under it the ribbon of tools
 // for the page that is open (see shell/ribbon.ts).
 
+import { AccountButton } from './AccountButton';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { ModuleId, Shell } from '../App';
 import { usePref } from '../shell/prefs';
@@ -61,6 +62,7 @@ export function TopBar({ shell, module, section, groups, tabBar }: Props) {
           )}
         </button>
 
+        <AccountButton shell={shell} className="icon-tool top-settings" size={20} />
         <button className={`icon-tool top-settings ${module === 'settings' ? 'active' : ''}`} onClick={() => shell.go('settings')} title="Settings" aria-label="Settings" aria-current={module === 'settings' ? 'page' : undefined}>
           <RIcon name="cog" size={20} />
         </button>
