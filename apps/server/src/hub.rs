@@ -150,6 +150,11 @@ const LOBBY_BYTES_PER_SEC: f64 = 2.5 * 1024.0 * 1024.0;
 /// The same for apps up to 0.19, which only understand the lobby whole: a
 /// full one is about 50 KB.
 const OLD_LOBBY_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
+/// What changed goes out at least this often all the same. When very many
+/// arrive at once, as after a restart, the changes are as long as the lobby:
+/// paid off at the rate above, they would keep new seeks from everybody for
+/// a minute and more, and grow all the while.
+const LOBBY_AT_LEAST: Duration = Duration::from_secs(5);
 /// Once the month's traffic is used up the lobby goes out only this often.
 const LOBBY_WHEN_USED_UP: Duration = Duration::from_secs(30);
 /// What sending one message costs besides its text: encryption and
@@ -1406,13 +1411,10 @@ impl Hub {
             let Some(hub) = hub.upgrade() else {
                 return;
             };
-            let pause = |bytes: usize, per_sec: f64| {
-                let least = if hub.traffic_used_up() {
-                    LOBBY_WHEN_USED_UP
-                } else {
-                    LOBBY_EVERY
-                };
-                least.max(Duration::from_secs_f64(bytes as f64 / per_sec))
+            let least = if hub.traffic_used_up() {
+                LOBBY_WHEN_USED_UP
+            } else {
+                LOBBY_EVERY
             };
             let now = Instant::now();
             let count_now = count_due.is_some_and(|at| now >= at);
@@ -1425,7 +1427,8 @@ impl Hub {
                 drop(st);
                 if let Some(bytes) = sent {
                     count_due = None;
-                    next_changes = Instant::now() + pause(bytes, LOBBY_BYTES_PER_SEC);
+                    let wait = changes_wait(bytes);
+                    next_changes = Instant::now() + wait.max(least);
                 } else {
                     // The more people, the less one more matters.
                     let wait = (online as u64 * 5).clamp(500, 10_000);
@@ -1436,7 +1439,7 @@ impl Hub {
             if whole_changed && now >= next_whole {
                 whole_changed = false;
                 let bytes = hub.lock().send_lobby_whole();
-                next_whole = Instant::now() + pause(bytes, OLD_LOBBY_BYTES_PER_SEC);
+                next_whole = Instant::now() + lobby_wait(bytes, OLD_LOBBY_BYTES_PER_SEC).max(least);
             }
             if now >= next_sweep {
                 hub.sweep(now);
@@ -3055,8 +3058,26 @@ impl SavedGame {
     }
 }
 
+/// How long to wait after sending so much, to stay within a rate.
+fn lobby_wait(bytes: usize, per_sec: f64) -> Duration {
+    Duration::from_secs_f64(bytes as f64 / per_sec)
+}
+
+/// The same after sending what changed, which must not wait too long.
+fn changes_wait(bytes: usize) -> Duration {
+    lobby_wait(bytes, LOBBY_BYTES_PER_SEC).min(LOBBY_AT_LEAST)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_crowd_arriving_does_not_silence_the_lobby() {
+        // A few hundred bytes for a hundred people: no reason to wait.
+        assert!(changes_wait(100 * 400) < LOBBY_EVERY);
+        // All of the lobby for thousands.
+        assert_eq!(changes_wait(5_000 * 40_000), LOBBY_AT_LEAST);
+    }
+
     use super::*;
 
     fn guest(id: u64) -> Account {
