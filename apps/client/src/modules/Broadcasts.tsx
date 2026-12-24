@@ -469,7 +469,7 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
                   <div className="bc-actions">
                     <span className="muted small">
                       {games.length} {games.length === 1 ? 'game' : 'games'}
-                      {status === 'live' && news ? (news.stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(news.at)}` : news.streaming ? ` · moves appear as they are played, last ${clockTime(news.at)}` : ` · updated ${clockTime(news.at)}, every 15 seconds`) : ''}
+                      {status === 'live' && news ? (news.stale ? ` · lichess.org does not answer, trying again. As of ${clockTime(news.at)}` : news.streaming ? ` · moves appear as they are played, last ${clockTime(news.at)}` : ` · updated ${clockTime(news.at)}, every few seconds`) : ''}
                       {status === 'live' && held && <strong className="bc-held"> · The organisers hold the moves back {held}, on every site.</strong>}
                     </span>
                     <button className="button" onClick={() => void addRound()} disabled={adding}>

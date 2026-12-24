@@ -123,10 +123,32 @@ export function gameSplitter(onGame: (pgn: string) => void): (text: string) => v
 }
 
 /** Every game of a round, and each again whenever a move is made in it, until the connection ends. */
+/** Lichess says something at least once a minute; after this long without, the connection is dead. */
+const SILENT_MS = 75_000;
+const OPEN_MS = 15_000;
+
 export async function fetchStream(id: string, onOpen: () => void, onGame: (pgn: string) => void, signal: AbortSignal): Promise<void> {
   if (!/^[A-Za-z0-9]{8}$/.test(id)) throw new Error('That is not a round.');
+  // A connection can die without ending: another network, a computer that slept.
+  const dead = new AbortController();
+  const end = () => dead.abort();
+  signal.addEventListener('abort', end);
+  let timer = setTimeout(end, OPEN_MS);
+  try {
+    await listen(id, onOpen, onGame, dead.signal, () => {
+      clearTimeout(timer);
+      timer = setTimeout(end, SILENT_MS);
+    });
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', end);
+  }
+}
+
+async function listen(id: string, onOpen: () => void, onGame: (pgn: string) => void, signal: AbortSignal, alive: () => void): Promise<void> {
   const r = await fetch(`https://lichess.org/api/stream/broadcast/round/${id}.pgn`, { cache: 'no-store', signal });
   if (!r.ok || !r.body) throw new Error(`Lichess answered ${r.status}.`);
+  alive();
   onOpen();
   const reader = r.body.getReader();
   const words = new TextDecoder();
@@ -134,6 +156,7 @@ export async function fetchStream(id: string, onOpen: () => void, onGame: (pgn: 
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
+    alive();
     take(words.decode(value, { stream: true }));
   }
 }
@@ -297,20 +320,34 @@ export function withPositions(games: RoundGame[], playing: unknown, now = Date.n
   });
 }
 
-/** A round's games: their moves, and the positions and clocks on the boards now. */
-export async function fetchGames(id: string): Promise<{ pgn: string; games: RoundGame[] }> {
+type Now = { games?: unknown; round?: { delay?: unknown } } | null;
+
+const fetchNow = (id: string) => get(`/api/broadcast/-/-/${id}`, 'application/json').then((r) => r.json() as Promise<Now>);
+
+function withNow(games: RoundGame[], now: Now): RoundGame[] {
+  const delay = now?.round?.delay;
+  const at = withPositions(games, now?.games);
+  return typeof delay === 'number' && delay > 0 ? at.map((g) => ({ ...g, delay })) : at;
+}
+
+/** A round's games: their moves (`moves`), and with the positions and clocks on the boards now (`games`). */
+export async function fetchGames(id: string): Promise<{ pgn: string; games: RoundGame[]; moves: RoundGame[] }> {
   const [pgn, now] = await Promise.all([
     fetchRound(id),
     // Only an extra: without it the clocks stand still and the previews read the moves.
     Promise.race([
-      get(`/api/broadcast/-/-/${id}`, 'application/json').then((r) => r.json() as Promise<{ games?: unknown; round?: { delay?: unknown } }>),
+      fetchNow(id),
       // Never what the games wait for.
       new Promise<null>((done) => setTimeout(() => done(null), 5000)),
     ]).catch(() => null),
   ]);
-  const delay = now?.round?.delay;
-  const games = withPositions(splitGames(pgn), now?.games);
-  return { pgn, games: typeof delay === 'number' && delay > 0 ? games.map((g) => ({ ...g, delay })) : games };
+  const moves = splitGames(pgn);
+  return { pgn, games: withNow(moves, now), moves };
+}
+
+/** Games whose moves were just read, with the positions and clocks on the boards now. */
+export async function fetchPositions(id: string, moves: RoundGame[]): Promise<RoundGame[]> {
+  return withNow(moves, await fetchNow(id));
 }
 
 export type RoundStatus = 'live' | 'upcoming' | 'finished';

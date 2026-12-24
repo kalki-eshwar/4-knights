@@ -27,19 +27,20 @@ const browser: Clock = {
   },
 };
 
-/** Runs `run` every `ms`, counted from `last` (when it was last done; 0 for at once). Returns how to stop. */
-export function every(ms: number, run: () => Promise<unknown>, last = Date.now(), clock: Clock = browser): () => void {
+/** Runs `run` every `ms` (or as long as it says each time; `soon` when that got shorter), counted from `last` (when it was last done; 0 for at once). Returns how to stop. */
+export function every(ms: number | (() => number), run: () => Promise<unknown>, last = Date.now(), clock: Clock = browser): (() => void) & { soon: () => void } {
+  const pause = typeof ms === 'number' ? () => ms : ms;
   let on = true;
   let busy = false;
   let begun = last;
   let timer: unknown;
   const next = () => {
     clock.clear(timer);
-    if (on) timer = clock.set(go, Math.max(0, begun + ms - clock.now()));
+    if (on) timer = clock.set(go, Math.max(0, begun + pause() - clock.now()));
   };
   const go = () => {
     if (!on || busy) return;
-    if (clock.now() - begun < ms) {
+    if (clock.now() - begun < pause()) {
       next();
       return;
     }
@@ -54,9 +55,10 @@ export function every(ms: number, run: () => Promise<unknown>, last = Date.now()
   };
   const forget = clock.onShown(go);
   next();
-  return () => {
+  const stop = () => {
     on = false;
     clock.clear(timer);
     forget();
   };
+  return Object.assign(stop, { soon: () => void (busy || next()) });
 }

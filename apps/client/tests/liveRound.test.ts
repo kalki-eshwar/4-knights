@@ -23,6 +23,7 @@ function lichess(first: RoundGame[]) {
     round: first as RoundGame[] | Error,
     reads: 0,
     streams: 0,
+    waited: [] as number[],
     send: (_: string) => {},
     drop: () => {},
     refuse: false,
@@ -44,7 +45,10 @@ function lichess(first: RoundGame[]) {
   const from: Sources = {
     now: () => now,
     clock,
-    wait: () => new Promise((r) => setTimeout(r, 0)),
+    wait: (ms) => {
+      l.waited.push(ms);
+      return new Promise((r) => setTimeout(r, 0));
+    },
     read: async () => {
       l.reads++;
       if (l.round instanceof Error) throw l.round;
@@ -164,6 +168,41 @@ test('a stream that ends, or goes quiet while moves are made, is begun again', a
   assert.equal(f.last().games[0].plies, 2);
   await f.pass(15_000);
   assert.equal(f.l.streams, 3);
+  f.stop();
+});
+
+test('a move lost on the way is read, and the connection that brings the others stays', async () => {
+  const f = lichess(games(pgn('g1', E4), pgn('g2', E4)));
+  await settle();
+  f.l.round = games(pgn('g1', E5), pgn('g2', E4));
+  // Another game goes on being streamed all the while.
+  for (let i = 0; i < 4; i++) {
+    await f.pass(14_000);
+    f.l.send(pgn('g2', i % 2 ? E5 : E4));
+    await settle();
+    await f.pass(1000);
+  }
+  assert.equal(f.last().games[0].plies, 2);
+  assert.equal(f.l.streams, 1);
+  assert.deepEqual(f.l.waited, []);
+  f.stop();
+});
+
+test('a lost connection is asked for again at once, every time, and the round read every few seconds until then', async () => {
+  const f = lichess(games(pgn('g1', E4)));
+  await settle();
+  for (let i = 0; i < 6; i++) {
+    f.l.drop();
+    await settle();
+  }
+  assert.equal(f.l.streams, 7);
+  assert.deepEqual([...new Set(f.l.waited)], [1000]);
+  f.l.refuse = true;
+  f.l.drop();
+  await settle();
+  const reads = f.l.reads;
+  await f.pass(30_000);
+  assert.ok(f.l.reads - reads >= 5, String(f.l.reads - reads));
   f.stop();
 });
 

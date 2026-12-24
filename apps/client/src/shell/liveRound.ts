@@ -1,25 +1,29 @@
 // Following a broadcast round that is being played. Lichess sends a game again
 // the moment a move is made in it; every 15 seconds the whole round is read as
-// well, which puts the clocks right, notices what the stream missed, and does
-// all the work where there is no stream.
+// well, which puts the clocks right and has what the stream missed. While there
+// is no stream, the round is read every few seconds instead.
 
 import { every, type Clock } from './every';
-import { fetchGames, fetchStream, splitGames, type RoundGame } from './broadcasts';
+import { fetchGames, fetchPositions, fetchStream, splitGames, type RoundGame } from './broadcasts';
 import { readPasted } from './paste';
 
 export interface Following {
   games: RoundGame[];
   /** When the games were last heard of (ms since 1970). */
   at: number;
-  /** Moves come in as they are made; else the round is read every 15 seconds. */
+  /** Moves come in as they are made; else the round is read every few seconds. */
   streaming: boolean;
   /** The latest try to reach Lichess failed. */
   stale: boolean;
 }
 
 export const READ_MS = 15_000;
-/** A connection that lasted this long was a good one: the next is tried without a long pause. */
-const GOOD_MS = 60_000;
+/** Without a stream, reading is all there is. */
+export const ALONE_MS = 5000;
+/** Lichess makes the moves of a round anew every 15 seconds; the positions and clocks are always new. */
+const MOVES_MS = 14_000;
+/** Before a stream is asked for again: soon, as moves come late without one. */
+const AGAIN_MS = [1000, 3000, 6000, 10_000, 15_000];
 /** The round as it is read can be 15 seconds old: what was streamed since then is newer. */
 const FRESH_MS = 30_000;
 
@@ -34,8 +38,24 @@ export interface Sources {
   clock?: Clock;
 }
 
+/** The games of a round, whose moves are only asked for as often as Lichess has new ones. */
+function reader() {
+  let had: { id: string; at: number; games: RoundGame[] } | null = null;
+  return async (id: string): Promise<RoundGame[]> => {
+    if (had?.id === id && Date.now() - had.at < MOVES_MS) {
+      const now = await fetchPositions(id, had.games);
+      // More than the one move a position can add: the moves are needed.
+      if (now.every((g, i) => g.plies <= had!.games[i].plies + 1)) return now;
+    }
+    const at = Date.now();
+    const { games, moves } = await fetchGames(id);
+    had = { id, at, games: moves };
+    return games;
+  };
+}
+
 const lichess: Sources = {
-  read: async (id) => (await fetchGames(id)).games,
+  read: reader(),
   stream: fetchStream,
   position: async (pgn) => {
     const { line } = await readPasted(pgn);
@@ -95,19 +115,25 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
   };
 
   let connection: AbortController | null = null;
+  /** When the stream last brought a game, any game. */
+  let spoke = -Infinity;
   const stream = async () => {
     let failed = 0;
     while (on) {
       const mine = new AbortController();
       connection = mine;
+      let came = false;
       // One game at a time, in the order they came.
       let turn = Promise.resolve();
-      const opened = from.now();
       await from
         .stream(
           id,
-          () => tell({ streaming: true }),
+          () => {
+            came = true;
+            tell({ streaming: true });
+          },
           (pgn) => {
+            spoke = from.now();
             turn = turn.then(() => onGame(pgn));
           },
           mine.signal,
@@ -115,10 +141,12 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
         .catch(() => undefined);
       if (!on) return;
       if (state.streaming) tell({ streaming: false });
-      failed = from.now() - opened > GOOD_MS ? 0 : failed + 1;
+      stop.soon();
+      // One that was there and went is asked for at once; only being refused again and again takes patience.
+      failed = came ? 0 : failed + 1;
       const pause = new AbortController();
       connection = pause;
-      await from.wait(Math.min(60_000, 3000 * 2 ** Math.min(failed, 5)), pause.signal);
+      await from.wait(AGAIN_MS[Math.min(failed, AGAIN_MS.length - 1)], pause.signal);
     }
   };
 
@@ -141,7 +169,8 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
       if (!had) return g;
       const seen = missed.get(g.key);
       if (state.streaming && !lately(g.key)) {
-        if (seen !== undefined && (heard.get(g.key) ?? 0) < seen) behind = true;
+        // Lichess can lose a move of a big round on the way; the connection is only dead when nothing comes at all.
+        if (seen !== undefined && spoke < seen) behind = true;
         else if (g.plies > had.plies) missing.set(g.key, from.now());
       }
       return newer(had, g, lately(g.key));
@@ -154,8 +183,8 @@ export function followRound(id: string, start: { games: RoundGame[]; at: number 
     if (behind) connection?.abort();
   };
 
+  const stop = every(() => (state.streaming ? READ_MS : ALONE_MS), read, start.at, from.clock);
   void stream();
-  const stop = every(READ_MS, read, start.at, from.clock);
   return () => {
     on = false;
     connection?.abort();
