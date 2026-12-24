@@ -279,6 +279,11 @@ pub enum ServerMsg {
     Profile {
         profile: Profile,
     },
+    /// The server will restart in so many seconds (0: any moment now), or,
+    /// without a number, not after all.
+    Restart {
+        in_seconds: Option<i64>,
+    },
     Pong,
     Error {
         message: String,

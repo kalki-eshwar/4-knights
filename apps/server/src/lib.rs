@@ -6,7 +6,9 @@
 //! in SQLite. `GET /games/{id}` returns a game's PGN.
 //!
 //! [`accounts`] adds accounts over HTTPS with storage for people's encrypted
-//! files ([`cloud`]), and `website` the app for a browser.
+//! files ([`cloud`]), and `website` the app for a browser. `people` has friends
+//! and profiles, `show` what a shared link opens, and `restart` announces
+//! updates and ends games before them.
 
 pub mod accounts;
 pub mod clock;
@@ -16,7 +18,10 @@ pub mod glicko;
 pub mod hub;
 pub mod limits;
 mod mail;
+mod people;
 pub mod protocol;
+mod restart;
+mod show;
 pub mod store;
 mod website;
 
@@ -37,6 +42,7 @@ use tokio::sync::{Notify, mpsc};
 
 pub use accounts::clean_note;
 pub use hub::{Config, Counts, Hub, LatestLobby, Refusal, Slot, invitation_code};
+pub use restart::Waited;
 
 /// The product's name: sent to clients in `welcome` and written as the PGN
 /// `Site` (both through [`Config::name`], which defaults to it).

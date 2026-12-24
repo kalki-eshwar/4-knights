@@ -44,10 +44,12 @@ use crate::game::{LiveGame, Player};
 use crate::glicko;
 use crate::limits::IpKey;
 use crate::protocol::{
-    Category, ChallengeInfo, ChatLine, ClientMsg, ColorChoice, LobbyChanges, PROTOCOL_VERSION,
-    Profile, RatingChange, RatingInfo, SeekInfo, ServerMsg, TimeControl, UserInfo,
+    Category, ChallengeInfo, ChatLine, ClientMsg, ColorChoice, GameState, LobbyChanges,
+    PROTOCOL_VERSION, Profile, RatingChange, RatingInfo, SeekInfo, ServerMsg, TimeControl,
+    UserInfo,
 };
-use crate::store::{self, GameRecord, Keys, RatedResult, Store, StoreError, UserId};
+use crate::restart;
+use crate::store::{self, GameRecord, Keys, RatedResult, Store, StoreError, UserId, unix_now};
 
 pub type ConnId = u64;
 
@@ -433,6 +435,8 @@ struct State {
     shown_until: u64,
     /// Whether the lobby has changed since.
     lobby_dirty: bool,
+    /// When the server restarts, in seconds since 1970, if that was announced.
+    restart: Option<i64>,
     /// Wakes the thread that sends the lobby.
     lobby_wake: Option<mpsc::SyncSender<()>>,
 }
@@ -550,12 +554,24 @@ fn with_seeks(shared: &str, own: &[&Seek]) -> Option<String> {
     Some(text)
 }
 
+fn restart_message(at: Option<i64>) -> ServerMsg {
+    ServerMsg::Restart {
+        in_seconds: at.map(|at| (at - unix_now()).max(0)),
+    }
+}
+
 const WRONG_PASSWORD: &str = "Wrong name or password.";
 const OLD_APP: &str = "This needs a newer version of 4Knights. Update the app and try again.";
 
 const NOT_SIGNED_IN: &str = "Sign in or play as a guest first.";
 
 impl State {
+    /// Refuses a game that could not be finished before the server restarts.
+    fn time_for(&self, time: TimeControl) -> Reply {
+        let left = self.restart.map(|at| at - unix_now());
+        restart::too_late(left, time).map_or(Ok(()), Err)
+    }
+
     /// Counts one more wrong password in each of `by`, or refuses (counting
     /// nothing) if one of them has reached its limit.
     fn count_guess(&mut self, by: &[Guessing], now: Instant) -> Reply {
@@ -1412,6 +1428,14 @@ impl Hub {
             .name("sq-lobby".into())
             .spawn(move || Hub::housekeeping(&weak, &woken, every))
             .expect("start the thread that sends the lobby");
+        if let Err(e) = hub.store.started(unix_now()) {
+            eprintln!("store error: {e}");
+        }
+        let weak = Arc::downgrade(&hub);
+        std::thread::Builder::new()
+            .name("sq-restart".into())
+            .spawn(move || restart::watch(&weak))
+            .expect("start the thread that looks for a restart");
         hub
     }
 
@@ -1698,7 +1722,91 @@ impl Hub {
                 protocol: PROTOCOL_VERSION,
             },
         );
+        if let Some(at) = st.restart {
+            st.send(id, &restart_message(Some(at)));
+        }
         id
+    }
+
+    // ---- Restarting (see restart.rs) ----
+
+    /// Takes in when the server restarts, and tells everybody if that is new.
+    pub(crate) fn set_restart(&self, at: Option<i64>) {
+        let mut st = self.lock();
+        if st.restart == at {
+            return;
+        }
+        st.restart = at;
+        let text = to_json(&restart_message(at));
+        for c in st.conns.values() {
+            c.push(text.clone());
+        }
+    }
+
+    /// Seconds until the server restarts, if it will.
+    pub(crate) fn restart_in(&self, now: i64) -> Option<i64> {
+        self.lock().restart.map(|at| (at - now).max(0))
+    }
+
+    pub(crate) fn nobody_here(&self) -> bool {
+        self.lock().conns.is_empty()
+    }
+
+    /// Ends every game going on without a result, so nobody's rating
+    /// changes, and waits until the games that ended before are saved. No
+    /// new one starts. Blocks.
+    pub fn end_all_games(self: &Arc<Self>) {
+        {
+            let mut st = self.lock();
+            st.restart.get_or_insert_with(unix_now);
+            let going: Vec<String> = st.live.iter().map(|(_, id)| id.clone()).collect();
+            for id in going {
+                let ended = st
+                    .games
+                    .get_mut(&id)
+                    .is_some_and(|g| g.finish(Ending::aborted(), Instant::now()));
+                if ended {
+                    self.after_end(&mut st, &id);
+                }
+            }
+        }
+        self.wait_for_saves();
+    }
+
+    // ---- For people.rs and show.rs ----
+
+    /// For each account whether it is here, and the game it is playing.
+    pub(crate) fn presence(&self, users: &[UserId]) -> Vec<(bool, Option<String>)> {
+        let st = self.lock();
+        users
+            .iter()
+            .map(|&u| {
+                let id = AccountId::User(u);
+                let game = st.playing.get(&id).filter(|_| st.in_game(&id)).cloned();
+                (st.is_online(&id), game)
+            })
+            .collect()
+    }
+
+    pub(crate) fn ratings_of(&self, user: UserId) -> Vec<RatingInfo> {
+        Self::rating_infos(&self.load_ratings(user))
+    }
+
+    /// A game held in memory, as somebody watching sees it.
+    pub(crate) fn game_state(&self, id: &str) -> Option<GameState> {
+        let st = self.lock();
+        let game = st.games.get(id)?;
+        Some(game.state(Instant::now(), None, self.config.first_move))
+    }
+
+    /// Refuses a game between two accounts of which one blocks the other.
+    fn may_meet(&self, me: &Account, other: &Account) -> Reply {
+        match (me.user_id(), other.user_id()) {
+            (Some(a), Some(b)) if self.store.blocked_between(a, b).unwrap_or(false) => {
+                Err(format!("You cannot play {}.", other.name))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn disconnect(&self, conn: ConnId) {
@@ -2292,7 +2400,7 @@ impl Hub {
         let online = self.lock().find_online(name);
         let profile = match self.store.user_by_name(name).map_err(internal)? {
             Some((id, name, _)) => Profile {
-                online: online.is_some(),
+                online: online.is_some() && !self.store.is_hidden(id).unwrap_or(false),
                 ratings: Self::rating_infos(&self.load_ratings(id)),
                 games: self
                     .store
@@ -2334,6 +2442,7 @@ impl Hub {
         if !st.signed_in_as(conn, &me.id) {
             return Err(NOT_SIGNED_IN.into());
         }
+        st.time_for(time)?;
         let rating = me
             .user_id()
             .map(|id| st.rating(id, time.category()).shown());
@@ -2372,6 +2481,10 @@ impl Hub {
 
     fn accept_seek(self: &Arc<Self>, conn: ConnId, me: Account, id: u64) -> Reply {
         let game_id = self.new_game_id();
+        let by = self.lock().seeks.get(&id).map(|s| s.by.clone());
+        if let Some(by) = by {
+            self.may_meet(&me, &by)?;
+        }
         let mut st = self.lock();
         // A game would start for someone no longer here.
         if !st.signed_in_as(conn, &me.id) {
@@ -2389,6 +2502,7 @@ impl Hub {
         if st.in_game(&me.id) {
             return Err("Finish your current game first.".into());
         }
+        st.time_for(seek.time)?;
         let seek = st.remove_seek(id).expect("seek checked above");
         let game = (seek.by, seek.color, me, seek.time, seek.rated);
         self.start_game(&mut st, game_id, game);
@@ -2404,13 +2518,18 @@ impl Hub {
         rated: bool,
         color: ColorChoice,
     ) -> Reply {
+        let there = self.lock().find_online(to.trim());
+        let Some(to) = there else {
+            return Err(format!("{} is not online.", to.trim()));
+        };
+        self.may_meet(&me, &to)?;
         let mut st = self.lock();
         if !st.signed_in_as(conn, &me.id) {
             return Err(NOT_SIGNED_IN.into());
         }
-        let Some(to) = st.find_online(to.trim()) else {
-            return Err(format!("{} is not online.", to.trim()));
-        };
+        if !st.is_online(&to.id) {
+            return Err(format!("{} is not online.", to.name));
+        }
         Self::challenge_account(&mut st, me, to, time, rated, color, None)
     }
 
@@ -2425,6 +2544,7 @@ impl Hub {
         rematch_of: Option<String>,
     ) -> Reply {
         time.validate()?;
+        st.time_for(time)?;
         if rated && me.is_guest() {
             return Err("Sign in to play rated games.".into());
         }
@@ -2482,6 +2602,7 @@ impl Hub {
         if st.in_game(&ch.from.id) || st.in_game(&me.id) {
             return Err("Finish the game in progress first.".into());
         }
+        st.time_for(ch.time)?;
         let ch = st.remove_challenge(id).expect("challenge checked above");
         let gone = ServerMsg::ChallengeGone {
             id,

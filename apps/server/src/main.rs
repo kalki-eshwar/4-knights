@@ -8,7 +8,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use sq_server::cloud::{GB, Settings};
 use sq_server::store::Store;
-use sq_server::{Config, Hub, clean_note, invitation_code};
+use sq_server::{Config, Hub, Waited, clean_note, invitation_code};
 
 #[derive(Parser)]
 #[command(name = "sq-server", about = format!("Online play server for {}", sq_server::PRODUCT_NAME))]
@@ -74,6 +74,22 @@ enum Command {
     Invitations,
     /// Take an invitation back, by its number or its code.
     Uninvite { which: String },
+    /// Tell everybody that the server restarts in so many minutes. It then
+    /// ends the games still going, without a result.
+    RestartIn {
+        minutes: u32,
+        /// At once when nobody is connected.
+        #[arg(long)]
+        if_empty: bool,
+        /// Leave a sooner restart that is announced already as it is.
+        #[arg(long)]
+        keep_sooner: bool,
+    },
+    /// Call the restart off.
+    RestartOff,
+    /// Wait until the server is ready to be restarted. Fails if that is
+    /// called off meanwhile.
+    RestartWait,
 }
 
 fn run(command: Command, store: &Store) -> Result<(), String> {
@@ -114,6 +130,40 @@ fn run(command: Command, store: &Store) -> Result<(), String> {
                 .ok_or("There is no such invitation.")?;
             store.uninvite(found.id).map_err(text)?;
             println!("Taken back.");
+        }
+        Command::RestartIn {
+            minutes,
+            if_empty,
+            keep_sooner,
+        } => {
+            let at = store
+                .plan_restart(i64::from(minutes) * 60, if_empty, keep_sooner)
+                .map_err(text)?;
+            let left = (at - sq_server::store::unix_now()).max(0);
+            println!(
+                "The server restarts in {} min{}.",
+                (left + 59) / 60,
+                if if_empty {
+                    ", or at once if nobody is connected"
+                } else {
+                    ""
+                }
+            );
+        }
+        Command::RestartOff => {
+            println!(
+                "{}",
+                if store.no_restart().map_err(text)? {
+                    "Called off."
+                } else {
+                    "No restart was announced."
+                }
+            );
+        }
+        Command::RestartWait => {
+            if store.wait_for_restart().map_err(text)? == Waited::CalledOff {
+                return Err("The restart was called off.".into());
+            }
         }
     }
     Ok(())
@@ -176,7 +226,17 @@ async fn main() -> ExitCode {
         hub.config().name,
         args.db.display()
     );
-    let served = sq_server::serve(listener, Arc::clone(&hub), stop_requested()).await;
+    let serving = Arc::clone(&hub);
+    let served = {
+        let hub = Arc::clone(&hub);
+        let stop = async move {
+            stop_requested().await;
+            // Without an announcement too, nobody loses by it.
+            let _ = tokio::task::spawn_blocking(move || hub.end_all_games()).await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        };
+        sq_server::serve(listener, serving, stop).await
+    };
     // Games that just ended may still be waiting to be saved.
     let _ = tokio::task::spawn_blocking(move || {
         hub.wait_for_saves();

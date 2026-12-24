@@ -25,6 +25,8 @@
 //! | `GET /api/share` | The files the account shares |
 //! | `POST /api/share` | Shares a file: whoever knows the answer can read it |
 //! | `/api/mail…` | Correspondence games: see `mail.rs` |
+//! | `/api/people…` | Friends and profiles: see `people.rs` |
+//! | `/api/games/{id}`, `/api/line` | What a shared link shows: see `show.rs` |
 //! | `GET /api/share/{id}` | A shared file, for anyone |
 //!
 //! A shared file is locked like the others, with a key of its own. The key is
@@ -59,7 +61,7 @@ use tokio::io::AsyncWriteExt;
 use crate::cloud::{Cloud, Full, Fullness, MAX_OBJECT, WARN_PERCENT, valid_id};
 use crate::hub::{self, Hub};
 use crate::limits::{IpKey, client_ip};
-use crate::store::{Keys, Object, Stored, UserId};
+use crate::store::{Keys, Object, Stored, UserId, unix_now};
 
 /// Requests from one address: a steady rate, with bursts.
 const RATE_PER_SEC: f64 = 10.0;
@@ -252,6 +254,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/api/share", get(shares).post(share))
         .route("/api/share/{id}", get(shared))
         .merge(crate::mail::routes())
+        .merge(crate::people::routes())
+        .merge(crate::show::routes())
         .layer(DefaultBodyLimit::max(MAX_JSON))
         .layer(axum::middleware::from_fn_with_state(hub, guard))
 }
@@ -384,6 +388,8 @@ async fn server(State(hub): State<Arc<Hub>>) -> Response {
         "name": hub.config().name,
         "version": env!("CARGO_PKG_VERSION"),
         "accounts": true,
+        // Seconds until it restarts, if it will.
+        "restart_in": hub.restart_in(unix_now()),
         "cloud": hub.cloud().map(|c| json!({
             "limit": c.settings().per_person,
             "largest": MAX_OBJECT,

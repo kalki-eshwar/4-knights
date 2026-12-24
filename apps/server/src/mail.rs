@@ -91,8 +91,8 @@ impl From<No> for Refused {
         }
     }
 }
-type Done<T> = Result<T, No>;
-const fn conflict(text: &'static str) -> No {
+pub(crate) type Done<T> = Result<T, No>;
+pub(crate) const fn conflict(text: &'static str) -> No {
     No::Said(StatusCode::CONFLICT, text)
 }
 const NO_GAME: No = No::Said(StatusCode::NOT_FOUND, "There is no such game.");
@@ -312,7 +312,9 @@ impl Store {
                 .prepare_cached(
                     "SELECT o.id, b.name, t.name, o.days, o.color, o.by_user = ?1 FROM mail_offers o
                      JOIN users b ON b.id = o.by_user LEFT JOIN users t ON t.id = o.to_user
-                     WHERE o.by_user = ?1 OR o.to_user = ?1 OR o.to_user IS NULL
+                     WHERE (o.by_user = ?1 OR o.to_user = ?1 OR o.to_user IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM ties x WHERE x.kind = 4
+                         AND ((x.user_id = ?1 AND x.other = o.by_user) OR (x.user_id = o.by_user AND x.other = ?1)))
                      ORDER BY o.to_user IS NULL, o.made DESC LIMIT ?2",
                 )?
                 .query_map(params![user, SHOWN], |r| {
@@ -362,6 +364,11 @@ impl Store {
             return Err(conflict("You cannot play against yourself."));
         }
         self.mail(user, now, |c| {
+            if let Some(to) = to
+                && crate::people::apart(c, user, to)?
+            {
+                return Err(conflict("You cannot offer them a game."));
+            }
             let added = c.execute(
                 "INSERT INTO mail_offers (id, by_user, to_user, days, color, made)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6
@@ -388,6 +395,9 @@ impl Store {
                 )
                 .optional()?
                 .ok_or(NO_OFFER)?;
+            if crate::people::apart(c, user, by)? {
+                return Err(NO_OFFER);
+            }
             if running(c, user)? >= MAX_GAMES {
                 return Err(conflict("You have many games going. Finish one first."));
             }

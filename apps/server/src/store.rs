@@ -177,7 +177,7 @@ pub struct GameRecord<'a> {
 /// The reason code for a stored reason. Games saved before the shared
 /// ending codes have plain English ("threefold repetition"); they read as
 /// the codes sent today. Anything unknown is passed on as it is.
-fn reason_code(stored: String) -> String {
+pub(crate) fn reason_code(stored: String) -> String {
     Termination::from_code(&stored).map_or(stored, |t| t.code().to_owned())
 }
 
@@ -296,7 +296,13 @@ impl Store {
             |r| r.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(crate::mail::SCHEMA)?;
+        for schema in [
+            crate::mail::SCHEMA,
+            crate::people::SCHEMA,
+            crate::restart::SCHEMA,
+        ] {
+            conn.execute_batch(schema)?;
+        }
         if !invited_before {
             // Whoever had files before invitations were needed keeps them.
             conn.execute(
@@ -494,6 +500,7 @@ impl Store {
         }
         tx.execute("DELETE FROM invitations WHERE used_by = ?1", [user])?;
         crate::mail::forget_user(&tx, user)?;
+        crate::people::forget_user(&tx, user)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
         tx.execute("INSERT OR IGNORE INTO gone (user_id) VALUES (?1)", [user])?;
         tx.commit()?;
@@ -809,6 +816,8 @@ impl Store {
                 let b2 = glicko::update(b, &[(w, 1.0 - r.white_score)]);
                 write_rating(&tx, r.white, r.category, w2, w_games + 1)?;
                 write_rating(&tx, r.black, r.category, b2, b_games + 1)?;
+                crate::people::log_rating(&tx, r.white, r.category, w2.shown())?;
+                crate::people::log_rating(&tx, r.black, r.category, b2.shown())?;
                 Some(NewRatings {
                     white: (w, w2),
                     black: (b, b2),

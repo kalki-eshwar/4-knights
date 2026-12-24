@@ -1629,3 +1629,52 @@ async fn no_lobby_reaches_the_players_between_the_start_and_the_result() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_announced_restart_ends_games_without_a_result() {
+    let server = start_default().await;
+    let hub = Arc::clone(server.hub.as_ref().unwrap());
+    let (mut a, mut b) = (server.guest().await, server.guest().await);
+    a.send(json!({"t": "challenge", "to": b.name, "time": {"initial": 300, "increment": 0}, "rated": false, "color": "white"}))
+        .await;
+    let id = b.expect("challenge").await["challenge"]["id"].clone();
+    b.send(json!({"t": "accept_challenge", "id": id})).await;
+    let game = a.expect("game").await["game"]["id"].clone();
+    for (who, uci, ply) in [(&mut a, "e2e4", 0), (&mut b, "e7e5", 1)] {
+        who.send(json!({"t": "move", "game": game, "uci": uci, "ply": ply}))
+            .await;
+        who.expect("moved").await;
+    }
+
+    hub.store().plan_restart(3600, false, false).unwrap();
+    let left = a.expect("restart").await["in_seconds"].as_i64().unwrap();
+    assert!((3590..=3600).contains(&left), "{left}");
+    // Somebody who comes later hears it too.
+    let mut c = server.client().await;
+    assert!(c.expect("restart").await["in_seconds"].is_i64());
+    let about = server.http_get("/api/server").await;
+    assert!(about.contains("\"restart_in\":3"), "{about}");
+    // The game is there for whoever has its link.
+    let id = game.as_str().unwrap().to_owned();
+    let shown = server.http_get(&format!("/api/games/{id}")).await;
+    assert!(shown.contains("\"san\":\"e5\""), "{shown}");
+
+    hub.store().plan_restart(0, false, false).unwrap();
+    for who in [&mut a, &mut b] {
+        let end = who.expect("ended").await;
+        assert_eq!(
+            (&end["result"], &end["ratings"]),
+            (&json!("*"), &Value::Null)
+        );
+    }
+    a.send(json!({"t": "seek", "time": {"initial": 60, "increment": 0}, "rated": false, "color": "random"}))
+        .await;
+    let refused = a.expect("error").await;
+    assert!(
+        refused["message"].as_str().unwrap().contains("restarts"),
+        "{refused}"
+    );
+    // Called off: everybody hears that as well.
+    hub.store().no_restart().unwrap();
+    while !a.expect("restart").await["in_seconds"].is_null() {}
+}
