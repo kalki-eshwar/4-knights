@@ -50,7 +50,14 @@ const SINGLE: DbKind[] = ['mine', 'lichess', 'opponents'];
 /** Collections anybody can download again. */
 const COMMON: DbKind[] = ['masters', 'reference'];
 
-export const syncedByDefault = (d: Pick<LocalDb, 'kind' | 'games'>): boolean => !COMMON.includes(d.kind) && d.games <= LARGE;
+/** Not those either that anybody can get again: big collections, and one's games on Lichess, which Lichess keeps. */
+export const syncedByDefault = (d: Pick<LocalDb, 'kind' | 'games'>): boolean => !COMMON.includes(d.kind) && d.kind !== 'lichess' && d.games <= LARGE;
+
+/** Whether a database is kept in the cloud: as the user chose, or else by default. Lichess games that are there already stay the same. */
+export function keptInCloud(m: Memory, d: Pick<LocalDb, 'path' | 'kind' | 'games'>): boolean {
+  const there = () => Object.entries(m.root.list.dbs).some(([uid, c]) => c.kind === 'lichess' && !m.away.includes(uid));
+  return m.choice[d.path] ?? (syncedByDefault(d) || (d.kind === 'lichess' && d.games <= LARGE && there()));
+}
 
 /** Stored on this device about one database. */
 interface DbMemory {
@@ -325,7 +332,7 @@ export class Syncer {
 
   // ---- The list of databases ----
 
-  private wanted = (d: LocalDb): boolean => this.memory.choice[d.path] ?? syncedByDefault(d);
+  private wanted = (d: LocalDb): boolean => keptInCloud(this.memory, d);
 
   private async syncRoot(): Promise<void> {
     const m = this.memory;
@@ -582,6 +589,9 @@ export class Syncer {
     const m = this.memory;
     const c = m.root.list.dbs[uid];
     if (!c) return;
+    // Taken off this device just now, which no round has seen yet: else the next one would leave it out.
+    const had = m.dbs[uid];
+    if (had && had.base !== '' && !this.device.databases().some((d) => d.path === had.path)) delete m.dbs[uid];
     // The one it was kept the same with, when that is still here.
     const taken = new Set(Object.values(m.dbs).map((d) => d.path));
     const same = this.device.databases().find((d) => !taken.has(d.path) && d.kind === c.kind && (SINGLE.includes(d.kind) || d.label === c.label));

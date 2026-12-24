@@ -652,22 +652,10 @@ function LichessPlay({ shell, active, token, account, header, onSignOut }: { she
         confirm: { question: 'Resign this game?', choices: [{ label: 'Yes, resign', danger: true, onPick: act(() => resignGame(token, game.id)) }] },
       });
     } else {
+      const played = { own: true, orientation, startFen: game.startFen, moves: replay.moves, title: `${game.white.name} – ${game.black.name} (${shownResult ?? '*'})` };
       actions = [
-        {
-          id: 'analyse',
-          label: 'Analyse',
-          icon: 'board',
-          text: true,
-          primary: true,
-          disabled: total === 0,
-          onClick: () =>
-            shell.openInAnalysis({ own: true,
-              orientation,
-              startFen: game.startFen,
-              moves: replay.moves,
-              title: `${game.white.name} – ${game.black.name} (${shownResult ?? '*'})`,
-            }),
-        },
+        ...(over ? [{ id: 'review', label: 'Review', icon: 'search' as const, text: true, primary: true, disabled: total === 0, onClick: () => shell.reviewGame(played) }] : []),
+        { id: 'analyse', label: 'Analyse', icon: 'board', text: true, primary: !over, disabled: total === 0, onClick: () => shell.openInAnalysis(played) },
         { id: 'lobby', label: over ? 'New game' : 'Back', text: true, onClick: backToLobby },
       ];
     }

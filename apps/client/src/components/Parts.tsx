@@ -5,7 +5,9 @@ import { useEffect, useState } from 'react';
 import type { Shell } from '../App';
 import { call, inNativeApp } from '../api';
 import { storageGet, storageSet } from '../chess';
-import { partsOf, pick, shouldAsk, type Part } from '../shell/parts';
+import { loadBoardPrefs } from '../boardTheme';
+import { partsOf, pick, shouldAsk, SOLID, type Part } from '../shell/parts';
+import { set3D, useHas3D } from '../shell/solid';
 import { installPuzzles, puzzleSets, removePuzzles, stopPuzzles, usePuzzleStore, type PuzzleSet } from '../shell/puzzleStore';
 import { checkForUpdates, forgetContent, installContent, useUpdates } from '../updates';
 import { mb, useCatalog } from './BundledDatabases';
@@ -16,6 +18,7 @@ export function useParts(): { parts: Part[]; ready: boolean; error: string | nul
   const u = useUpdates();
   const catalog = useCatalog();
   const { puzzles } = usePuzzleStore();
+  const solid = useHas3D();
   const [sets, setSets] = useState<PuzzleSet[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
@@ -31,7 +34,7 @@ export function useParts(): { parts: Part[]; ready: boolean; error: string | nul
     return () => void (on = false);
   }, [tries]); // eslint-disable-line react-hooks/exhaustive-deps
   return {
-    parts: partsOf({ offers: u.content, versions: u.installed, databases: catalog.list, sets: sets ?? [], puzzles }),
+    parts: partsOf({ offers: u.content, versions: u.installed, databases: catalog.list, sets: sets ?? [], puzzles, solid }),
     ready: sets !== null && !u.checking && catalog.ready,
     error,
     reload: () => setTries((n) => n + 1),
@@ -61,7 +64,8 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
     try {
       for (const p of chosen) {
         setWorking(p.id);
-        if (p.set) {
+        if (p.id === SOLID) set3D(true);
+        else if (p.set) {
           if ((await installPuzzles(p.set)) === null) break;
         } else if (p.offer) await installContent(p.offer);
         got.push(p.name);
@@ -80,7 +84,10 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
     setRemoving(null);
     setFailed(null);
     try {
-      if (p.group === 'Puzzles') await removePuzzles();
+      if (p.id === SOLID) {
+        set3D(false);
+        shell.setBoardPrefs({ ...loadBoardPrefs(), view: '2d' });
+      } else if (p.group === 'Puzzles') await removePuzzles();
       else {
         const id = p.offer?.database ?? p.id;
         await call('catalog_remove', { id });
@@ -135,7 +142,7 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
                     </span>
                   ) : p.removable && removing === p.id ? (
                     <span className="part-state small">
-                      {p.group === 'Databases' ? 'Games and tags you added to it go too.' : 'You can get them again.'}{' '}
+                      {p.group === 'Databases' ? 'Games and tags you added to it go too.' : p.id === SOLID ? 'Boards are flat again.' : 'You can get them again.'}{' '}
                       <button className="button small danger" onClick={() => void remove(p)}>
                         Remove
                       </button>{' '}
@@ -174,7 +181,7 @@ export function Parts({ shell, first = false, onDone }: { shell: Shell; first?: 
         </p>
       )}
       <div className="pack-foot">
-        <span className="muted small">{chosen.length ? `${chosen.length} chosen · ${mb(total)} to download` : 'Tick what you want on this device.'}</span>
+        <span className="muted small">{chosen.length ? `${chosen.length} chosen${total ? ` · ${mb(total)} to download` : ''}` : 'Tick what you want on this device.'}</span>
         <div className="trainer-buttons">
           {first && (
             <button className="button ghost" onClick={onDone} disabled={busy}>

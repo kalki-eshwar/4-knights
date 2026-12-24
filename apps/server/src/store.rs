@@ -478,6 +478,20 @@ impl Store {
         Ok(true)
     }
 
+    /// Whether nobody would miss an account: no game, file or friend, and
+    /// nobody who follows it.
+    pub fn is_unused(&self, user: UserId) -> Result<bool, StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM games WHERE white_user = ?1 OR black_user = ?1)
+                AND NOT EXISTS (SELECT 1 FROM mail_games WHERE white = ?1 OR black = ?1)
+                AND NOT EXISTS (SELECT 1 FROM objects WHERE user_id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM owners WHERE user_id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM ties WHERE user_id = ?1 OR other = ?1)",
+            [user],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Deletes an account with its ratings, sessions, keys and the list of
     /// its files. Games it played stay for the other player, without its name.
     pub fn delete_user(&self, user: UserId) -> Result<(), StoreError> {
@@ -1021,6 +1035,19 @@ mod tests {
         assert_eq!(store.usage_of_all().unwrap(), 80);
         store.delete_user(a).unwrap();
         assert_eq!(store.usage_of_all().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_account_with_files_is_not_unused() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_user("Ann", "x").unwrap();
+        let b = store.create_user("Bob", "x").unwrap();
+        store.create_session("token", a).unwrap();
+        assert!(store.is_unused(a).unwrap());
+        store.put_object(a, "one", 0, 100, "f1").unwrap();
+        assert!(!store.is_unused(a).unwrap());
+        store.set_owner(b, true).unwrap();
+        assert!(!store.is_unused(b).unwrap());
     }
 
     #[test]

@@ -13,7 +13,8 @@ import {
 } from '../shell/cloud/account';
 import { MIN_PASSWORD } from '../shell/cloud/signUp';
 import type { Invitation } from '../shell/cloud/server';
-import { LARGE, syncedByDefault, type Memory } from '../shell/cloud/sync';
+import { keptInCloud, LARGE, syncedByDefault, type Memory } from '../shell/cloud/sync';
+import { WHERE, whereIs } from '../shell/cloud/where';
 import { kindInfo, kindOf, nameOf } from '../shell/databases';
 import { bytes } from '../shell/cloud/words';
 
@@ -402,11 +403,11 @@ function CloudDatabases({ shell, onDelete }: { shell: Shell; onDelete: (uid: str
       <h2>Databases in the cloud</h2>
       <p className="muted settings-empty">
         Your repertoire, training, opponents and settings are always synced. Choose which databases are too. Large ones ({LARGE.toLocaleString()} games
-        or more) and collections anyone can download are left out unless you turn them on.
+        or more), collections anyone can download and your Lichess games, which Lichess keeps, are left out unless you turn them on.
       </p>
       {shell.known.map((d) => {
         const kind = kindOf(d);
-        const on = memory?.choice[d.path] ?? syncedByDefault({ kind, games: d.games });
+        const on = memory ? keptInCloud(memory, { path: d.path, kind, games: d.games }) : syncedByDefault({ kind, games: d.games });
         const uid = kept.get(d.path);
         const lost = uid ? (memory?.asking[uid] ?? 0) : 0;
         return (
@@ -416,7 +417,7 @@ function CloudDatabases({ shell, onDelete }: { shell: Shell; onDelete: (uid: str
               <div>
                 <div className="settings-row-title">{nameOf(d)}</div>
                 <div className="settings-row-hint">
-                  {d.games.toLocaleString()} {d.games === 1 ? 'game' : 'games'}
+                  {d.games.toLocaleString()} {d.games === 1 ? 'game' : 'games'} · {WHERE[whereIs(d, memory)].label}
                 </div>
                 {lost > 0 && (
                   <div className="settings-row-hint bad">
@@ -444,12 +445,12 @@ function CloudDatabases({ shell, onDelete }: { shell: Shell; onDelete: (uid: str
             <RIcon name={kindInfo(c.kind).icon} size={20} />
             <div>
               <div className="settings-row-title">{c.label}</div>
-              <div className="settings-row-hint">In the cloud, not synced with this device</div>
+              <div className="settings-row-hint">Only in the cloud: this device has no copy</div>
             </div>
           </div>
           <div className="settings-row-control">
             <button className="button" disabled={busy} onClick={() => run(bringHere(uid))}>
-              Sync it here
+              Fetch it
             </button>
             <button className="button danger" disabled={busy} onClick={() => onDelete(uid, c.label)}>
               Delete…

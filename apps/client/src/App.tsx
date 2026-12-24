@@ -68,7 +68,9 @@ import { buildTreePgn } from './shell/pgn';
 import { isBusy, openInTurn } from './shell/mainDb';
 import { cleanName, edit as editKnown, folderOf, forget, kindOf, loadKnown, moved as movedKnown, named, nameOf, remember, type DbKind, type KnownDb } from './shell/databases';
 import { tacticPgn } from './shell/tactic';
+import { Modal } from './components/Modal';
 import { SaveToDialog } from './components/SaveToDialog';
+import { AddGames, type RepGames } from './components/AddGames';
 import { SaveGames, type SaveReason } from './components/SaveGames';
 import { AskParts, askedParts } from './components/Parts';
 import { loadSaved, save as keepChanges } from './annotations';
@@ -251,6 +253,10 @@ export interface Shell {
   shareLink: (title: string, ways: Shareable[]) => void;
   /** Opens what a link is about. */
   openLinked: (link: Linked) => Promise<void>;
+  /** Puts a game on the board and has it reviewed. */
+  reviewGame: (line: Line) => void;
+  /** Asks how games go into the repertoire: the side, up to which move, which branches. */
+  toRepertoire: (from: RepGames) => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
   /** Opens the board picker. */
@@ -688,6 +694,8 @@ export default function App() {
     [openGameTab, setActiveId],
   );
 
+  const reviewGame = useCallback((l: Line) => showMove(l, undefined, () => go('review', 'analyse')), [showMove, go]);
+
   const changeGame = useCallback(
     (l: Line, change: GameChange) => {
       // Once its board is there to take it, also when it had to be opened.
@@ -829,6 +837,7 @@ export default function App() {
 
   // Every tournament has one tab, beside the screen it was opened from: its games follow each other there.
   // The game asked for last is the one that is shown, however long another takes to read.
+  const [repGames, setRepGames] = useState<RepGames | null>(null);
   const roundSeq = useRef(0);
   const [tourRequest, setTourRequest] = useState<Shell['tourRequest']>(null);
   const openRound = useCallback(
@@ -1755,6 +1764,8 @@ export default function App() {
     share,
     shareLink,
     openLinked,
+    reviewGame,
+    toRepertoire: setRepGames,
     theme,
     setTheme,
     openBoardSettings,
@@ -2187,6 +2198,11 @@ export default function App() {
           onLeave={() => asking.done('left')}
           onCancel={() => asking.done('stay')}
         />
+      )}
+      {repGames && (
+        <Modal title="Add to your repertoire" className="wide rep-add-games" onClose={() => setRepGames(null)}>
+          <AddGames shell={shell} from={repGames} onDone={() => setRepGames(null)} />
+        </Modal>
       )}
       {buildOpen && <BuildBook shell={shell} onClose={() => setBuildOpen(false)} />}
       {pasteBox !== false && (

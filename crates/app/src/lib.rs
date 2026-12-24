@@ -809,7 +809,7 @@ impl App {
             "sync_texts" => self.sync_texts(&parse(args)?),
             "sync_apply" => self.sync_apply(&parse(args)?),
             "stretch_password" => cloud::stretch_password(&parse(args)?),
-            "database_pgn" => self.database_pgn(&parse::<PathArg>(args)?.path),
+            "database_pgn" => self.database_pgn(parse(args)?),
             "find_players" => to_json(self.find_players(&parse(args)?)?),
             "player_tree" => to_json(self.player_tree(&parse(args)?)?),
             "player_report" => to_json(self.player_report(&parse(args)?)?),
@@ -2664,7 +2664,7 @@ done
 
     /// The Stockfish inside the program is one engine for the whole process,
     /// so the tests that search with it take turns.
-    static STOCKFISH_TESTS: Mutex<()> = Mutex::new(());
+    pub(crate) static STOCKFISH_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_search_in_progress_reports_what_it_has_found() {

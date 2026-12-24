@@ -7112,6 +7112,7 @@ table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal;
 
 @media (min-width: 1000px) {
   .filters { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .filters:has(.search-in) { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .filters > .filter-actions { grid-column: 1 / -1; }
 }
 
@@ -7376,3 +7377,57 @@ button.rating-chip.active { border-color: var(--text); }
   .score-tiles strong { font-size: 21px; }
   .shared-bar .muted { display: none; }
 }
+
+/* ---------- On this device, or in the cloud ---------- */
+.where-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 2px 7px; border: 1px solid var(--border); color: var(--text-2); font-size: 11.5px; font-weight: 500; line-height: 1.3; white-space: nowrap; vertical-align: middle; }
+.where-mark.both, .where-mark.waiting, .where-mark.cloud { border-color: var(--art); color: var(--text); }
+.where-mark.waiting { border-style: dashed; }
+.where-mark svg { flex: none; }
+.save-to-row .where-mark { margin-left: auto; }
+.db-place { margin: 0 0 26px; }
+.db-place > h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 17px; }
+.db-place > p { margin: 0 0 10px; }
+.db-place.cloud { padding-top: 20px; border-top: 2px solid var(--art); }
+.backup-choice { margin: 4px 0 14px; padding: 10px 14px 12px; border: 1px solid var(--border); min-width: 0; }
+.backup-choice legend { padding: 0 6px; font-weight: 600; }
+.backup-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; min-height: 40px; }
+.backup-row label { display: flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; }
+.backup-row select { max-width: 260px; }
+
+/* ---------- The repertoire as an opening tree ---------- */
+.rep-view { margin: 4px 0 18px; }
+.rep-tree { display: grid; grid-template-columns: minmax(240px, 400px) minmax(0, 1fr); gap: 20px; align-items: start; margin-bottom: 26px; }
+.rep-tree-side { display: grid; gap: 14px; min-width: 0; }
+.rep-path { display: flex; flex-wrap: wrap; gap: 2px 8px; min-height: 26px; }
+.rep-path .link { font-variant-numeric: tabular-nums; }
+.rep-path .link.on { color: var(--text); font-weight: 650; text-decoration: none; }
+.rep-next { min-height: 120px; }
+.rep-next-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.rep-next-row .book-row { flex: 1; min-width: 0; grid-template-columns: 84px 1fr auto; border-bottom: 0; }
+.rep-whole { max-height: 340px; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); line-height: 1.7; }
+.rep-whole ul { margin: 0; padding: 0; list-style: none; }
+.rep-whole ul ul { padding-left: 14px; border-left: 1px solid var(--border); }
+.rep-move { padding: 0 4px; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.rep-move:hover { background: var(--surface-2); }
+.rep-move.on { background: var(--text); color: var(--surface); }
+.modal.rep-add-games { width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.modal.rep-add-games .modal-body { overflow: auto; padding-bottom: 0; }
+.add-games-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; margin: 0 0 16px; }
+.add-games-bar .field { width: auto; }
+.add-games-bar input[type='number'] { width: 84px; }
+.add-games-name { flex: 1 1 200px; }
+.add-games-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 0 16px; border-top: 1px solid var(--border); background: var(--surface); }
+.add-games-foot .button { margin-left: auto; }
+.game-picker-head { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+.game-picker-head .button { margin-left: auto; }
+.game-picker-list { max-height: 380px; overflow: auto; margin: 0; padding: 0; border: 1px solid var(--border); list-style: none; }
+.game-picker-list li + li { border-top: 1px solid var(--border); }
+.game-picker-list label { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px; cursor: pointer; }
+.game-picker-list label:hover { background: var(--surface-2); }
+.game-picker-names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .rep-tree { grid-template-columns: 1fr; }
+  .rep-next-row .book-row { grid-template-columns: 76px 1fr; }
+}
+.add-solid { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.add-solid .button { flex: none; }

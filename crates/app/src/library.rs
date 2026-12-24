@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sq_db::{Database, GameDetails, GameRecord, GameResult, NameUse, PlayerGames};
+use sq_db::{Database, GameDetails, GameRecord, GameResult, NameUse, PlayerGames, Query};
 
-use crate::types::{DbInfo, GameJson, HeaderJson};
+use crate::types::{DbInfo, GameJson, GamesTextArgs, HeaderJson};
 use crate::{App, full_path, game_json_of, lock, same_folder};
 
 /// The ending of the folders the program makes for databases.
@@ -343,13 +343,32 @@ impl App {
         }
     }
 
-    /// Every game of a database as one PGN text, for a backup; no text for a
-    /// database too large to be handed over in one piece.
-    pub(crate) fn database_pgn(&self, path: &str) -> Result<Value, String> {
+    /// The games of a database as one PGN text, for a backup: every one, or
+    /// those asked for. No text when it is too much to be handed over in one
+    /// piece.
+    pub(crate) fn database_pgn(&self, a: GamesTextArgs) -> Result<Value, String> {
         const MAX_BYTES: usize = 100_000_000;
-        self.with_database_at(path, |db| {
+        let marked = a.min_stars.is_some() || a.label.is_some();
+        self.with_database_at(&a.path, |db| {
+            let ids: Vec<u32> = if marked {
+                let q = Query {
+                    label: a.label.clone(),
+                    min_stars: a.min_stars,
+                    ..Query::default()
+                };
+                let mut ids = db.search(&q).map_err(|e| e.to_string())?.ids;
+                ids.sort_unstable();
+                if let Some(only) = &a.ids {
+                    ids.retain(|id| only.contains(id));
+                }
+                ids
+            } else if let Some(ids) = a.ids.clone() {
+                ids
+            } else {
+                (1..=db.last_game_id()).collect()
+            };
             let (mut pgn, mut games) = (String::new(), 0u32);
-            for id in 1..=db.last_game_id() {
+            for id in ids {
                 if let Ok(text) = db.marked_pgn(id) {
                     pgn.push_str(&text);
                     pgn.push('\n');

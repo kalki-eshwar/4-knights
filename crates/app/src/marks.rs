@@ -308,6 +308,14 @@ mod tests {
                 .unwrap()
                 .contains("[GameTags \"Fine\"]")
         );
+        // Only some of them, when only some are asked for.
+        let all = text["games"].as_u64().unwrap();
+        assert!(all > 1);
+        let count = |args: Value| call("database_pgn", args)["games"].as_u64().unwrap();
+        assert_eq!(count(json!({ "path": path, "label": "fine" })), 1);
+        assert_eq!(count(json!({ "path": path, "min_stars": 1 })), 1);
+        assert_eq!(count(json!({ "path": path, "label": "Other" })), 0);
+        assert_eq!(count(json!({ "path": path, "ids": [2] })), 1);
         let two = root.join("two.sqdb").display().to_string();
         call("open_database", json!({ "path": two, "create": true }));
         call("merge_database", json!({ "path": path }));

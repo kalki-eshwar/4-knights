@@ -2,27 +2,36 @@
 // to be practised next. Below them, well-known openings to add in one click
 // and a board to build a line on.
 
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
+import { GamePicker } from '../components/GamePicker';
 import { LineBuilder } from '../components/LineBuilder';
+import { RepTree } from '../components/RepTree';
 import { START_FEN } from '../chess';
 import { lineTokens, OPENING_LINES, type OpeningLine } from '../openingLines';
 import { writeMoves, useRepertoire, type RepLine } from '../repertoire';
 import { setPref } from '../shell/prefs';
+import { treeOf } from '../shell/repTree';
 import { movesFromSan } from '../shell/sanLine';
+import type { Color } from '../types';
 import { dueLines, isDue, isNew, strength, whenText } from '../shell/schedule';
 
-type Way = 'popular' | 'build';
+type Way = 'games' | 'popular' | 'build';
 
 const rowKey = (name: string, side: string) => `${side}:${name}`;
 
 export function Repertoire({ shell }: { shell: Shell }) {
   const rep = useRepertoire();
   const [way, setWay] = useState<Way>('popular');
+  const [view, setView] = useState<'lines' | 'tree'>('lines');
+  const [treeSide, setTreeSide] = useState<Color | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [side, setSide] = useState<'all' | 'w' | 'b'>('all');
   const add = useRef<HTMLElement>(null);
   const due = dueLines(rep.lines).length;
+  // The side with lines, unless the user looks at the other one.
+  const shownSide: Color = treeSide ?? (rep.lines.some((l) => l.color === 'w') ? 'w' : 'b');
+  const tree = useMemo(() => treeOf(rep.lines.filter((l) => l.color === shownSide)), [rep.lines, shownSide]);
 
   const has = (o: OpeningLine) => rep.lines.some((l) => l.name === o.name && l.color === o.side);
 
@@ -76,7 +85,31 @@ export function Repertoire({ shell }: { shell: Shell }) {
         )}
       </div>
 
+      {rep.lines.length > 0 && (
+        <div className="rep-add-bar rep-view">
+          <div className="segmented" role="tablist" aria-label="Show the repertoire as">
+            {(['lines', 'tree'] as const).map((v) => (
+              <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'active' : ''} onClick={() => setView(v)}>
+                {v === 'lines' ? 'Lines' : 'Opening tree'}
+              </button>
+            ))}
+          </div>
+          {view === 'tree' && (
+            <div className="segmented" role="radiogroup" aria-label="Side">
+              {(['w', 'b'] as const).map((c) => (
+                <button key={c} role="radio" aria-checked={shownSide === c} className={shownSide === c ? 'active' : ''} onClick={() => setTreeSide(c)}>
+                  As {c === 'w' ? 'White' : 'Black'}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {rep.lines.length > 0 && view === 'tree' && (tree.next.length ? <RepTree key={shownSide} root={tree} color={shownSide} unit="line" /> : <p className="muted">No lines as {shownSide === 'w' ? 'White' : 'Black'} yet.</p>)}
+
       {rep.lines.length > 0 &&
+        view === 'lines' &&
         (['w', 'b'] as const).map((c) => {
           const mine = rep.lines.filter((l) => l.color === c);
           return (
@@ -116,6 +149,7 @@ export function Repertoire({ shell }: { shell: Shell }) {
             {(
               [
                 ['popular', 'Popular openings'],
+                ['games', 'From games'],
                 ['build', 'Build a line'],
               ] as const
             ).map(([id, label]) => (
@@ -135,7 +169,9 @@ export function Repertoire({ shell }: { shell: Shell }) {
           )}
         </div>
 
-        {way === 'popular' ? (
+        {way === 'games' ? (
+          <GamePicker shell={shell} />
+        ) : way === 'popular' ? (
           <div className="opening-grid">
             {offered.map((o) => {
               const k = rowKey(o.name, o.side);

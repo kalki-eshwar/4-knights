@@ -142,7 +142,7 @@ describe('the ribbon', () => {
 
   test('what cannot be used is greyed, and stays in its place', () => {
     const off = (m: ModuleId, n: Now) => ribbonFor(m, sectionOf(m), n).flatMap((g) => g.items.filter((i) => i.disabled).map((i) => i.label));
-    assert.deepEqual(off('analysis', now({ moves: false })), ['Save', 'Review', 'Print and PDF']);
+    assert.deepEqual(off('analysis', now({ moves: false })), ['Save', 'To repertoire', 'Review', 'Print and PDF']);
     assert.deepEqual(names('analysis', 'analyse', now({ moves: false })), names('analysis'));
     assert.ok(off('manager', now({ db: false })).includes('Games'));
     assert.ok(!off('manager', now({ db: false })).includes('Weekly games'));

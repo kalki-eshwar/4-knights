@@ -47,6 +47,7 @@ import { clockIn, heldBack, toMove } from '../shell/broadcasts';
 import { readRoundGame } from '../shell/roundGame';
 import { ClockTime, LiveBadge, RunningClock, TurnDot } from '../components/RunningClock';
 import { RoundPanel } from '../components/RoundPanel';
+import { better, keepReading, startingPoint, type Reading } from '../shell/readings';
 import { useWide } from '../shell/usePhone';
 import { buildTreePgn } from '../shell/pgn';
 import { emptyHistory, record, redo, undo, type BoardState } from '../shell/history';
@@ -131,7 +132,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const [dbTree, setDbTree] = useState<{ fen: string; path: string; data: TreeJson | null } | null>(null);
   const [engineOn, setEngineOn] = useState(() => storageGet('sq.engine.on', false));
   /** The latest answer of each engine shown, by engine path ('' is the built-in engine). */
-  const [analyses, setAnalyses] = useState<Record<string, { fen: string; result: AnalysisJson; lines: number; final: boolean }>>({});
+  const [analyses, setAnalyses] = useState<Record<string, Reading>>({});
   // Other UCI engines the user has added (desktop app), the one in use ('' is
   // the built-in engine) and how many candidate lines to ask it for.
   const store = useEngines();
@@ -503,6 +504,8 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const [paused, setPaused] = useState(false);
   const [locked, setLocked] = useState<{ fen: string; startFen: string; path: string[] } | null>(null);
   const analysedFen = locked?.fen ?? fen;
+  /** What else a reading depends on: another limit is another answer. */
+  const settingsOf = (p: string) => JSON.stringify([store.options[p] ?? {}, limit]);
   useEffect(() => {
     // A search may have no end of its own, so it is told to stop.
     if (!engineOn || paused || !active) void call('stop_analysis', {}).catch(() => undefined);
@@ -530,13 +533,24 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
     // The engines with threads to give share the cores; the small one has a single thread.
     const share = running.filter(Boolean).length;
     // What an engine says now, unless a deeper answer for the position is on screen: that one stays until it is passed.
-    const show = (engine: string, result: AnalysisJson, final: boolean) =>
-      setAnalyses((all) => {
-        const had = all[engine];
-        const deeper = had?.fen === at.fen && had.lines === engineLines && had.result.depth > result.depth;
-        return { ...all, [engine]: { fen: at.fen, result: deeper ? { ...had.result, ms: result.ms } : result, lines: engineLines, final } };
-      });
+    const show = (engine: string, result: AnalysisJson, final: boolean) => {
+      const now: Reading = { fen: at.fen, result, lines: engineLines, final };
+      keepReading(engine, settingsOf(engine), now);
+      setAnalyses((all) => ({ ...all, [engine]: better(all[engine], now) }));
+    };
+    // What is known already is there at once: from the last time here, or
+    // from the line the engine was on when the move was played.
+    const before = locked || ply === 0 ? null : ply === 1 ? startFen : moves[ply - 2].fen;
+    const known = new Map(running.map((e) => [e, startingPoint(e, settingsOf(e), at.fen, before, before ? moves[ply - 1].uci : null)]));
+    setAnalyses((all) => {
+      const next = { ...all };
+      for (const [e, r] of known) if (r && all[e]?.fen !== at.fen) next[e] = r;
+      return next;
+    });
     async function run(engine: string) {
+      // Searched to the end of the limit before: nothing would come of doing it again.
+      const had = known.get(engine);
+      if (had?.final && limit !== '' && had.lines === engineLines) return;
       for (;;) {
         try {
           let done = false;

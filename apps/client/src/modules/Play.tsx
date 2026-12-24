@@ -14,6 +14,7 @@ import { call } from '../api';
 import { START_FEN, storageGet, storageSet } from '../chess';
 import { Board } from '../components/Board';
 import { stageRetry, useStageProblem } from '../board3d/stage';
+import { useHas3D } from '../shell/solid';
 import { RIVALS, useBoardPrefs } from '../boardTheme';
 import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
 import { Icon } from '../components/Icon';
@@ -440,7 +441,8 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const prefs = useBoardPrefs();
   // Who sits across the 3D board and makes the engine's moves.
   const problem = useStageProblem();
-  const invited = prefs.view === '3d' ? RIVALS.find((r) => r.id === prefs.rival) : undefined;
+  const solid = useHas3D();
+  const invited = prefs.view === '3d' && solid ? RIVALS.find((r) => r.id === prefs.rival) : undefined;
   const across = problem ? undefined : invited;
   const winner = game?.ending ? winnerOf(game.ending) : null;
   const myTurn = !!game && !game.ending && live && (game.mode === 'local' || game.position.turn === game.player);
@@ -502,18 +504,16 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
   const top: Color = orientation === 'w' ? 'b' : 'w';
   const bottom: Color = orientation;
 
-  const analyse = () =>
-    game &&
-    shell.openInAnalysis({ own: true,
-      orientation,
-      startFen: game.startFen,
-      moves: game.moves,
-      header,
-      title:
-        game.mode === 'bot'
-          ? `Your game against ${levelName(game.level)} (${game.ending?.result ?? '*'})`
-          : `Two-player game (${game.ending?.result ?? '*'})`,
-    });
+  /** The game as it goes to the analysis board. */
+  const finished = (g: NonNullable<typeof game>) => ({
+    own: true,
+    orientation,
+    startFen: g.startFen,
+    moves: g.moves,
+    header,
+    title: g.mode === 'bot' ? `Your game against ${levelName(g.level)} (${g.ending?.result ?? '*'})` : `Two-player game (${g.ending?.result ?? '*'})`,
+  });
+  const analyse = () => game && shell.openInAnalysis(finished(game));
 
   const boardStyle: GameAction = {
     id: 'board-style',
@@ -582,6 +582,7 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
     actions = [
       { id: 'again', label: 'Play again', text: true, primary: true, onClick: start },
       { id: 'new', label: 'New game', text: true, onClick: () => setShowSetup(true) },
+      { id: 'review', label: 'Review', icon: 'search', text: true, disabled: game.moves.length === 0, onClick: () => shell.reviewGame(finished(game)) },
       { id: 'analyse', label: 'Analyse', icon: 'board', text: true, disabled: game.moves.length === 0, onClick: analyse },
       boardStyle,
     ];

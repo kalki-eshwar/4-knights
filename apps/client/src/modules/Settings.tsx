@@ -4,8 +4,11 @@
 
 import type { Shell, Theme } from '../App';
 import { useEffect, useRef, useState } from 'react';
-import { inDesktopApp, inNativeApp, isMobile, pickFolder, readTextFiles, saveText } from '../api';
-import { makeBackup, readBackup, restoreBackup, summary, type Backup } from '../shell/backup';
+import { call, inDesktopApp, inNativeApp, isMobile, pickFolder, readTextFiles, saveText } from '../api';
+import { choiceOf, loadChoices, makeBackup, readBackup, restoreBackup, saveChoices, summary, type Backup, type Choice } from '../shell/backup';
+import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
+import type { LabelUse } from '../shell/marks';
+import { WhereOf } from '../components/Where';
 import { storageGet, storageSet } from '../chess';
 import { setPref, usePref } from '../shell/prefs';
 import { DEFAULT_LAYOUT, setLayout, usePaneLayout } from '../shell/paneLayout';
@@ -135,13 +138,20 @@ function BackupSettings({ shell }: { shell: Shell }) {
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<{ name: string; backup: Backup } | null>(null);
   const has = found && summary(found.backup);
+  const [choices, setChoices] = useState(loadChoices);
+  const chosen = shell.known.filter((d) => choiceOf(d, choices).on).length;
+  const choose1 = (d: KnownDb, c: Choice) => {
+    const next = { ...choices, [d.path]: c };
+    setChoices(next);
+    saveChoices(next);
+  };
   const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
   async function save() {
     setBusy('save');
     setError(null);
     try {
-      const { backup, skipped } = await makeBackup(shell.known);
+      const { backup, skipped } = await makeBackup(shell.known, choices);
       if (await saveText(`4knights-backup-${backup.made.slice(0, 10)}.json`, JSON.stringify(backup))) {
         if (skipped.length) shell.notify(`Backup saved, without ${skipped.join(' and ')}: too many games for one file. Export ${skipped.length === 1 ? 'it' : 'them'} as PGN.`, 'info');
         else shell.notify('Backup saved', 'success');
@@ -181,11 +191,20 @@ function BackupSettings({ shell }: { shell: Shell }) {
   return (
     <div className="settings-card">
       <h2>Backup</h2>
-      <Row title="Save a backup" hint="One file with your repertoire, training progress, opponents, books and settings, and the games in My games, Lichess and Opponents. Other databases are not in it: export those as PGN. Neither are your sign-ins.">
+      <Row title="Save a backup" hint={`One file on this device with your repertoire, training progress, opponents, books and settings, and the games of ${chosen === 0 ? 'no database' : chosen === 1 ? 'the database' : `the ${chosen} databases`} ticked below. Your sign-ins are never in it.`}>
         <button className="button" onClick={() => void save()} disabled={busy !== null}>
           {busy === 'save' ? 'Saving…' : 'Save a backup…'}
         </button>
       </Row>
+      {shell.known.length > 0 && (
+        <fieldset className="backup-choice" disabled={busy !== null}>
+          <legend>Games to back up</legend>
+          {shell.known.map((d) => (
+            <BackupRow key={d.path} db={d} choice={choiceOf(d, choices)} onChange={(c) => choose1(d, c)} />
+          ))}
+          <p className="muted small">To back up single games, give them a star or a tag on the Database screen, and choose that here. Your Lichess games are left out unless you tick them, as Lichess keeps them.</p>
+        </fieldset>
+      )}
       <Row title="Bring a backup back" hint="On this computer or another one. You see what is in the file before anything changes.">
         <button className="button" onClick={() => void choose()} disabled={busy !== null}>
           Choose a file…
@@ -215,6 +234,51 @@ function BackupSettings({ shell }: { shell: Shell }) {
         <p className="settings-error" role="alert">
           {error}
         </p>
+      )}
+    </div>
+  );
+}
+
+/** One database, whether it is backed up, and which of its games. */
+function BackupRow({ db, choice, onChange }: { db: KnownDb; choice: Choice; onChange: (c: Choice) => void }) {
+  const [labels, setLabels] = useState<LabelUse[]>([]);
+  useEffect(() => {
+    if (!choice.on) return;
+    let on = true;
+    call<LabelUse[]>('list_labels', { path: db.path }).then(
+      (l) => on && setLabels(l),
+      () => undefined,
+    );
+    return () => void (on = false);
+  }, [db.path, choice.on]);
+  const name = nameOf(db);
+  return (
+    <div className="backup-row">
+      <label>
+        <input type="checkbox" checked={choice.on} onChange={(e) => onChange({ ...choice, on: e.target.checked })} />
+        <RIcon name={kindInfo(kindOf(db)).icon} size={18} />
+        <span>
+          <strong>{name}</strong> <span className="muted small">{db.games.toLocaleString()} {db.games === 1 ? 'game' : 'games'}</span> <WhereOf db={db} />
+        </span>
+      </label>
+      {choice.on && (
+        <select
+          aria-label={`Which games of ${name}`}
+          value={choice.label ? `tag:${choice.label}` : choice.starred ? 'stars' : ''}
+          onChange={(e) => {
+            const v = e.target.value;
+            onChange({ on: true, ...(v === 'stars' ? { starred: true } : v ? { label: v.slice(4) } : {}) });
+          }}
+        >
+          <option value="">All games</option>
+          <option value="stars">Only games with stars</option>
+          {choice.label && !labels.some((l) => l.label === choice.label) && <option value={`tag:${choice.label}`}>Only the tag “{choice.label}”</option>}
+          {labels.map((l) => (
+            <option key={l.label} value={`tag:${l.label}`}>
+              Only the tag “{l.label}” ({l.games.toLocaleString()})
+            </option>
+          ))}
+        </select>
       )}
     </div>
   );

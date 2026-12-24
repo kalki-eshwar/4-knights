@@ -9,6 +9,7 @@ import { toggleShape, type Shape, type ShapeColor } from '../annotations';
 import type { Color, Legal } from '../types';
 import { useBoardPrefs } from '../boardTheme';
 import { useStage } from '../board3d/stage';
+import { useHas3D } from '../shell/solid';
 import type { Rival3D, View3D } from '../board3d/view';
 import { soundOfStep } from '../sound/moves';
 import { playSound, readySounds, wakeSounds } from '../sound/play';
@@ -203,7 +204,8 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
 
   // In 3D the view says which square is under the pointer.
   const prefs = useBoardPrefs();
-  const Board3D = useStage(boardRef, prefs.view === '3d');
+  const added3D = useHas3D();
+  const Board3D = useStage(boardRef, prefs.view === '3d' && added3D);
   const solid = Board3D !== null;
   const turning = useRef<{ id: number; x: number; y: number } | null>(null);
   useEffect(() => {

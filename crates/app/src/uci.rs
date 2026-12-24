@@ -628,3 +628,37 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod reuse {
+    use super::*;
+
+    /// What was searched before a move is used after it: the next position is
+    /// searched to the same depth with far fewer nodes than by a fresh engine.
+    #[test]
+    fn the_search_goes_on_from_the_last_position() {
+        let options = [("Threads".to_owned(), "1".to_owned())].into();
+        let nodes = |engine: &mut UciEngine, position: &str, depth: u32| {
+            let stop = AtomicBool::new(false);
+            let f = engine
+                .analyse(position, 1, None, Some(depth), &stop, &mut |_, _| {})
+                .unwrap();
+            f.lines[0].nodes
+        };
+        let start = "fen r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3";
+        let after = format!("{start} moves g8f6");
+        let _one_at_a_time = crate::tests::STOCKFISH_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut fresh = UciEngine::start_builtin().unwrap();
+        fresh.apply_options(&options).unwrap();
+        let cold = nodes(&mut fresh, &after, 14);
+        drop(fresh);
+        let mut engine = UciEngine::start_builtin().unwrap();
+        engine.apply_options(&options).unwrap();
+        nodes(&mut engine, start, 16);
+        let warm = nodes(&mut engine, &after, 14);
+        println!("cold {cold}, warm {warm}");
+        assert!(warm < cold, "warm {warm}, cold {cold}");
+    }
+}

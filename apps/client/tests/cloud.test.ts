@@ -416,6 +416,19 @@ describe('syncing', () => {
     assert.equal(c.dbs.size, 0);
   });
 
+  test('a database taken off a device and wanted back before the next sync comes back', async () => {
+    const [v, s, a] = [await account(), new FakeServer(), new FakeDevice('/a')];
+    a.make('c', 'Club', 'general', 'g1', 'g2');
+    await round(a, s, v);
+    a.dbs.delete('/a/c');
+    const x = syncer(a, s, v);
+    const uid = Object.keys((await x.load()).dbs)[0];
+    await x.bringHere(uid);
+    await round(a, s, v);
+    assert.equal(a.dbs.size, 1);
+    assert.deepEqual(a.games([...a.dbs.keys()][0]), ['g1', 'g2']);
+  });
+
   test('a database renamed on one device is renamed on the other, and is still the same one', async () => {
     const [v, s, a, b] = [await account(), new FakeServer(), new FakeDevice('/a'), new FakeDevice('/b')];
     a.make('c', 'Club', 'general', 'g1');

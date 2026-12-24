@@ -10,6 +10,7 @@ import { runTarget } from '../shell/run';
 import type { SectionId } from '../shell/sections';
 import { RIcon } from './Art';
 import { Icon } from './Icon';
+import { usePlaces } from '../shell/cloud/where';
 
 interface Props {
   shell: Shell;
@@ -42,6 +43,9 @@ function useDismiss(open: boolean, box: RefObject<HTMLElement | null>, close: ()
 
 export function TopBar({ shell, module, section, groups, tabBar }: Props) {
   const { db } = shell;
+  const places = usePlaces();
+  const known = db && shell.known.find((d) => d.path === db.path);
+  const inCloud = !!known && places.of(known) !== 'here';
   const back = shell.back ? `Back to ${shell.back.label}` : 'Back';
   return (
     <header className="topbar">
@@ -51,8 +55,8 @@ export function TopBar({ shell, module, section, groups, tabBar }: Props) {
         </button>
         {tabBar}
 
-        <button className="db-chip" onClick={() => shell.go('database', 'database')} title={db?.path}>
-          <RIcon name="database" size={18} />
+        <button className="db-chip" onClick={() => shell.go('database', 'database')} title={db ? `${db.path}\n${inCloud ? 'Kept in your cloud' : 'On this device only'}` : undefined}>
+          <RIcon name={db && inCloud ? 'cloud' : 'database'} size={18} />
           {db ? (
             <span>
               <strong>{db.name}</strong> <span className="muted">{db.games.toLocaleString()}</span>

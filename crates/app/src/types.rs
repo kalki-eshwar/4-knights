@@ -41,6 +41,19 @@ pub struct PathArg {
     pub path: String,
 }
 
+/// Which games of a database to write out; all of them when nothing is said.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct GamesTextArgs {
+    pub path: String,
+    /// Only those with this tag.
+    pub label: Option<String>,
+    /// Only those with at least this many stars.
+    pub min_stars: Option<u8>,
+    /// Only these.
+    pub ids: Option<Vec<u32>>,
+}
+
 #[derive(Deserialize)]
 pub struct NameArg {
     pub name: String,

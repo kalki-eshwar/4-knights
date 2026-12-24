@@ -37,6 +37,15 @@ describe('the parts to install', () => {
     assert.deepEqual(parts.map((p) => [p.id, p.installed, p.removable]), [['mcd', true, true], ['puzzles', true, true]]);
   });
 
+  test('3D boards are offered, not suggested, and can be taken away again', () => {
+    const fresh = partsOf({ ...none, solid: false });
+    const d3 = fresh.find((p) => p.id === '3d')!;
+    assert.ok(!d3.installed && !d3.suggested && d3.size === 0);
+    assert.ok(shouldAsk(false, fresh));
+    const added = partsOf({ ...none, solid: true }).find((p) => p.id === '3d')!;
+    assert.ok(added.installed && added.removable);
+  });
+
   test('only one set of puzzles can be picked', () => {
     const parts = partsOf(none);
     const both = pick(parts, pick(parts, new Set(['mcd']), 'p1'), 'p2');

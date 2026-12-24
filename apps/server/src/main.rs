@@ -74,6 +74,9 @@ enum Command {
     Invitations,
     /// Take an invitation back, by its number or its code.
     Uninvite { which: String },
+    /// Delete an account that was never used: no game, no file, no friend.
+    /// Anything else its owner deletes in the app.
+    RemoveUnused { name: String },
     /// Tell everybody that the server restarts in so many minutes. It then
     /// ends the games still going, without a result.
     RestartIn {
@@ -130,6 +133,17 @@ fn run(command: Command, store: &Store) -> Result<(), String> {
                 .ok_or("There is no such invitation.")?;
             store.uninvite(found.id).map_err(text)?;
             println!("Taken back.");
+        }
+        Command::RemoveUnused { name } => {
+            let (id, name, _) = store
+                .user_by_name(&name)
+                .map_err(text)?
+                .ok_or("There is no account with that name.")?;
+            if !store.is_unused(id).map_err(text)? {
+                return Err(format!("{name} has games, files or friends, so it stays."));
+            }
+            store.delete_user(id).map_err(text)?;
+            println!("{name} was deleted.");
         }
         Command::RestartIn {
             minutes,

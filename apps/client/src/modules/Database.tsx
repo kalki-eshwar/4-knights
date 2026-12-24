@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import type { Shell } from '../App';
-import { call, onWebsite, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile } from '../api';
+import { call, onWebsite, inDesktopApp, inMobileApp, isMobile, pickFile, readPgnFile, saveText } from '../api';
 import { BundledDatabases, useCatalog } from '../components/BundledDatabases';
 import { Diagram } from '../components/Diagram';
 import { Icon } from '../components/Icon';
@@ -18,10 +18,13 @@ import { MarkGames } from '../components/MarkGames';
 import { placeText } from '../shell/place';
 import { columnInfo, loadColumns, saveColumns, shownColumns, type ColumnId } from '../shell/columns';
 import { same, starText, type LabelUse } from '../shell/marks';
-import { kindInfo, kindOf } from '../shell/databases';
+import { kindInfo, kindOf, nameOf } from '../shell/databases';
+import { WhereOf } from '../components/Where';
+import { fetchFromCloud, usePlaces } from '../shell/cloud/where';
 import { PositionEditor } from '../components/PositionEditor';
 import { SORTS } from '../gameFilters';
 import { describeProgress } from '../importProgress';
+import { MOST_GAMES, repGames } from '../shell/repGames';
 import { importSummary } from '../shell/importer';
 import type { GameHeader, ImportProgress, ImportReport, SearchReport } from '../types';
 
@@ -139,6 +142,10 @@ export function DatabaseView({ shell }: { shell: Shell }) {
   const [editingGame, setEditingGame] = useState<GameHeader | null>(null);
   const known = shell.known.find((d) => d.path === db?.path) ?? null;
   const [marking, setMarking] = useState(false);
+  const places = usePlaces(shell.known);
+  const [fetching, setFetching] = useState<string | null>(null);
+  /** The filters to use in the database that is opened next, instead of none. */
+  const carried = useRef<Filters | null>(null);
   const [chosen, setChosen] = useState(loadColumns);
   const [choosing, setChoosing] = useState(false);
   const [labels, setLabels] = useState<LabelUse[]>([]);
@@ -194,13 +201,15 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     // search made since (one asked for from another screen, say).
     if (listed.current === (db?.path ?? null)) return;
     listed.current = db?.path ?? null;
-    setFilters(EMPTY);
-    searched.current = EMPTY;
+    const first = (db && carried.current) || EMPTY;
+    carried.current = null;
+    setFilters(first);
+    searched.current = first;
     setReport(null);
     setSearchError(null);
     setPicked(null);
     if (db) {
-      search(EMPTY, 0);
+      search(first, 0);
     } else {
       requestSeq.current++;
       setSearching(false);
@@ -227,6 +236,21 @@ export function DatabaseView({ shell }: { shell: Shell }) {
     if (db) search(searched.current, 0, Math.min(1000, Math.max(PAGE, report?.games.length ?? 0)));
   }, [shell.gamesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** The same filters in another database, here or in the cloud. */
+  async function searchIn(to: string) {
+    const uid = to.startsWith('cloud:') ? to.slice(6) : null;
+    try {
+      if (uid) setFetching(places.only.find((c) => c.uid === uid)?.label ?? 'it');
+      const path = uid ? await fetchFromCloud(uid) : to;
+      carried.current = filters;
+      shell.openDatabaseTab(path);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    } finally {
+      setFetching(null);
+    }
+  }
+
   const pick = (id: number) =>
     setPicked((p) => {
       const next = new Set(p);
@@ -240,6 +264,34 @@ export function DatabaseView({ shell }: { shell: Shell }) {
       const r = await call<SearchReport>('search_games', { ...args(searched.current, 0), all_ids: true });
       setPicked(new Set(r.ids.slice(0, MOST_PICKED)));
       if (r.total > MOST_PICKED) shell.notify(`The first ${MOST_PICKED.toLocaleString()} are selected`, 'info');
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    }
+  }
+
+  const [adding, setAdding] = useState(false);
+  /** The openings of the ticked games, for the repertoire. */
+  async function pickedToRepertoire() {
+    if (!picked?.size) return;
+    setAdding(true);
+    try {
+      const from = await repGames([...picked], filters.player || filters.white || filters.black);
+      if (picked.size > MOST_GAMES) shell.notify(`The first ${MOST_GAMES} of them are taken.`, 'info');
+      shell.toRepertoire(filters.white && !filters.player ? { ...from, color: 'w' } : from);
+    } catch (e) {
+      shell.notify((e as Error).message, 'error');
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  /** The ticked games in a file of their own. */
+  async function savePicked() {
+    if (!db || !picked?.size) return;
+    try {
+      const r = await call<{ games: number; pgn: string | null }>('database_pgn', { path: db.path, ids: [...picked].sort((a, b) => a - b) });
+      if (r.pgn === null) return shell.notify('These are too many games for one file. Select fewer.', 'error');
+      if (await saveText(`${db.name}, ${r.games} ${r.games === 1 ? 'game' : 'games'}.pgn`, r.pgn)) shell.notify(`${r.games.toLocaleString()} ${r.games === 1 ? 'game' : 'games'} saved`, 'success');
     } catch (e) {
       shell.notify((e as Error).message, 'error');
     }
@@ -501,6 +553,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               </span>
             )}
             {db.name}
+            <WhereOf db={known} />
           </h1>
           <p className="muted small" title={db.path}>
             {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()}{' '}
@@ -543,7 +596,41 @@ export function DatabaseView({ shell }: { shell: Shell }) {
         </div>
       )}
 
+      {fetching && (
+        <p className="muted small" role="status">
+          Fetching {fetching} from the cloud…
+        </p>
+      )}
       <form className="filters" onSubmit={submit}>
+        {shell.known.length + places.only.length > 1 && (
+          <label className="field search-in">
+            <span>Search in</span>
+            <select value={db.path} onChange={(e) => void searchIn(e.target.value)} disabled={!!fetching || !!importing}>
+              {!known && <option value={db.path}>{db.name}</option>}
+              <optgroup label="On this device only">
+                {shell.known.filter((d) => places.of(d) === 'here').map((d) => (
+                  <option key={d.path} value={d.path}>
+                    {nameOf(d)}
+                  </option>
+                ))}
+              </optgroup>
+              {places.cloud && (
+                <optgroup label="In your cloud">
+                  {shell.known.filter((d) => places.of(d) !== 'here').map((d) => (
+                    <option key={d.path} value={d.path}>
+                      {nameOf(d)}
+                    </option>
+                  ))}
+                  {places.only.map((c) => (
+                    <option key={c.uid} value={`cloud:${c.uid}`}>
+                      {c.label} (fetched first)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
         {field('player', 'Player', { placeholder: 'Either colour' })}
         {(!narrow || moreFilters) && (
           <>
@@ -693,6 +780,12 @@ export function DatabaseView({ shell }: { shell: Shell }) {
               </button>
               <button className="button small" type="button" disabled={picked.size === 0} onClick={() => setMarking(true)} title="Give the games stars and tags of your own">
                 Stars and tags…
+              </button>
+              <button className="button small" type="button" disabled={picked.size === 0 || adding} onClick={() => void pickedToRepertoire()} title="Build an opening tree from the chosen games and add it to your repertoire">
+                {adding ? 'Reading…' : 'To repertoire…'}
+              </button>
+              <button className="button small" type="button" disabled={picked.size === 0} onClick={() => void savePicked()} title="Save the chosen games as a PGN file">
+                Save as PGN…
               </button>
               <button className="button small danger" type="button" disabled={picked.size === 0} onClick={() => void deletePicked()}>
                 Delete{picked.size ? ` ${picked.size.toLocaleString()}` : ''}

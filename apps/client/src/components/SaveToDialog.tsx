@@ -5,6 +5,7 @@
 import type { Shell } from '../App';
 import { kindInfo, kindOf, nameOf } from '../shell/databases';
 import { RIcon } from './Art';
+import { WhereOf } from './Where';
 import { Modal } from './Modal';
 
 interface Props {
@@ -34,6 +35,7 @@ export function SaveToDialog({ shell, onPick, onClose }: Props) {
                     {kindOf(d) === 'tactics' ? ' · saves the position and the moves from here' : ''}
                   </span>
                 </span>
+                <WhereOf db={d} />
                 {d.path === shell.db?.path && <span className="tag">Main</span>}
               </button>
             </li>

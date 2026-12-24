@@ -115,14 +115,14 @@ test('a backup has what is the user’s, and no sign-in', async () => {
   stored.set('sq.engines', '[{"path":"/bin/x"}]');
   stored.set('other', '1');
   const known = [
-    { kind: 'mine', path: '/mine' },
-    { kind: 'lichess', path: '/huge' },
-    { kind: 'general', path: '/elsewhere' },
+    { kind: 'mine', path: '/mine', name: 'mine' },
+    { kind: 'lichess', path: '/huge', name: 'huge' },
+    { kind: 'general', path: '/elsewhere', name: 'elsewhere' },
   ] as KnownDb[];
-  const { backup, skipped } = await makeBackup(known);
+  const { backup, skipped } = await makeBackup(known, { '/huge': { on: true }, '/elsewhere': { on: false } });
   assert.deepEqual(Object.keys(backup.data).sort(), ['sq.opponents', 'sq.repertoire', 'sq.theme']);
   assert.ok(!JSON.stringify(backup).includes('secret'));
-  assert.deepEqual([backup.games.map((g) => g.kind), skipped], [['mine'], ['Lichess']]);
+  assert.deepEqual([backup.games.map((g) => g.kind), skipped], [['mine'], ['huge']]);
   assert.deepEqual(summary(backup), { lines: 1, opponents: 2, games: 2 });
 
   stored.clear();
@@ -139,7 +139,7 @@ test('a backup has what is the user’s, and no sign-in', async () => {
 
 test('files that are no backup are refused', () => {
   for (const bad of ['', '{}', '[]', 'null', '{"format":"4knights-backup","version":1}']) assert.throws(() => readBackup(bad), /not a 4Knights backup/);
-  assert.throws(() => readBackup('{"format":"4knights-backup","version":2,"data":{},"games":[]}'), /newer version/);
+  assert.throws(() => readBackup('{"format":"4knights-backup","version":3,"data":{},"games":[]}'), /newer version/);
   assert.ok(!inBackup('sq.lichess.token') && inBackup('sq.opponents') && !inBackup('theme'));
 });
 

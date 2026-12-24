@@ -423,15 +423,17 @@ function OneGame({ id, shell, active, ask, onClose }: { id: string; shell: Shell
 
   const back: GameAction = { id: 'list', label: 'All games', text: true, onClick: onClose };
   const style: GameAction = { id: 'board-style', label: 'Board style', icon: 'palette', onClick: shell.openBoardSettings };
+  const played = { own: true, orientation, startFen: START_FEN, moves: game.moves, title: `${game.white} – ${game.black} (${game.result ?? '*'})` };
   const actions: GameAction[] = over
     ? [
+        { id: 'review', label: 'Review', icon: 'search', text: true, primary: true, disabled: total === 0, onClick: () => shell.reviewGame(played) },
         {
           id: 'analyse',
           label: 'Analyse',
           icon: 'board',
           text: true,
           disabled: total === 0,
-          onClick: () => shell.openInAnalysis({ own: true, orientation, startFen: START_FEN, moves: game.moves, title: `${game.white} – ${game.black} (${game.result ?? '*'})` }),
+          onClick: () => shell.openInAnalysis(played),
         },
         back,
         style,

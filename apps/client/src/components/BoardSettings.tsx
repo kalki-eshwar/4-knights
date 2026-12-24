@@ -7,6 +7,7 @@ import { stageRetry, useNoRays, useStageProblem } from '../board3d/stage';
 import { readTextFiles } from '../api';
 import { clearCustomPieces, customPieces, loadCustomPieces, PIECE_SETS } from '../pieceSets';
 import { GLYPH } from '../chess';
+import { set3D, useHas3D } from '../shell/solid';
 import { Icon } from './Icon';
 import { RivalPicker } from './RivalPicker';
 import { SoundSettings } from './SoundSettings';
@@ -24,6 +25,8 @@ export function BoardSettings({
   onClose: () => void;
 }) {
   const problem = useStageProblem();
+  const solid = useHas3D();
+  const view = solid ? prefs.view : '2d';
   const noRays = useNoRays();
   const [customError, setCustomError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -60,23 +63,39 @@ export function BoardSettings({
             <Icon name="x" />
           </button>
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Flat or 3D">
-          {(['2d', '3d'] as const).map((v) => (
+        {solid ? (
+          <div className="segmented" role="radiogroup" aria-label="Flat or 3D">
+            {(['2d', '3d'] as const).map((v) => (
+              <button
+                key={v}
+                role="radio"
+                aria-checked={prefs.view === v}
+                className={prefs.view === v ? 'active' : ''}
+                onClick={() => {
+                  if (v === '3d') stageRetry();
+                  onChange({ ...prefs, view: v });
+                }}
+              >
+                {v === '2d' ? 'Flat' : '3D'}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="add-solid">
             <button
-              key={v}
-              role="radio"
-              aria-checked={prefs.view === v}
-              className={prefs.view === v ? 'active' : ''}
+              className="button small"
               onClick={() => {
-                if (v === '3d') stageRetry();
-                onChange({ ...prefs, view: v });
+                set3D(true);
+                stageRetry();
+                onChange({ ...prefs, view: '3d' });
               }}
             >
-              {v === '2d' ? 'Flat' : '3D'}
+              Add 3D boards
             </button>
-          ))}
-        </div>
-        {prefs.view === '3d' && (
+            <span className="muted small">Five places, and somebody across the table when you play the engine. 0.8 MB, not loaded until you add it.</span>
+          </div>
+        )}
+        {view === '3d' && (
           <div className="solid-settings">
             {problem && (
               <p className="small" role="alert">
@@ -144,7 +163,7 @@ export function BoardSettings({
             </button>
           ))}
         </div>
-        {prefs.view === '2d' && (
+        {view === '2d' && (
         <>
         <div className="piece-sets" role="radiogroup" aria-label="Piece style">
           {PIECE_SETS.filter((set) => set.id !== 'custom' || customPieces()).map((set) => (

@@ -5,7 +5,7 @@
 import type { Offer } from '../updates';
 import type { PuzzleSet } from './puzzleStore';
 
-export type PartGroup = 'Databases' | 'Puzzles' | 'Engines' | 'Books';
+export type PartGroup = 'Databases' | 'Puzzles' | 'Engines' | 'Books' | 'Boards';
 
 export interface Part {
   id: string;
@@ -35,10 +35,14 @@ export interface Have {
   sets: PuzzleSet[];
   /** How many puzzles are here; null when none can be kept. */
   puzzles: number | null;
+  /** Whether 3D boards were added. */
+  solid?: boolean;
 }
 
 const GROUP: Record<Offer['kind'], PartGroup> = { games: 'Databases', database: 'Databases', book: 'Books', engine: 'Engines' };
-const ORDER: PartGroup[] = ['Databases', 'Puzzles', 'Books', 'Engines'];
+const ORDER: PartGroup[] = ['Databases', 'Puzzles', 'Books', 'Engines', 'Boards'];
+/** The id of the 3D boards. */
+export const SOLID = '3d';
 
 export function partsOf(h: Have): Part[] {
   const out: Part[] = h.offers.map((o) => {
@@ -72,6 +76,10 @@ export function partsOf(h: Have): Part[] {
         out.push({ id: s.id, group: 'Puzzles', name: `${s.puzzles.toLocaleString('en')} puzzles`, about: 'By theme and rating, without the internet.', size: s.size, installed: false, update: false, removable: false, suggested: i === 0, set: s }),
       );
     }
+  }
+  if (h.solid !== undefined) {
+    // Drawn by the app itself: 0.8 MB that comes with it and is not loaded before.
+    out.push({ id: SOLID, group: 'Boards', name: '3D boards', about: 'Boards in five places, and somebody across the table when you play the engine. Nothing to download: 0.8 MB of the app that is only loaded when you add it.', size: 0, installed: h.solid, update: false, removable: h.solid, suggested: false });
   }
   return out.sort((a, b) => ORDER.indexOf(a.group) - ORDER.indexOf(b.group));
 }

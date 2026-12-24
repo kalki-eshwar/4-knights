@@ -711,20 +711,16 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       text: true,
       onClick: () => setGame(null),
     };
+    const played = { own: true, orientation, startFen: game.initialFen, moves: game.moves, title: `${game.white.name} – ${game.black.name} (${game.result ?? '*'})` };
     const analyse: GameAction = {
       id: 'analyse',
       label: 'Analyse',
       icon: 'board',
       text: true,
       disabled: total === 0,
-      onClick: () =>
-        shell.openInAnalysis({ own: true,
-          orientation,
-          startFen: game.initialFen,
-          moves: game.moves,
-          title: `${game.white.name} – ${game.black.name} (${game.result ?? '*'})`,
-        }),
+      onClick: () => shell.openInAnalysis(played),
     };
+    const toReview: GameAction = { id: 'review', label: 'Review', icon: 'search', text: true, primary: true, disabled: total === 0, onClick: () => shell.reviewGame(played) };
 
     let actions: GameAction[];
     if (game.status === 'started' && game.you) {
@@ -808,7 +804,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
           },
         });
       }
-      actions.push(analyse, backToLobby, share, boardStyle);
+      actions.push(toReview, analyse, backToLobby, share, boardStyle);
     }
 
     const status = (

@@ -14,6 +14,7 @@ export type ShellAction =
   | 'paste'
   | 'savePgn'
   | 'share'
+  | 'toRepertoire'
   | 'saveToDatabase'
   | 'saveAsNewGame'
   | 'playHere'
@@ -86,6 +87,7 @@ const SAVE: RibbonItem = {
 };
 const PASTE = sm(act('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'));
 const SHARE = sm(act('Share', 'link', 'Make a link to the game or the position, for anyone', 'share'));
+const TO_REPERTOIRE = sm(act('To repertoire', 'book', 'Add the opening of this game to your repertoire, up to the move you choose', 'toRepertoire', 'moves'));
 const FLIP = act('Flip board', 'board', 'See the board from the other side (F)', 'flip');
 const STYLE = act('Board style', 'palette', 'The colours of the board, and the pieces', 'boardStyle');
 
@@ -136,7 +138,7 @@ function groupsOf(module: ModuleId, section: SectionId | null, now: Now): Ribbon
     case 'analysis':
       return [
         group('Board', act('Annotate', 'pen', 'Add symbols, comments and drawings to the game', 'annotate')),
-        group('Game', PASTE, COPY, SAVE, SHARE),
+        group('Game', PASTE, COPY, SAVE, SHARE, TO_REPERTOIRE),
         REVIEW,
         group('Position', act('Play from here', 'swords', 'Play against the engine from this position', 'playHere'), ...POSITION.items),
         ENGINES,

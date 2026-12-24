@@ -4235,7 +4235,7 @@ dependencies = [
 
 [[package]]
 name = "sq-app"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "ruzstd",
  "serde",
@@ -4250,7 +4250,7 @@ dependencies = [
 
 [[package]]
 name = "sq-cli"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4264,7 +4264,7 @@ dependencies = [
 
 [[package]]
 name = "sq-client"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -4287,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "sq-db"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "flate2",
  "memmap2",
@@ -4301,32 +4301,32 @@ dependencies = [
 
 [[package]]
 name = "sq-engine"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "sq-rules",
 ]
 
 [[package]]
 name = "sq-keys"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "argon2",
 ]
 
 [[package]]
 name = "sq-pgn"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "sq-rules",
 ]
 
 [[package]]
 name = "sq-rules"
-version = "0.21.1"
+version = "0.22.0"
 
 [[package]]
 name = "sq-server"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "argon2",
  "axum",
@@ -4351,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "sq-stockfish"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "cc",
  "sha2 0.10.9",
@@ -4360,7 +4360,7 @@ dependencies = [
 
 [[package]]
 name = "sq-web"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "serde_json",
  "sq-app",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "sq-web-keys"
-version = "0.21.1"
+version = "0.22.0"
 dependencies = [
  "sq-keys",
 ]
