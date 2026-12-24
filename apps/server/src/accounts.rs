@@ -68,7 +68,8 @@ const RATE_PER_SEC: f64 = 10.0;
 const BURST: f64 = 400.0;
 /// Bytes one address can upload in a day.
 const UPLOAD_A_DAY: u64 = 15_000_000_000;
-/// Bytes of the website one address can fetch in a day: thousands of visits.
+/// Bytes of the website, and of answers, one address can fetch in a day:
+/// thousands of visits.
 const WEBSITE_A_DAY: u64 = 5_000_000_000;
 /// Files one person can share at a time.
 const MAX_SHARES: u64 = 100;
@@ -86,7 +87,7 @@ struct Visitor {
     tokens: f64,
     seen: Instant,
     uploaded: u64,
-    /// Of the website.
+    /// Of the website, shared files and answers.
     fetched: u64,
     since: Instant,
 }
@@ -158,6 +159,19 @@ impl Requests {
                 }
                 ok
             })
+    }
+
+    /// Whether an address may ask at all: not after it was sent a day's worth.
+    fn allow_answer(&self, from: IpKey, now: Instant) -> bool {
+        self.allow(from, now)
+            && self.visitor(from, now, |v| {
+                v.new_day(now);
+                v.fetched < WEBSITE_A_DAY
+            })
+    }
+
+    fn answered(&self, from: IpKey, bytes: u64, now: Instant) {
+        self.visitor(from, now, |v| v.fetched += bytes);
     }
 
     pub(crate) fn sweep(&self, now: Instant) {
@@ -264,7 +278,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
 /// (which is served from an address of its own on each system) read answers.
 /// Any site may ask; without a session there is nothing to be had, and
 /// browsers send none by themselves.
-async fn guard(
+pub(crate) async fn guard(
     State(hub): State<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
@@ -277,7 +291,7 @@ async fn guard(
     let file = path.starts_with("/api/cloud/") || path.starts_with("/api/share/");
     let mut response = if request.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()
-    } else if hub.requests.allow(from, Instant::now()) {
+    } else if hub.requests.allow_answer(from, Instant::now()) {
         request.extensions_mut().insert(from);
         next.run(request).await
     } else {
@@ -288,7 +302,11 @@ async fn guard(
         .into_response()
     };
     let body = response.body().size_hint().exact().unwrap_or(0);
-    hub.count_sent(ANSWER_OVERHEAD + if file { 0 } else { body as usize });
+    if !file {
+        hub.count_sent(body as usize);
+        hub.requests.answered(from, body, Instant::now());
+    }
+    hub.count_sent(ANSWER_OVERHEAD);
     let headers = response.headers_mut();
     for (name, value) in [
         (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
@@ -335,6 +353,7 @@ pub(crate) fn session(hub: &Hub, headers: &HeaderMap) -> Result<Session, Refused
         .session_user(token)
         .map_err(hub::internal)?
         .ok_or_else(ended)?;
+    hub.saw(user);
     Ok(Session {
         user,
         name,
@@ -1094,5 +1113,10 @@ mod tests {
         requests.sweep(now + DAY / 2);
         assert!(!requests.allow_page(one, 1, now + DAY / 2));
         assert!(requests.allow_page(one, 1, now + DAY));
+        // Answers count too, and then there are no more.
+        assert!(requests.allow_answer(other, now));
+        requests.answered(other, WEBSITE_A_DAY, now);
+        assert!(!requests.allow_answer(other, now));
+        assert!(requests.allow_answer(other, now + DAY));
     }
 }

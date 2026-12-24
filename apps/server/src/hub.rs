@@ -463,6 +463,20 @@ impl Guessing {
     }
 }
 
+/// Somebody whose app has not asked for anything this long is not here.
+const HERE: Duration = Duration::from_secs(6 * 60);
+
+/// Whether somebody is here.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Presence {
+    /// The app is open.
+    pub here: bool,
+    /// It is connected for online play, so they can be challenged.
+    pub ready: bool,
+    /// The game they are playing.
+    pub game: Option<String>,
+}
+
 /// How much the server holds, for tests and monitoring.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -1302,7 +1316,7 @@ pub fn invitation_code() -> String {
     let mut rng = rand::rng();
     let mut code = String::new();
     for i in 0..12 {
-        if i > 0 && i % 4 == 0 {
+        if i == 4 || i == 8 {
             code.push('-');
         }
         code.push(char::from(LETTERS[rng.random_range(0..LETTERS.len())]));
@@ -1376,6 +1390,9 @@ pub struct Hub {
     pub(crate) requests: crate::accounts::Requests,
     /// Bytes sent and not yet counted towards the month's (see `count_sent`).
     sent: AtomicU64,
+    /// When each account last asked for something over HTTP: the app does
+    /// every few minutes, also while it is not connected for online play.
+    seen: Mutex<HashMap<UserId, Instant>>,
 }
 
 impl Hub {
@@ -1420,6 +1437,7 @@ impl Hub {
             cloud,
             requests: Default::default(),
             sent: AtomicU64::new(0),
+            seen: Mutex::default(),
         });
         let weak = Arc::downgrade(&hub);
         let every = hub.config.sweep_every;
@@ -1513,6 +1531,10 @@ impl Hub {
     pub fn sweep(&self, now: Instant) {
         let mut st = self.lock();
         self.purge_finished(&mut st, now);
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, t| now.saturating_duration_since(*t) < HERE);
         st.drop_offline_leftovers();
         st.purge_guests(now, self.config.guest_idle);
         st.login_failures
@@ -1639,7 +1661,7 @@ impl Hub {
     }
 
     /// Whether as much was sent this month as may be.
-    fn traffic_used_up(&self) -> bool {
+    pub(crate) fn traffic_used_up(&self) -> bool {
         self.cloud.as_ref().is_some_and(Cloud::used_up)
     }
 
@@ -1775,15 +1797,33 @@ impl Hub {
 
     // ---- For people.rs and show.rs ----
 
-    /// For each account whether it is here, and the game it is playing.
-    pub(crate) fn presence(&self, users: &[UserId]) -> Vec<(bool, Option<String>)> {
+    pub(crate) fn saw(&self, user: UserId) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user, Instant::now());
+    }
+
+    fn seen_lately(&self, user: UserId) -> bool {
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.get(&user).is_some_and(|t| t.elapsed() < HERE)
+    }
+
+    /// For each account whether it is here, and what it is doing.
+    pub(crate) fn presence(&self, users: &[UserId]) -> Vec<Presence> {
+        let recent: Vec<bool> = users.iter().map(|&u| self.seen_lately(u)).collect();
         let st = self.lock();
         users
             .iter()
-            .map(|&u| {
+            .zip(recent)
+            .map(|(&u, recent)| {
                 let id = AccountId::User(u);
-                let game = st.playing.get(&id).filter(|_| st.in_game(&id)).cloned();
-                (st.is_online(&id), game)
+                let ready = st.is_online(&id);
+                Presence {
+                    here: ready || recent,
+                    ready,
+                    game: st.playing.get(&id).filter(|_| st.in_game(&id)).cloned(),
+                }
             })
             .collect()
     }

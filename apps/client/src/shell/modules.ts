@@ -6,6 +6,7 @@ export type ModuleId =
   | 'play'
   | 'online'
   | 'correspondence'
+  | 'people'
   | 'tactics'
   | 'engines'
   | 'review'

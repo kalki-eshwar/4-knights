@@ -10,21 +10,9 @@ import { OWN_COMPUTER } from './shell/server';
 
 export type Side = 'white' | 'black';
 export type ColorChoice = 'white' | 'black' | 'random';
-export type Category = 'bullet' | 'blitz' | 'rapid' | 'classical';
-
-export interface TimeControl {
-  /** Seconds each side starts with. */
-  initial: number;
-  /** Seconds added after each move. */
-  increment: number;
-}
-
-export interface RatingInfo {
-  category: Category;
-  rating: number;
-  provisional: boolean;
-  games: number;
-}
+export type { Category, RatingInfo, TimeControl } from './shell/ratings';
+export { CATEGORY_NAME, timeLabel } from './shell/ratings';
+import type { Category, RatingInfo, TimeControl } from './shell/ratings';
 
 export interface UserInfo {
   name: string;
@@ -142,6 +130,8 @@ export type ServerMsg =
   | { t: 'chat'; game: string; line: ChatLine }
   | { t: 'pgn'; game: string; pgn: string }
   | { t: 'profile'; profile: unknown }
+  /** The server restarts in so many seconds; null: not after all. */
+  | { t: 'restart'; in_seconds: number | null }
   | { t: 'pong' }
   | { t: 'error'; message: string };
 
@@ -410,12 +400,6 @@ export const TIME_CONTROLS: TimeControl[] = [
   { initial: 1800, increment: 0 },
 ];
 
-export function timeLabel(tc: TimeControl): string {
-  // 15 s is "0.25", not "0.3"; the app's own list is whole minutes.
-  const base = String(Math.round((tc.initial / 60) * 100) / 100);
-  return `${base}+${tc.increment}`;
-}
-
 export function categoryOf(tc: TimeControl): Category {
   const estimate = tc.initial + 40 * tc.increment;
   if (estimate < 180) return 'bullet';
@@ -423,13 +407,6 @@ export function categoryOf(tc: TimeControl): Category {
   if (estimate < 1500) return 'rapid';
   return 'classical';
 }
-
-export const CATEGORY_NAME: Record<Category, string> = {
-  bullet: 'Bullet',
-  blitz: 'Blitz',
-  rapid: 'Rapid',
-  classical: 'Classical',
-};
 
 export function ratingLabel(rating: number | null, provisional: boolean): string {
   if (rating === null) return '';

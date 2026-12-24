@@ -13,6 +13,7 @@ import { CLOUD_STORE } from '../shell/cloud/keep';
 import { CloudError, CloudServer, serviceOf } from '../shell/cloud/server';
 import { FILES, startCores } from './core';
 import { readLink } from '../shell/cloud/share';
+import { readLinked } from '../shell/links';
 import { takeLichessAnswer } from './lichess';
 
 function stretchInWorker(password: string, salt: string): Promise<string> {
@@ -92,6 +93,11 @@ function Gate({ onIn }: { onIn: () => void }) {
   }
   return (
     <Frame>
+      {readLinked(location.hash) && (
+        <p>
+          <strong>Sign in or make a free account</strong>, and what you were sent opens on your own board, with an engine and your databases.
+        </p>
+      )}
       {shared && (
         <p>
           <strong>Somebody shared a chess database with you.</strong> Sign in or make a free account, and it opens here.
@@ -199,5 +205,16 @@ export function startWebsite() {
   const root = (shown = createRoot(document.getElementById('root')!));
   const { session, ended } = accountNow();
   if (session && !ended) void openApp(root);
-  else root.render(<Gate onIn={() => void openApp(root)} />);
+  else {
+    const gate = () => root.render(<Gate onIn={() => void openApp(root)} />);
+    const link = session ? null : readLinked(location.hash);
+    if (!link) return gate();
+    root.render(<Loading />);
+    void import('./SharedView').then(
+      ({ SharedView }) => root.render(<SharedView link={link} server={new CloudServer(serviceOf(accountServer()))} onSignIn={gate} />),
+      () => root.render(<Problem text="The page could not be loaded. Check the internet connection." retry="Try again" />),
+    );
+    // Another link opened in this tab.
+    window.addEventListener('hashchange', () => readLinked(location.hash) && !accountNow().session && location.reload());
+  }
 }

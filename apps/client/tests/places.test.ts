@@ -120,7 +120,7 @@ describe('the ribbon', () => {
 
   test('has only what goes with the page', () => {
     const playing = names('play', 'play', now({ games: { play: true } }));
-    assert.deepEqual(playing, ['New game', 'Flip board', 'Board style', 'Review', 'Copy', 'Save']);
+    assert.deepEqual(playing, ['New game', 'Flip board', 'Board style', 'Review', 'Copy', 'Save', 'Share']);
     // Before a game these would take the game of another board.
     assert.deepEqual(names('play'), ['Board style']);
     assert.deepEqual(names('lichess', 'play', now({ games: { lichess: true } })), ['Flip board', 'Board style']);

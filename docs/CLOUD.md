@@ -17,6 +17,10 @@ These take next to no room on the server.
 | Stockfish on the website, running in the browser | There |
 | Opening a database somebody shared (the installed app needs no account for it) | There |
 | Correspondence games, with days for each move | There |
+| Friends, following, who is online, and anybody's results and ratings | There |
+| Links to a game played here, which can be watched while it is played. No account is needed to open one | There |
+
+Links to other games and to positions take nothing from the server: the game is in the link.
 
 ## With an invitation
 

@@ -55,10 +55,30 @@ write files on its computer and must never be reachable from outside.
 ## What a deployment does
 
 GitHub tests and builds the server for both kinds of processor and sends them
-over SSH. The server takes the one that fits, tries it, restarts the service and
-waits for it to answer. If it does not within 20 seconds, the version before it
-is put back and the deployment fails. **Games being played end when the server
-restarts**, so release at a quiet time.
+over SSH. The server takes the one that fits and tries it. Then:
+
+1. Everybody in the app is told that the server restarts in 60 minutes, with a
+   countdown. When nobody is connected, it goes ahead at once instead.
+2. Games that could not be finished in time no longer start.
+3. At the hour, games still going end without a result, and no rating changes.
+4. The database is copied (`online.sqlite.before-update`), the new version goes in
+   and is started. Accounts, settings, games and files stay as they are.
+5. If it does not answer, the version before it is put back.
+6. If Ubuntu's own updates wait for a restart of the machine, it restarts.
+
+GitHub waits for the new version and then checks that somebody can sign up. On the
+server you can change your mind while it waits:
+
+```bash
+sudo 4knights restart-in 0      # now
+sudo 4knights restart-in 120    # in two hours
+sudo 4knights restart-off       # not at all; the version that waits is thrown away
+journalctl -u 4knights-apply    # what happened
+```
+
+Versions before 0.21 cannot announce anything, so the update away from one of them
+restarts at once. Run `deploy/setup.sh` again after an update of 4Knights that changes
+it; running it does not interrupt games.
 
 The deploy key can only hand over a new build. It gives no shell, no files and
 no tunnels. The server program has an account of its own without rights to

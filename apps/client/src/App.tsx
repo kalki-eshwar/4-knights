@@ -55,6 +55,12 @@ import type { ModuleId } from './shell/modules';
 import { ribbonFor, type Now } from './shell/ribbon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
 import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, unsaved, withSnapshot, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
+import { accountServer } from './shell/cloud/account';
+import { CloudServer, serviceOf } from './shell/cloud/server';
+import { People } from './modules/People';
+import { Bars } from './components/Bars';
+import { RestartNotice } from './components/RestartNotice';
+import { useServerWatch } from './shell/serverWatch';
 import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
 import { mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
@@ -78,6 +84,10 @@ import { WorkBar } from './components/WorkBar';
 import { RecoveryCode } from './components/RecoveryCode';
 import { OpenShared } from './components/ShareDatabase';
 import { readLink, shareMoved } from './shell/cloud/share';
+import { ShareLink, type Shareable } from './components/ShareLink';
+import { broadcastLink, gameLink, positionLink, readLinked, unpack, type Linked } from './shell/links';
+import { fetchOnlineGame, lineOfOnlineGame } from './shell/onlineGame';
+import { onlineAsk } from './shell/onlineAsk';
 import { changed as syncSoon, moved as databaseMoved, startSyncing, useAccount } from './shell/cloud/account';
 import { comboFromEvent, owner } from './shortcuts';
 import { useMailWatch } from './shell/mailWatch';
@@ -233,6 +243,11 @@ export interface Shell {
   newDatabase: () => Promise<void>;
   /** Asks for the link of a database somebody shared, and opens it. */
   openShared: () => void;
+  /** Offers links to the game and the position on the board. */
+  share: () => void;
+  shareLink: (title: string, ways: Shareable[]) => void;
+  /** Opens what a link is about. */
+  openLinked: (link: Linked) => Promise<void>;
   theme: Theme;
   setTheme: (t: Theme) => void;
   /** Opens the board picker. */
@@ -247,7 +262,7 @@ export interface Shell {
 /** The number of requests from one screen to another so far. */
 let requests = 0;
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'correspondence', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'mistakes', 'middlegame', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'correspondence', 'people', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'mistakes', 'middlegame', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
 
 /** What a tab's board shows, as the game on "the board" for the screens that work on it. */
 function lineOfSnapshot(s: Snapshot): Line {
@@ -357,6 +372,7 @@ export default function App() {
   const [playRequest, setPlayRequest] = useState<{ fen: string; player: Color; n: number } | null>(null);
   /** The link of a shared database to open; '' asks for one. */
   const [sharedLink, setSharedLink] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<{ title: string; ways: Shareable[] } | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
   /** The main database, under the name the user gave it. */
@@ -598,6 +614,8 @@ export default function App() {
       if (!mailScreen.current) notify(text, 'info', { label: 'Look', run: () => go('correspondence', 'play') });
     }, [go, notify]),
   );
+
+  useServerWatch(useCallback((text) => notify(text, 'info', { label: 'Look', run: () => go('people', 'play') }), [go, notify]));
 
   // Where each section was last, to come back to; a game being played there goes on meanwhile.
   const lastIn = useRef<Partial<Record<SectionId, ModuleId>>>({});
@@ -1424,9 +1442,65 @@ export default function App() {
     },
     [loadLine, notify],
   );
+  const openLinked = useCallback(
+    async (link: Linked) => {
+      try {
+        if (link.kind === 'position' || link.kind === 'game') {
+          const got = await readPasted(link.kind === 'game' ? await unpack(link.packed) : link.fen);
+          const cur = link.kind === 'game' && link.at ? mainline(got.tree)[link.at - 1] : undefined;
+          openGameTab({ ...got.line, cur, imported: { tree: got.tree, notes: got.notes }, own: true }, { section: 'analyse' });
+        } else if (link.kind === 'online') {
+          const here = serviceOf(accountServer());
+          if (link.site && link.site !== here) throw new Error(`This game was played on another server (${new URL(link.site).host}).`);
+          const g = await fetchOnlineGame(new CloudServer(here), link.id);
+          if (g.result) openGameTab({ ...lineOfOnlineGame(g), own: true }, { section: 'analyse' });
+          else {
+            onlineAsk.ask({ watch: link.id });
+            go('online', 'play');
+          }
+        } else {
+          const [d, { games }] = await Promise.all([fetchTour(link.tour), fetchGames(link.round)]);
+          const index = games.findIndex((g) => g.key.endsWith(`/${link.game}`));
+          if (index < 0) throw new Error('That game is not in the broadcast any more.');
+          const round = d.rounds.find((r) => r.id === link.round);
+          await openRound({ tourId: link.tour, tourName: d.tour.name, roundId: link.round, roundName: round?.name ?? '', rounds: d.rounds.map((r) => ({ id: r.id, name: r.name })), games }, index);
+        }
+      } catch (e) {
+        notify((e as Error).message, 'error');
+      }
+    },
+    [go, notify, openGameTab, openRound],
+  );
+  const share = useCallback(() => {
+    const site = serviceOf(accountServer());
+    const round = tabsRef.current.find((t) => t.id === boardTab.current)?.round;
+    const playing = round?.games?.[round.index];
+    const live = playing?.live && round ? broadcastLink(site, round.tourId, round.roundId, playing.key) : null;
+    const { moves, header, startFen } = boardLine;
+    const here = moves.findIndex((m) => m.fen === boardFen) + 1;
+    const ways: Shareable[] = [];
+    if (live) ways.push({ id: 'live', label: 'The live game', about: 'Whoever opens the link follows the game as it is played.', make: async () => ({ link: live }) });
+    if (moves.length) {
+      ways.push({
+        id: 'game',
+        label: live ? 'The moves so far' : 'The game',
+        about: `The game with its comments and variations${here ? ', opening at the move on your board' : ''}.`,
+        make: async () => {
+          const { link, whole } = await gameLink(site, gamePgn(), buildPgn({ header, startFen, moves }), here || null);
+          return { link, note: whole ? undefined : 'It is too long for a link with its comments and variations, so they are not in it.' };
+        },
+      });
+    }
+    ways.push({ id: 'position', label: 'This position', about: 'Only the position on your board.', make: async () => ({ link: positionLink(site, boardFen) }) });
+    const names = header && (header.white || header.black) ? `${header.white || '?'} – ${header.black || '?'}` : moves.length ? 'The game on your board' : 'The position on your board';
+    setSharing({ title: names, ways });
+  }, [boardFen, boardLine, gamePgn]);
+  const shareLink = useCallback((title: string, ways: Shareable[]) => setSharing({ title, ways }), []);
   const openText = useCallback(
     async (text: string, sec?: SectionId) => {
       if (readLink(text)) return setSharedLink(text.trim());
+      const linked = readLinked(text);
+      if (linked) return openLinked(linked);
       try {
         const got = await readPasted(text);
         openGameTab({ ...got.line, imported: { tree: got.tree, notes: got.notes }, own: true }, { section: sec });
@@ -1434,7 +1508,7 @@ export default function App() {
         notify((e as Error).message, 'error');
       }
     },
-    [notify, openGameTab],
+    [notify, openGameTab, openLinked],
   );
   const pasteFromClipboard = useCallback(
     async (sec?: SectionId) => {
@@ -1449,19 +1523,21 @@ export default function App() {
     [openText],
   );
 
-  // The website opened with the link of a shared database.
+  // The website opened with a link to something.
   useEffect(() => {
     if (!onWebsite) return;
     const look = () => {
-      if (!readLink(location.hash)) return;
-      setSharedLink(location.href);
+      const linked = readLinked(location.hash);
+      if (linked) void openLinked(linked);
+      else if (readLink(location.hash)) setSharedLink(location.href);
+      else return;
       // The key does not stay in the address, for whoever looks at the screen or the history.
       history.replaceState(null, '', '/');
     };
     look();
     window.addEventListener('hashchange', look);
     return () => window.removeEventListener('hashchange', look);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cmd/Ctrl+V anywhere that is not a text field opens what was pasted.
   useEffect(() => {
@@ -1625,6 +1701,9 @@ export default function App() {
     openDatabase,
     newDatabase,
     openShared: () => setSharedLink(''),
+    share,
+    shareLink,
+    openLinked,
     theme,
     setTheme,
     openBoardSettings,
@@ -1641,6 +1720,7 @@ export default function App() {
       <RecoveryCode />
       {/* One question at a time: a new account's code comes first. */}
       {sharedLink !== null && !account.code && <OpenShared key={sharedLink} shell={shell} link={sharedLink} onClose={() => setSharedLink(null)} />}
+      {sharing && <ShareLink shell={shell} title={sharing.title} ways={sharing.ways} onClose={() => setSharing(null)} />}
       {phone ? (
         <PhoneBar shell={shell} module={module} section={section} tools={ribbon.length > 0} onTools={() => setToolsOpen(true)} />
       ) : (
@@ -1664,57 +1744,60 @@ export default function App() {
       )}
 
       <main className="main">
-        {backendError && (
-          <div className="banner error">
-            {inNativeApp || onWebsite
-              ? `The chess engine could not start: ${backendError}`
-              : 'This browser preview has no chess service to talk to. Start it with `sq serve`; the page reconnects by itself.'}
-          </div>
-        )}
-        {(updates.ready || updates.app || dueContent > 0) && module !== 'settings' && !(updates.ready && !updates.app && dueContent === 0 && laterVersion === updates.ready.version) && (
-          <div className="banner info">
-            {updates.busy?.id === 'app'
-              ? 'Installing the update to 4Knights…'
-              : updates.ready
-                ? `4Knights ${updates.ready.version} is installed. Restart to start using it; your tabs come back.`
-                : updates.app
-                  ? `4Knights ${updates.app.version} is available.`
-                  : `${dueContent} content update${dueContent === 1 ? '' : 's'} available.`}{' '}
-            {updates.ready && !updates.busy && (
-              <button className="link" onClick={() => void restartApp().catch(() => go('settings'))}>
-                Restart now
-              </button>
-            )}
-            {!updates.ready && updates.app && !updates.busy && (
-              <button className="link" onClick={() => void installAppUpdate().catch(() => go('settings'))}>
-                Install
-              </button>
-            )}{' '}
-            {updates.ready && !updates.app && dueContent === 0 ? (
-              <button className="link" onClick={() => setLaterVersion(updates.ready!.version)}>
+        <Bars>
+          {backendError && (
+            <div className="banner error">
+              {inNativeApp || onWebsite
+                ? `The chess engine could not start: ${backendError}`
+                : 'This browser preview has no chess service to talk to. Start it with `sq serve`; the page reconnects by itself.'}
+            </div>
+          )}
+          <RestartNotice />
+          {(updates.ready || updates.app || dueContent > 0) && module !== 'settings' && !(updates.ready && !updates.app && dueContent === 0 && laterVersion === updates.ready.version) && (
+            <div className="banner info">
+              {updates.busy?.id === 'app'
+                ? 'Installing the update to 4Knights…'
+                : updates.ready
+                  ? `4Knights ${updates.ready.version} is installed. Restart to start using it; your tabs come back.`
+                  : updates.app
+                    ? `4Knights ${updates.app.version} is available.`
+                    : `${dueContent} content update${dueContent === 1 ? '' : 's'} available.`}{' '}
+              {updates.ready && !updates.busy && (
+                <button className="link" onClick={() => void restartApp().catch(() => go('settings'))}>
+                  Restart now
+                </button>
+              )}
+              {!updates.ready && updates.app && !updates.busy && (
+                <button className="link" onClick={() => void installAppUpdate().catch(() => go('settings'))}>
+                  Install
+                </button>
+              )}{' '}
+              {updates.ready && !updates.app && dueContent === 0 ? (
+                <button className="link" onClick={() => setLaterVersion(updates.ready!.version)}>
+                  Later
+                </button>
+              ) : (
+                <button className="link" onClick={() => go('settings')}>
+                  {updates.app ? 'Details' : 'Review'}
+                </button>
+              )}
+            </div>
+          )}
+          {account.waiting && !account.syncing && !laterCloud && module !== 'settings' && (
+            <div className="banner info">
+              Your repertoire, progress or settings changed on another device.{' '}
+              <button className="link" onClick={() => location.reload()}>
+                Load them now
+              </button>{' '}
+              <button className="link" onClick={() => setLaterCloud(true)}>
                 Later
               </button>
-            ) : (
-              <button className="link" onClick={() => go('settings')}>
-                {updates.app ? 'Details' : 'Review'}
-              </button>
-            )}
-          </div>
-        )}
-        {account.waiting && !account.syncing && !laterCloud && module !== 'settings' && (
-          <div className="banner info">
-            Your repertoire, progress or settings changed on another device.{' '}
-            <button className="link" onClick={() => location.reload()}>
-              Load them now
-            </button>{' '}
-            <button className="link" onClick={() => setLaterCloud(true)}>
-              Later
-            </button>
-          </div>
-        )}
+            </div>
+          )}
+        </Bars>
         <section hidden={module !== 'home'} className="module">
           <ErrorBoundary name="Home">
-            <Home shell={shell} />
+            <Home shell={shell} active={module === 'home'} />
           </ErrorBoundary>
         </section>
         {open('database') && (
@@ -1767,6 +1850,13 @@ export default function App() {
         <section hidden={module !== 'correspondence'} className="module">
           <ErrorBoundary name="Correspondence">
             <Correspondence shell={shell} active={module === 'correspondence'} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('people') && (
+        <section hidden={module !== 'people'} className="module">
+          <ErrorBoundary name="Friends">
+            <People shell={shell} active={module === 'people'} />
           </ErrorBoundary>
         </section>
         )}

@@ -11,6 +11,7 @@ export function runTarget(shell: Shell, target: Target, section: SectionId): voi
   else if (target.action === 'copyFen') void shell.copyPosition();
   else if (target.action === 'copyPgn') void shell.copyGame();
   else if (target.action === 'paste') void shell.pasteFromClipboard(section);
+  else if (target.action === 'share') shell.share();
   else if (target.action === 'savePgn') void shell.saveGame();
   else if (target.action === 'saveToDatabase') void shell.saveToDatabase();
   else if (target.action === 'saveAsNewGame') void shell.saveToDatabase(true);

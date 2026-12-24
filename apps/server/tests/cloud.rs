@@ -676,3 +676,35 @@ fn who_had_files_before_invitations_keeps_them() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn shared_games_stop_with_the_months_traffic_but_not_for_people_with_an_account() {
+    let line = br#"{"moves":["e4","e7e5"]}"#;
+    let s = start("show", |_, _| ()).await;
+    let got = s.ask("POST", "/api/line", "", line).await;
+    assert_eq!(
+        (got.status, &got.json()["moves"][1]["san"]),
+        (200, &json!("e5"))
+    );
+    assert_eq!(
+        s.ask("GET", "/api/games/nothere1", "", b"").await.status,
+        404
+    );
+    assert_eq!(
+        s.ask("GET", "/games/nothere1.pgn", "", b"").await.status,
+        404
+    );
+
+    let s = start("show-full", |c, _| c.monthly_download = 0).await;
+    assert_eq!(s.ask("POST", "/api/line", "", line).await.status, 503);
+    assert_eq!(
+        s.ask("GET", "/api/games/nothere1", "", b"").await.status,
+        503
+    );
+    let mut new = keys("long enough");
+    new["name"] = json!("Ann");
+    let body = serde_json::to_vec(&new).unwrap();
+    let got = s.ask("POST", "/api/account/register", "", &body).await;
+    let token = got.json()["token"].as_str().unwrap().to_owned();
+    assert_eq!(s.ask("POST", "/api/line", &token, line).await.status, 200);
+}

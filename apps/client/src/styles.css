@@ -679,7 +679,7 @@ button:focus-visible {
 
 .workspace {
   --side: clamp(320px, 30vw, 430px);
-  --board: min(calc(100vh - var(--top-h) - 200px), calc(100vw - var(--nav-w) - var(--side) - 110px));
+  --board: min(calc(100vh - var(--top-h) - var(--bars, 0px) - 200px), calc(100vw - var(--nav-w) - var(--side) - 110px));
   display: grid;
   grid-template-columns: auto minmax(0, var(--side));
   justify-content: center;
@@ -1842,13 +1842,13 @@ tbody tr:hover td {
    it inside a calc() the board would have no size at all there. */
 :root,
 .app {
-  --vh: calc(100vh - var(--top-h));
+  --vh: calc(100vh - var(--top-h) - var(--bars, 0px));
 }
 
 @supports (height: 100dvh) {
   :root,
   .app {
-    --vh: calc(100dvh - var(--top-h));
+    --vh: calc(100dvh - var(--top-h) - var(--bars, 0px));
   }
 }
 
@@ -1857,7 +1857,7 @@ tbody tr:hover td {
   --aside: 250px;
   --gap: 18px;
   --board: min(
-    calc(100vh - var(--top-h) - 40px - var(--safe-top) - var(--safe-bottom)),
+    calc(100vh - var(--top-h) - var(--bars, 0px) - 40px - var(--safe-top) - var(--safe-bottom)),
     calc(100vw - var(--nav-w) - var(--aside) - var(--table) - 2 * var(--gap) - 40px - var(--safe-left) - var(--safe-right))
   );
   display: grid;
@@ -2306,7 +2306,7 @@ tbody tr:hover td {
   .game {
     --table: 280px;
     --board: min(
-      calc(100vh - var(--top-h) - 40px - var(--safe-top) - var(--safe-bottom)),
+      calc(100vh - var(--top-h) - var(--bars, 0px) - 40px - var(--safe-top) - var(--safe-bottom)),
       calc(100vw - var(--nav-w) - var(--table) - var(--gap) - 40px - var(--safe-left) - var(--safe-right))
     );
     grid-template-columns: var(--board) var(--table);
@@ -6386,7 +6386,7 @@ a.button {
 /* Puzzles */
 @media (min-width: 761px) {
   .workspace.tactics-workspace {
-    --board: min(calc(100vh - var(--top-h) - 110px), calc(100vw - var(--nav-w) - var(--side) - 110px));
+    --board: min(calc(100vh - var(--top-h) - var(--bars, 0px) - 110px), calc(100vw - var(--nav-w) - var(--side) - 110px));
   }
 }
 /* In a low window the panels scroll; they never squeeze into each other. */
@@ -7289,3 +7289,66 @@ p:has(> .button) { margin-bottom: 8px; }
 .sound-settings { display: grid; gap: 10px; min-width: 0; }
 .sound-volume { display: flex; align-items: center; gap: 12px; }
 .sound-volume input { flex: 1; min-width: 0; accent-color: var(--text); }
+
+/* Sharing a game, and the page a link opens for people without an account */
+.share-link-window .share-link { width: 100%; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.share-link-window .segmented { margin: 4px 0; }
+.share-link-window .panel-actions { margin-top: 12px; }
+.shared-page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); padding-bottom: var(--safe-bottom); --top-h: 64px; }
+.shared-bar { display: flex; align-items: center; gap: 10px; padding: calc(12px + var(--safe-top)) 20px 12px; border-bottom: 1px solid var(--border); }
+.shared-bar .button { margin-left: auto; }
+.shared-page .tag { justify-self: start; align-self: flex-start; }
+.shared-wait { padding: 48px 20px; text-align: center; color: var(--text-2); }
+
+/* Friends and profiles */
+.people-grid { grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); }
+.person { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 4px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.person > span:not(.here-dot):not(.small) { display: grid; min-width: 0; }
+.person strong { overflow-wrap: anywhere; }
+.person:hover strong { text-decoration: underline; }
+.here-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--text-2); }
+.here-dot.on { background: var(--success); border-color: var(--success); }
+.here-dot.playing { background: var(--art); border-color: var(--art); }
+.people-profile .profile-head h2 { margin: 0; font-size: 26px; overflow-wrap: anywhere; }
+.people-back { display: none; }
+.sure { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 12px; background: var(--surface-2); }
+.switch-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.switch-line > span { display: grid; }
+.score-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.score-tiles > div { display: grid; gap: 2px; }
+.score-tiles strong { font-size: 26px; font-weight: 550; letter-spacing: -0.02em; }
+.went-key { display: inline-block; flex: none; width: 10px; height: 10px; }
+.went-bar { display: flex; gap: 2px; height: 12px; }
+.went-bar span { min-width: 3px; }
+.went-bar .won, .went-key.won { background: var(--text); }
+.went-bar .drawn, .went-key.drawn { background: color-mix(in srgb, var(--text) 42%, var(--surface)); }
+.went-bar .lost, .went-key.lost { background: var(--art); }
+.went-table { width: 100%; min-width: 0; }
+.went-table :is(th, td):not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.ends .plain-list { margin: 6px 0 0; }
+.ends .plain-list li { display: flex; justify-content: space-between; gap: 12px; }
+button.rating-chip { border: 1px solid transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+button.rating-chip.active { border-color: var(--text); }
+.rating-line { margin: 0; }
+.rating-line svg { display: block; width: 100%; max-width: 760px; height: auto; touch-action: pan-y; }
+.rating-grid { stroke: var(--border); }
+.rating-cross { stroke: var(--text-2); }
+.rating-dot { fill: var(--art); stroke: var(--surface); stroke-width: 2; }
+.friends-card { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; margin-top: 16px; padding: 18px 28px; border: 1px solid var(--border); background: var(--surface-2); }
+.friends-card-main { display: flex; align-items: center; gap: 16px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.friends-card-main > span { display: grid; gap: 2px; }
+.friends-card-main strong { font-size: 18px; font-weight: 550; }
+.friends-here { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.friend-here { display: flex; align-items: center; gap: 10px; }
+.launcher .friends-card { margin: 0 0 18px; padding: 16px; }
+
+@media (max-width: 900px) {
+  .people-grid { grid-template-columns: minmax(0, 1fr); }
+  .people-back { display: inline-flex; align-self: flex-start; }
+  /* One at a time: the list, or somebody's profile. */
+  .people.one .people-list, .people.one > .page-head { display: none; }
+}
+@media (max-width: 480px) {
+  .score-tiles strong { font-size: 21px; }
+  .shared-bar .muted { display: none; }
+}

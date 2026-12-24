@@ -13,6 +13,7 @@ export type ShellAction =
   | 'copyPgn'
   | 'paste'
   | 'savePgn'
+  | 'share'
   | 'saveToDatabase'
   | 'saveAsNewGame'
   | 'playHere'
@@ -84,6 +85,7 @@ const SAVE: RibbonItem = {
   ],
 };
 const PASTE = sm(act('Paste', 'paste', 'Open a FEN or a PGN from the clipboard (also Cmd/Ctrl+V)', 'paste'));
+const SHARE = sm(act('Share', 'link', 'Make a link to the game or the position, for anyone', 'share'));
 const FLIP = act('Flip board', 'board', 'See the board from the other side (F)', 'flip');
 const STYLE = act('Board style', 'palette', 'The colours of the board, and the pieces', 'boardStyle');
 
@@ -111,19 +113,21 @@ function groupsOf(module: ModuleId, section: SectionId | null, now: Now): Ribbon
       return [];
 
     case 'newgame':
-      return [MY_GAMES, WATCH, ENGINES];
+      return [group('People', page('people')), MY_GAMES, WATCH, ENGINES];
     case 'play':
       // Before a game there is nothing to turn, copy or save: these would
       // take the game of another board.
-      return now.games.play ? [group('Game', act('New game', 'swords', 'Choose the strength, colour and clock of another game', 'newComputerGame')), GAME_BOARD, group('This game', page('review'), COPY, SAVE)] : [BOARD];
+      return now.games.play ? [group('Game', act('New game', 'swords', 'Choose the strength, colour and clock of another game', 'newComputerGame')), GAME_BOARD, group('This game', page('review'), COPY, SAVE, SHARE)] : [BOARD];
     case 'lichess':
       return now.games.lichess ? [GAME_BOARD] : [group('My games', MY_GAMES.items[1])];
     case 'online':
-      return now.games.online ? [GAME_BOARD] : [group('My games', MY_GAMES.items[0])];
+      return now.games.online ? [GAME_BOARD] : [group('People', page('people')), group('My games', MY_GAMES.items[0])];
     case 'correspondence':
-      return now.games.correspondence ? [GAME_BOARD] : [group('My games', MY_GAMES.items[0])];
+      return now.games.correspondence ? [GAME_BOARD] : [group('People', page('people')), group('My games', MY_GAMES.items[0])];
     case 'broadcasts':
       return [WATCH];
+    case 'people':
+      return [group('Play', page('online'), page('correspondence'))];
     case 'match':
       return [WATCH, ENGINES, BOARD];
     case 'engines':
@@ -132,14 +136,14 @@ function groupsOf(module: ModuleId, section: SectionId | null, now: Now): Ribbon
     case 'analysis':
       return [
         group('Board', act('Annotate', 'pen', 'Add symbols, comments and drawings to the game', 'annotate')),
-        group('Game', PASTE, COPY, SAVE),
+        group('Game', PASTE, COPY, SAVE, SHARE),
         REVIEW,
         group('Position', act('Play from here', 'swords', 'Play against the engine from this position', 'playHere'), ...POSITION.items),
         ENGINES,
       ];
     case 'review':
     case 'print':
-      return [group('Board', page('analysis')), REVIEW, group('Game', COPY, SAVE)];
+      return [group('Board', page('analysis')), REVIEW, group('Game', COPY, SAVE, SHARE)];
     case 'deep':
     case 'cloud':
     case 'tablebases':

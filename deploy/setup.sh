@@ -13,6 +13,8 @@
 #   - a daily copy of the database, the last seven kept
 #   - the account `knights-deploy`, whose key can do one thing: hand over a
 #     new build of the server (see 4knights-install below)
+#   - updates that spoil nobody's game: everybody is told an hour before (see
+#     4knights-apply below)
 # The server program itself arrives with the first deployment.
 set -eu
 
@@ -46,6 +48,7 @@ apt-get install -qy caddy sqlite3 curl sudo
 id fourknights >/dev/null 2>&1 || useradd --system --home-dir /var/lib/4knights --no-create-home --shell /usr/sbin/nologin fourknights
 install -d -m 755 /opt/4knights
 
+had="$(cat /etc/systemd/system/4knights.service 2>/dev/null || true)"
 cat > /etc/systemd/system/4knights.service <<'UNIT'
 [Unit]
 Description=4Knights server
@@ -125,51 +128,126 @@ chmod 755 /usr/local/sbin/4knights-backup
 # --- Installing a new build ---
 cat > /usr/local/sbin/4knights-install <<'SCRIPT'
 #!/bin/sh
-# Installs the server program from a .tar.gz on standard input, which holds
-# sq-server-x86_64 and sq-server-aarch64. Goes back to the program before it
-# when the new one does not answer.
+# Takes the server program from a .tar.gz on standard input, which holds
+# sq-server-x86_64 and sq-server-aarch64, and lets 4knights-apply put it in
+# place: in an hour, announced to everybody, or at once when nobody is
+# connected or no server runs that could announce it.
 set -eu
 dir=/opt/4knights
-healthy() {
-  i=0
-  while [ $i -lt 20 ]; do
-    [ "$(curl -fsS -m 2 http://127.0.0.1:8165/health 2>/dev/null)" = ok ] && return 0
-    i=$((i + 1))
-    sleep 1
-  done
-  return 1
-}
+server() { runuser -u fourknights -- "$dir/sq-server" --db /var/lib/4knights/online.sqlite "$@"; }
 exec 9> /run/4knights-install.lock
-flock -n 9 || { echo "Another installation is running." >&2; exit 1; }
+flock -w 300 9 || { echo "Another installation is running." >&2; exit 1; }
 trap 'rm -f "$dir/sq-server.new"' EXIT
 # Only the one file, to a fixed place: an archive cannot write anywhere else.
 head -c 209715200 | tar -xzO "sq-server-$(uname -m)" > "$dir/sq-server.new"
 chmod 755 "$dir/sq-server.new"
 # Tried as the service's own account, never as root.
 runuser -u fourknights -- "$dir/sq-server.new" --help > /dev/null || { echo "The new program does not run on this server." >&2; exit 1; }
-if [ -e "$dir/sq-server" ] && cmp -s "$dir/sq-server" "$dir/sq-server.new" && healthy; then
+answers=no
+[ "$(curl -fsS -m 5 http://127.0.0.1:8165/health 2>/dev/null)" != ok ] || answers=yes
+if [ $answers = yes ] && [ -e "$dir/sq-server" ] && cmp -s "$dir/sq-server" "$dir/sq-server.new"; then
   echo "This version is already running."
   exit 0
 fi
-[ ! -e "$dir/sq-server" ] || cp -p "$dir/sq-server" "$dir/sq-server.previous"
-mv "$dir/sq-server.new" "$dir/sq-server"
-systemctl restart 4knights.service || true
-if healthy; then
-  echo "The new version is running."
+if [ $answers = yes ] && server --help | grep -q restart-in; then
+  # One that waits already is replaced by this newer one, and its hour stays.
+  mv "$dir/sq-server.new" "$dir/sq-server.next"
+  server restart-in 60 --if-empty --keep-sooner || { rm -f "$dir/sq-server.next"; exit 1; }
+  systemctl start --no-block 4knights-apply.service
+  echo "The new version goes in then. To do it now: 4knights restart-in 0. To call it off: 4knights restart-off."
   exit 0
 fi
-echo "The new version did not answer." >&2
-journalctl -u 4knights.service -n 20 --no-pager >&2 || true
-if [ -e "$dir/sq-server.previous" ]; then
-  mv "$dir/sq-server.previous" "$dir/sq-server"
-  systemctl restart 4knights.service || true
-  if healthy; then echo "Went back to the version before it." >&2; else echo "The version before it does not answer either." >&2; fi
-fi
-exit 1
+mv "$dir/sq-server.new" "$dir/sq-server.next"
+flock -u 9
+exec /usr/local/sbin/4knights-apply now
 SCRIPT
 chmod 755 /usr/local/sbin/4knights-install
 
-# --- For whoever runs the server: 4knights owner NAME, 4knights invite, … ---
+cat > /usr/local/sbin/4knights-apply <<'SCRIPT'
+#!/bin/sh
+# Puts the program that 4knights-install left as sq-server.next in place, once
+# the running server has ended its games ("now": without waiting for that).
+# Accounts, settings, games and files are not touched, and the database is
+# copied first. Goes back to the program before it when the new one does not
+# answer. Restarts the machine when Ubuntu's own updates wait for that.
+set -eu
+dir=/opt/4knights
+db=/var/lib/4knights/online.sqlite
+as() { runuser -u fourknights -- "$@"; }
+healthy() {
+  i=0
+  while [ $i -lt 30 ]; do
+    [ "$(curl -fsS -m 2 http://127.0.0.1:8165/health 2>/dev/null)" = ok ] && return 0
+    i=$((i + 1))
+    sleep 1
+  done
+  return 1
+}
+apply() {
+  systemctl stop 4knights.service
+  if [ -e "$db" ]; then
+    as rm -f "$db.new-copy"
+    if ! { as sh -c 'umask 077; exec sqlite3 "$1" ".timeout 10000" ".backup '"'"'$1.new-copy'"'"'"' sh "$db" && as mv "$db.new-copy" "$db.before-update"; }; then
+      echo "The database could not be copied, so nothing was changed." >&2
+      rm -f "$dir/sq-server.next"
+      systemctl start 4knights.service
+      return 1
+    fi
+  fi
+  [ ! -e "$dir/sq-server" ] || cp -p "$dir/sq-server" "$dir/sq-server.previous"
+  mv "$dir/sq-server.next" "$dir/sq-server"
+  systemctl start 4knights.service || true
+  if healthy; then
+    echo "The new version is running."
+    return 0
+  fi
+  echo "The new version did not answer." >&2
+  journalctl -u 4knights.service -n 20 --no-pager >&2 || true
+  if [ -e "$dir/sq-server.previous" ]; then
+    systemctl stop 4knights.service || true
+    mv "$dir/sq-server.previous" "$dir/sq-server"
+    systemctl start 4knights.service || true
+    if healthy; then echo "Went back to the version before it." >&2; else echo "The version before it does not answer either." >&2; fi
+  fi
+  return 1
+}
+now="${1:-}"
+exec 9> /run/4knights-install.lock
+# Again when yet another build came in meanwhile.
+while [ -e "$dir/sq-server.next" ]; do
+  if [ "$now" != now ] && ! as "$dir/sq-server" --db "$db" restart-wait; then
+    rm -f "$dir/sq-server.next"
+    exit 0
+  fi
+  now=""
+  flock 9
+  apply
+  flock -u 9
+done
+if [ -e /var/run/reboot-required ]; then
+  echo "Restarting the machine for Ubuntu's updates."
+  systemctl reboot
+fi
+SCRIPT
+chmod 755 /usr/local/sbin/4knights-apply
+cat > /etc/systemd/system/4knights-apply.service <<'UNIT'
+[Unit]
+Description=Install the new 4Knights server when its games are over
+# Also after a restart of the machine in the hour before.
+After=4knights.service
+ConditionPathExists=/opt/4knights/sq-server.next
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/4knights-apply
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# --- For whoever runs the server: 4knights owner NAME, 4knights invite,
+# 4knights restart-in 30, … ---
 cat > /usr/local/bin/4knights <<'SCRIPT'
 #!/bin/sh
 # Written by deploy/setup.sh.
@@ -224,8 +302,11 @@ else
 fi
 
 systemctl daemon-reload
-systemctl enable -q 4knights.service caddy
+systemctl enable -q 4knights.service 4knights-apply.service caddy
 systemctl enable -q --now 4knights-backup.timer
 systemctl restart caddy
-[ ! -e /opt/4knights/sq-server ] || systemctl restart 4knights.service
+# A server that runs as it should is left alone, and so are the games on it.
+if [ -e /opt/4knights/sq-server ]; then
+  if [ "$had" = "$(cat /etc/systemd/system/4knights.service)" ]; then systemctl start 4knights.service; else systemctl restart 4knights.service; fi
+fi
 echo "Ready. The server program is $([ -e /opt/4knights/sq-server ] && echo installed || echo 'not here yet: run the Deploy server workflow')."

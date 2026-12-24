@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sq_rules::Position;
 
-use crate::accounts::{Answer, Refused};
+use crate::accounts::{Answer, Refused, signed_in};
 use crate::hub::Hub;
 use crate::mail::No;
 use crate::protocol::TimeControl;
@@ -55,7 +55,20 @@ struct Line {
     moves: Vec<String>,
 }
 
-async fn line(Json(a): Json<Line>) -> Answer {
+/// Nobody needs an account for these, so they stop when the month's traffic
+/// is used up, but for people with one; games being played go on.
+fn may_show(hub: &Hub, headers: &HeaderMap) -> Result<(), Refused> {
+    if hub.traffic_used_up() && signed_in(hub, headers).is_err() {
+        return Err(Refused::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The server has sent all it may this month. Sign in to see this in the app.",
+        ));
+    }
+    Ok(())
+}
+
+async fn line(State(hub): State<Arc<Hub>>, headers: HeaderMap, Json(a): Json<Line>) -> Answer {
+    may_show(&hub, &headers)?;
     let bad = |text| Refused::new(StatusCode::BAD_REQUEST, text);
     if a.moves.len() > MOST {
         return Err(bad("That game is too long to show."));
@@ -103,7 +116,8 @@ impl Store {
     }
 }
 
-async fn game(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Answer {
+async fn game(State(hub): State<Arc<Hub>>, headers: HeaderMap, Path(id): Path<String>) -> Answer {
+    may_show(&hub, &headers)?;
     // From memory while it is played, and for a while after.
     if let Some(g) = hub.game_state(&id) {
         let moves: Vec<Value> = (0..g.moves.len())

@@ -131,7 +131,7 @@ const HEAD = 5;
 const canSqueeze = () => typeof CompressionStream !== 'undefined';
 
 /** `most` stops what would become larger than that: a small file can be made to unpack to any size. */
-async function through(bytes: Bytes, by: CompressionStream | DecompressionStream, most = Infinity): Promise<Bytes> {
+export async function through(bytes: Bytes, by: CompressionStream | DecompressionStream, most = Infinity): Promise<Bytes> {
   const reader = new Blob([bytes]).stream().pipeThrough(by as unknown as ReadableWritablePair<Uint8Array, Uint8Array>).getReader();
   const parts: Uint8Array[] = [];
   let size = 0;

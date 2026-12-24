@@ -17,6 +17,7 @@ import { myServer, sessionEnded, useAccount } from '../shell/cloud/account';
 import { CloudError } from '../shell/cloud/server';
 import { every } from '../shell/every';
 import { daysLabel, Mail, MAIL_DAYS, sorted, timeLeft, type MailGame, type MailGameFull, type MailList, type MailOffer, type MailSide } from '../shell/mail';
+import { mailAsk, useAsked } from '../shell/onlineAsk';
 import { setMailWaiting } from '../shell/mailWatch';
 import { useFlip } from '../shell/useFlip';
 import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
@@ -34,6 +35,12 @@ export function Correspondence({ shell, active }: { shell: Shell; active: boolea
   useEffect(() => setOpen(null), [me]);
   const { setGameOn } = shell;
   useEffect(() => setGameOn('correspondence', !!open), [open, setGameOn]);
+
+  // Somebody to play against, chosen on another screen: the list has the form for it.
+  const wanted = useAsked(mailAsk);
+  useEffect(() => {
+    if (wanted) setOpen(null);
+  }, [wanted]);
 
   /** Runs a request, and says what went wrong. */
   const ask = useCallback(
@@ -87,6 +94,14 @@ function Games({ shell, active, ask, onOpen }: { shell: Shell; active: boolean; 
   const [days, setDays] = useState(3);
   const [color, setColor] = useState<MailOffer['color']>('random');
   const [name, setName] = useState('');
+  const nameField = useRef<HTMLInputElement>(null);
+  const wanted = useAsked(mailAsk);
+  useEffect(() => {
+    if (!wanted) return;
+    mailAsk.take();
+    setName(wanted);
+    window.setTimeout(() => nameField.current?.focus(), 50);
+  }, [wanted]);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
 
@@ -202,7 +217,7 @@ function Games({ shell, active, ask, onOpen }: { shell: Shell; active: boolean; 
                 if (name.trim()) void offer(name.trim());
               }}
             >
-              <input value={name} placeholder="Player name" aria-label="Player to ask" autoCapitalize="off" autoCorrect="off" spellCheck={false} maxLength={20} onChange={(e) => setName(e.target.value)} />
+              <input ref={nameField} value={name} placeholder="Player name" aria-label="Player to ask" autoCapitalize="off" autoCorrect="off" spellCheck={false} maxLength={20} onChange={(e) => setName(e.target.value)} />
               <button className="button" type="submit" disabled={busy || !list || !name.trim()}>
                 Ask
               </button>

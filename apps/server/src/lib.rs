@@ -87,7 +87,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok\n" }))
         .route("/ws", get(upgrade))
-        .route("/games/{id}", get(game_pgn))
+        .merge(Router::new().route("/games/{id}", get(game_pgn)).layer(
+            axum::middleware::from_fn_with_state(Arc::clone(&hub), accounts::guard),
+        ))
         .merge(accounts::router(Arc::clone(&hub)))
         .fallback(get(website::serve))
         .with_state(hub)

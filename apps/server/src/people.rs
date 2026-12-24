@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounts::{Answer, Refused, session};
-use crate::hub::{self, Hub};
+use crate::hub::{self, Hub, Presence};
 use crate::mail::{Done, No, conflict};
 use crate::protocol::Category;
 use crate::store::{Store, UserId, reason_code, unix_now};
@@ -372,9 +372,9 @@ async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
         let seen = hub.presence(&ids);
         list.into_iter()
             .zip(seen)
-            .map(|(p, (online, game))| {
-                let shown = !p.hidden;
-                json!({ "name": p.name, "online": online && shown, "game": game.filter(|_| shown) })
+            .map(|(p, seen)| {
+                let seen = if p.hidden { Presence::default() } else { seen };
+                json!({ "name": p.name, "here": seen.here, "ready": seen.ready, "game": seen.game })
             })
             .collect()
     };
@@ -424,11 +424,16 @@ async fn profile(State(hub): State<Arc<Hub>>, headers: HeaderMap, Json(a): Json<
         })
     };
     let shown = id == me.user || !(store.is_hidden(id)? || store.blocked_between(id, me.user)?);
-    let (online, game) = hub.presence(&[id]).pop().unwrap_or_default();
+    let seen = hub
+        .presence(&[id])
+        .pop()
+        .filter(|_| shown)
+        .unwrap_or_default();
     out["name"] = name.into();
     out["you"] = (id == me.user).into();
-    out["online"] = (online && shown).into();
-    out["game"] = game.filter(|_| shown).into();
+    out["here"] = seen.here.into();
+    out["ready"] = seen.ready.into();
+    out["game"] = seen.game.into();
     out["ratings"] = json!(hub.ratings_of(id));
     out["games"] = json!(store.recent_games(id, GAMES).map_err(hub::internal)?);
     out["relation"] = relation;

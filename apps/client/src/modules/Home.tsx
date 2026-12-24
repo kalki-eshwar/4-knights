@@ -8,6 +8,7 @@ import { RIcon, SectionMark, type TileKey } from '../components/Art';
 import { TAGLINE } from '../logo';
 import { SECTIONS } from '../shell/sections';
 import { usePhone } from '../shell/usePhone';
+import { FriendsCard } from './People';
 
 function DatabaseLine({ shell }: { shell: Shell }) {
   const { db } = shell;
@@ -42,7 +43,7 @@ interface Tile {
   open: () => void;
 }
 
-export function Home({ shell }: { shell: Shell }) {
+export function Home({ shell, active }: { shell: Shell; active: boolean }) {
   const phone = usePhone();
   const { info } = shell;
   const tiles: Tile[] = [
@@ -64,6 +65,7 @@ export function Home({ shell }: { shell: Shell }) {
             </button>
           ))}
         </div>
+        <FriendsCard shell={shell} active={active} />
         <div className="home-db">
           <DatabaseLine shell={shell} />
         </div>
@@ -100,6 +102,7 @@ export function Home({ shell }: { shell: Shell }) {
           </article>
         ))}
       </div>
+      <FriendsCard shell={shell} active={active} />
     </div>
   );
 }

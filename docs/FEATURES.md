@@ -105,6 +105,8 @@ Please correct this page when something here is wrong or gets built.
 | Cloud databases, shared between devices | Yes | With an account and, for now, an invitation; 10 GB for each person: databases, notes, repertoire, progress and settings, encrypted on your device |
 | In a browser | Yes | The same app on the website, with an account. Stockfish runs there too, in a smaller build with one thread; the installed apps have the full one |
 | Sharing a database with other people | Yes | A link to an encrypted copy; you can send the games again or end it. Others get a copy of their own: nobody edits yours. Up to about 100 MB of games as text. Sharing takes an invitation, opening does not |
+| Friends and profiles | Yes | See who is online, watch or challenge them, follow players; everybody's results, ratings and latest games. Needs a free account |
+| Sharing a game, a position or a live game | Yes | A link that opens in the app, or in any browser without an account |
 | Correspondence chess | Yes | Days for each move, on the 4Knights server, with a free account. Not rated; no e-mail when it is your turn |
 | Electronic boards (DGT and others) | **No** | |
 | Languages other than English | **No** | |

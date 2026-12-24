@@ -437,6 +437,15 @@ deployment.
 **Correspondence games** are requests under `/api/mail` (`apps/server/src/mail.rs`), apart from live play. Nothing runs on
 the server while nobody asks: a game whose time is up ends when one of its players looks at it.
 
+**Friends and profiles** are requests under `/api/people` (`apps/server/src/people.rs`). Names go in the body of a
+request, never in its address. A profile is counted from the finished games, so there is nothing to keep in step.
+
+**Links** (`apps/client/src/shell/links.ts`): `#game=` and `#position=` hold what they are about, `#online=<id>` a game on
+the server and `#broadcast=<tournament>.<round>.<game>` one of Lichess's. Somebody without an account gets
+`src/web/SharedView.tsx`, which has no chess rules: it asks `GET /api/games/<id>` and `POST /api/line`
+(`apps/server/src/show.rs`). These stop when the month's traffic is used up, and count towards what one address may
+fetch in a day.
+
 **Limits** (`sq-server --help`): 10 GB for each person, 30 GB for everybody together, 6 GB of the disk always left free,
 4 TB sent in a month, all of it counted: files, the website and online play. Beyond them uploads, downloads and the website are refused (games go on); nothing grows by itself. From 70 % on, the log
 and `/api/status` say so.
@@ -500,7 +509,12 @@ cargo run --release -p sq-server -- --bind 0.0.0.0 --port 8165  # accept other m
   challenges of players no longer online, so memory goes back down after
   a busy spell.
 - Ctrl-C or SIGTERM (systemd, Docker) stops the server after the pending
-  saves are written. Games still being played are not kept.
+  saves are written. Games still being played end without a result, and no
+  rating changes.
+- `sq-server restart-in <minutes>` announces a restart: the running server
+  finds it in the database, tells every client (`restart`, and `restart_in` in
+  `GET /api/server`), starts no game that could not be finished, and ends the
+  rest at the hour. `restart-wait` returns when that is done (`src/restart.rs`).
 - `GET /games/<id>` returns a game's PGN; `GET /health` answers `ok`.
 
 **Protocol.** JSON text messages over the WebSocket at `/ws`, each with a

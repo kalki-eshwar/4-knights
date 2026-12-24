@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { restartHeard, restartNow, welcomed } from '../shell/restart';
 import { useFlip } from '../shell/useFlip';
 import type { Shell } from '../App';
 import { call } from '../api';
@@ -52,6 +53,10 @@ import {
   type UserInfo,
 } from '../online';
 import { changedLobby } from '../shell/lobby';
+import { gameLink, onlineLink } from '../shell/links';
+import { lineOfOnlineGame } from '../shell/onlineGame';
+import { onlineAsk, useAsked } from '../shell/onlineAsk';
+import { buildPgn } from '../shell/pgn';
 import { serverToUse } from '../shell/server';
 import type { Color, MoveJson, PlayResult, PositionJson } from '../types';
 
@@ -232,6 +237,12 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       const g = gameRef.current;
       const now = performance.now();
       switch (m.t) {
+        case 'welcome':
+          welcomed();
+          break;
+        case 'restart':
+          restartHeard(m.in_seconds);
+          break;
         case 'session':
           // Someone else now: what was announced to the last one is news.
           if (knownFor.current !== m.user.name) {
@@ -360,7 +371,8 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
               ...g,
               status: 'ended',
               result: m.result,
-              reason: m.reason,
+              // Ended by the server, which says so itself.
+              reason: m.result === '*' && restartNow() ? 'restart' : m.reason,
               clock: m.clock,
               clockAt: now,
               ratings: m.ratings,
@@ -465,6 +477,31 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
     storageSet('sq.online.auto', true);
     connRef.current?.open(url);
   }
+
+  // What another screen asked for: watching a game, or challenging somebody.
+  const asked = useAsked(onlineAsk);
+  const nameField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!asked) return;
+    if (status.state === 'offline' && !status.retryIn) return connect(server);
+    if (status.state !== 'online') return;
+    const g = gameRef.current;
+    if (g?.you && g.status === 'started') {
+      onlineAsk.take();
+      shell.notify('Finish your game first.');
+    } else if ('watch' in asked) {
+      onlineAsk.take();
+      send({ t: 'watch', game: asked.watch });
+    } else if (user) {
+      onlineAsk.take();
+      setGame(null);
+      setChallengeName(asked.challenge);
+      window.setTimeout(() => {
+        nameField.current?.scrollIntoView({ block: 'center' });
+        nameField.current?.focus();
+      }, 50);
+    }
+  }, [asked, status, user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function disconnect() {
     storageSet('sq.online.auto', false);
@@ -615,7 +652,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
         ? Math.max(0, Math.ceil((game.firstMoveDeadline - performance.now()) / 1000))
         : null;
     // The final position tells who ran out of time in a draw on time.
-    const ending = game.status === 'ended' ? endingFromServer(game.result, game.reason, game.fen) : null;
+    const ending = game.status === 'ended' && game.reason !== 'restart' ? endingFromServer(game.result, game.reason, game.fen) : null;
     const goTo = (ply: number) => {
       const p = Math.max(0, Math.min(total, ply));
       setViewPly(p === total ? null : p);
@@ -651,6 +688,22 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
       label: 'Board style',
       icon: 'palette',
       onClick: shell.openBoardSettings,
+    };
+    const share: GameAction = {
+      id: 'share',
+      label: 'Share',
+      icon: 'link',
+      onClick: () => {
+        const site = serviceOf(server);
+        const kept = game.status === 'started' || game.result !== '*';
+        const line = lineOfOnlineGame({ ...game, ended: null });
+        shell.shareLink(`${game.white.name} – ${game.black.name}`, [
+          kept
+            ? { id: 'online', label: 'The game', about: game.status === 'started' ? 'Whoever opens the link can watch the game, and look at it when it is over.' : 'Whoever opens the link can play through the game.', make: async () => ({ link: onlineLink(site, game.id) }) }
+            : // The server keeps no aborted games: the moves go into the link.
+              { id: 'game', label: 'The game', about: 'Whoever opens the link can play through the moves.', make: () => { const pgn = buildPgn(line); return gameLink(site, pgn, pgn, null); } },
+        ]);
+      },
     };
     const backToLobby: GameAction = {
       id: 'lobby',
@@ -712,6 +765,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
             choices: [{ label: 'Yes, resign', danger: true, onPick: () => send({ t: 'resign', game: game.id }) }],
           },
         },
+        share,
         boardStyle,
       );
     } else if (game.status === 'started') {
@@ -725,6 +779,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
             setGame(null);
           },
         },
+        share,
         boardStyle,
       ];
     } else {
@@ -753,7 +808,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
           },
         });
       }
-      actions.push(analyse, backToLobby, boardStyle);
+      actions.push(analyse, backToLobby, share, boardStyle);
     }
 
     const status = (
@@ -761,7 +816,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
         {game.status === 'ended' ? (
           <div className="game-result" role="status">
             <strong>{game.result ?? '*'}</strong>
-            <span>{ending ? endingText(ending, { w: game.white.name, b: game.black.name }) : 'Game over'}</span>
+            <span>{game.reason === 'restart' ? 'The server restarts for an update, so the game ended without a result. No rating changes.' : ending ? endingText(ending, { w: game.white.name, b: game.black.name }) : 'Game over'}</span>
             {game.ratings && game.you && (
               <span className="muted small">
                 Your {CATEGORY_NAME[categoryOf(game.time)].toLowerCase()} rating is now{' '}
@@ -1157,6 +1212,7 @@ export function Online({ shell, active }: { shell: Shell; active: boolean }) {
                 }}
               >
                 <input
+                  ref={nameField}
                   value={challengeName}
                   placeholder="Player name"
                   aria-label="Player to challenge"
