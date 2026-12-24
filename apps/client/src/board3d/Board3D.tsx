@@ -102,6 +102,10 @@ document.addEventListener('visibilitychange', () => {
 function Scene({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, handle, rival, check }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [part, setPart] = useState(0);
+  const [ready, setReady] = useState(false);
+  const { place, men, rays, coords, theme } = prefs;
+  const t = BOARD_THEMES.find((x) => x.id === theme) ?? BOARD_THEMES[0];
+  const look = { place, men, rays, coords, light: t.light, dark: t.dark };
 
   useLayoutEffect(() => {
     let v: View3D;
@@ -113,43 +117,48 @@ function Scene({ pieces, orientation, tints, dots, arrows, hidden, prefs, size, 
       return;
     }
     host.current!.append(canvas!);
-    handle.current = v;
     progress = setPart;
+    let here = true;
+    // Until then the effects below have nothing to talk to.
+    void v.prepare(look).then((ok) => {
+      if (!ok || !here) return;
+      handle.current = v;
+      setReady(true);
+    });
     return () => {
+      here = false;
       handle.current = null;
       progress = null;
       // The next board may want it in a moment; if none does, the memory is given back.
       ending = window.setTimeout(drop, 20_000);
     };
-  }, [handle]);
+  }, [handle]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { place, men, rays, coords, theme } = prefs;
   useEffect(() => {
-    const t = BOARD_THEMES.find((x) => x.id === theme) ?? BOARD_THEMES[0];
-    handle.current?.setLook({ place, men, rays, coords, light: t.light, dark: t.dark });
-  }, [handle, place, men, rays, coords, theme]);
-  useEffect(() => handle.current?.resize(size), [handle, size]);
-  useEffect(() => handle.current?.setSide(orientation), [handle, orientation]);
+    handle.current?.setLook(look);
+  }, [handle, ready, place, men, rays, coords, theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => handle.current?.resize(size), [handle, ready, size]);
+  useEffect(() => handle.current?.setSide(orientation), [handle, ready, orientation]);
   // Before the men, as whoever sits there may have to move one of them.
   const { id = null, color = null, thinking = false, ended = null, round = 0, live = true, hurry = false } = rival ?? {};
   useEffect(() => {
     handle.current?.setRival(id && color ? { id, color, thinking, ended, round, live, hurry } : null);
-  }, [handle, id, color, thinking, ended, round, live, hurry]);
+  }, [handle, ready, id, color, thinking, ended, round, live, hurry]);
   useEffect(() => {
     handle.current?.setMen(
       pieces.flatMap((p, square) => (p ? [{ square, role: p.role as Role, color: p.color }] : [])),
       hidden,
     );
-  }, [handle, pieces, hidden]);
+  }, [handle, ready, pieces, hidden]);
   // And after them, what it means.
   useEffect(() => {
     if (live) handle.current?.tellRival({ check, ended });
-  }, [handle, check, ended, live]);
+  }, [handle, ready, check, ended, live]);
   // Compared by what is in them, so that a new array with the same marks does not start the picture over.
   const marks = JSON.stringify([tints, dots]);
-  useEffect(() => handle.current?.setSquares(tints, dots), [handle, marks]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => handle.current?.setSquares(tints, dots), [handle, ready, marks]); // eslint-disable-line react-hooks/exhaustive-deps
   const lines = JSON.stringify(arrows);
-  useEffect(() => handle.current?.setArrows(arrows), [handle, lines]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => handle.current?.setArrows(arrows), [handle, ready, lines]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="stage" ref={host}>

@@ -280,6 +280,9 @@ function initialTabs(): { tabs: Tab[]; active: string } {
 
 let toastId = 0;
 
+/** Whether a dialog is on the screen: keys and pastes are not for the page behind it then. */
+const dialogOpen = () => [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((d) => d.getClientRects().length > 0);
+
 export default function App() {
   const [initial] = useState(initialTabs);
   const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
@@ -1432,6 +1435,8 @@ export default function App() {
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      // The game would open unseen behind the dialog.
+      if (dialogOpen()) return;
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (!text.trim()) return;
       e.preventDefault();
@@ -1500,7 +1505,7 @@ export default function App() {
       const combo = comboFromEvent(e);
       if (!combo) return;
       // Behind a dialog the board is out of reach: a key must not change it.
-      if ([...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((d) => d.getClientRects().length > 0)) return;
+      if (dialogOpen()) return;
       const typing = !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]');
       // Plain keys belong to the box being typed in.
       if (typing && !/^(Mod|Alt|Ctrl|Meta)\+/.test(combo)) return;

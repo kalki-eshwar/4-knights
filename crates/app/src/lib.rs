@@ -5,6 +5,7 @@
 //! Positions travel as FEN and moves as UCI strings.
 
 mod cloud;
+pub mod explain;
 mod library;
 mod marks;
 mod oauth;
@@ -494,6 +495,37 @@ fn think_time(a: &AnalyseArgs) -> Option<Duration> {
     ))
 }
 
+/// Earlier positions of the game, when they lead to the one analysed.
+fn line_to(a: &AnalyseArgs, pos: &Position) -> Option<Vec<Position>> {
+    replay(a.start_fen.as_ref()?, &a.moves)
+        .ok()
+        .filter(|ps| ps.last().is_some_and(|p| p.hash() == pos.hash()))
+}
+
+/// The position in the words of UCI's `position` command, with the moves
+/// that led to it (so that the engine knows what would repeat) if they do.
+fn position_words(a: &AnalyseArgs, pos: &Position, with_moves: bool) -> String {
+    match &a.start_fen {
+        Some(start) if with_moves => format!("fen {start} moves {}", a.moves.join(" ")),
+        _ => format!("fen {}", pos.to_fen()),
+    }
+}
+
+/// What to tell an engine outside this program that is to look at a position.
+fn engine_position(a: &AnalyseArgs) -> Result<String, String> {
+    let pos = fen_position(&a.fen)?;
+    Ok(position_words(a, &pos, line_to(a, &pos).is_some()))
+}
+
+/// What such an engine said, as an analysis like any other.
+fn engine_said(a: &EngineSaidArgs) -> Result<AnalysisJson, String> {
+    let pos = fen_position(&a.fen)?;
+    let infos: Vec<uci::Info> = a.infos.iter().filter_map(|l| uci::parse_info(l)).collect();
+    let best = a.best.clone().filter(|m| pos.parse_uci(m).is_ok());
+    let elapsed = Duration::try_from_secs_f64(a.ms / 1e3).unwrap_or_default();
+    Ok(analysis_of(&pos, &infos, best, elapsed, &a.engine))
+}
+
 /// An analysis by the program's own small engine, as the app shows it.
 fn builtin_analysis(pos: &Position, info: &SearchInfo) -> AnalysisJson {
     let (cp, mate, text) = score_json(info.score, pos.turn());
@@ -828,6 +860,9 @@ impl App {
                 to_json(self.tree(&fen_position(&a.fen)?)?)
             }
             "analyse" => to_json(self.analyse(parse(args)?)?),
+            "engine_position" => to_json(engine_position(&parse(args)?)?),
+            "engine_said" => to_json(engine_said(&parse(args)?)?),
+            "explain" => to_json(explain::explain(&parse(args)?)?),
             "analysis_progress" => to_json(self.analysis_progress(parse(args)?)),
             "stop_analysis" => to_json(self.stop_analysis(&parse(args)?)),
             "oauth_begin" => to_json(self.oauth_begin()?),
@@ -1746,17 +1781,9 @@ impl App {
         if think_time(&a).is_none() && !cfg!(target_family = "wasm") {
             self.stop_when_forgotten(&key, &stop);
         }
-        // Earlier positions of the game, when they lead to this one.
-        let line: Option<Vec<Position>> = a.start_fen.as_ref().and_then(|start| {
-            replay(start, &a.moves)
-                .ok()
-                .filter(|ps| ps.last().is_some_and(|p| p.hash() == pos.hash()))
-        });
+        let line = line_to(&a, &pos);
         if let Some(path) = a.engine.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            let position = match (&line, &a.start_fen) {
-                (Some(_), Some(start)) => format!("fen {start} moves {}", a.moves.join(" ")),
-                _ => format!("fen {}", pos.to_fen()),
-            };
+            let position = position_words(&a, &pos, line.is_some());
             return self.analyse_with_engine(&a, &pos, path, &position, &stop);
         }
         let counter = Arc::new(AtomicU64::new(0));
@@ -3451,6 +3478,51 @@ done
         let lost = analyse("k7/8/1K6/8/8/8/8/7R b - - 0 1");
         assert_eq!(lost["mate"], 1, "{lost}");
         assert_eq!(lost["text"], "#1");
+    }
+
+    #[test]
+    fn an_engine_outside_the_program_is_told_and_heard() {
+        let app = App::new();
+        let start = Position::STARTPOS_FEN;
+        let fen = replay(start, &["e2e4".into()])
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_fen();
+        let told = |moves: Value| {
+            app.call(
+                "engine_position",
+                json!({ "fen": fen, "start_fen": start, "moves": moves }),
+            )
+            .unwrap()
+        };
+        assert_eq!(told(json!(["e2e4"])), format!("fen {start} moves e2e4"));
+        // Moves that lead elsewhere, or nowhere, are left out.
+        assert_eq!(told(json!(["d2d4"])), format!("fen {fen}"));
+        assert_eq!(told(json!(["e2e5"])), format!("fen {fen}"));
+        assert!(app.call("engine_position", json!({ "fen": "x" })).is_err());
+        let said = app
+            .call(
+                "engine_said",
+                json!({ "fen": fen, "engine": "Stockfish 19 Lite", "ms": 1500.0, "best": "c7c5",
+                        "infos": ["info depth 20 multipv 1 score cp -30 nodes 900 pv c7c5 g1f3",
+                                  "info depth 19 multipv 2 score cp -35 nodes 100 pv e7e5",
+                                  "nonsense"] }),
+            )
+            .unwrap();
+        // From White's side, as everywhere.
+        assert_eq!((&said["cp"], &said["depth"]), (&json!(30), &json!(20)));
+        assert_eq!(said["best_san"], "c5");
+        assert_eq!(said["lines"][1]["pv_san"], json!(["e5"]));
+        assert_eq!(said["engine"], "Stockfish 19 Lite");
+        // It said nothing, or something impossible.
+        let none = app
+            .call(
+                "engine_said",
+                json!({ "fen": fen, "engine": "x", "ms": -1.0, "best": "a1a8", "infos": [] }),
+            )
+            .unwrap();
+        assert_eq!(none["best_uci"], Value::Null);
     }
 
     #[test]

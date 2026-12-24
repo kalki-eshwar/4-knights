@@ -22,6 +22,8 @@ export interface Better {
   move: ReviewedMove;
   /** The line the engine preferred, from the position before the move. */
   line: MoveJson[];
+  /** Why it was a mistake, and what was better, in words. */
+  text?: string;
 }
 
 /** The first move not known to the database, and in how many games the position before it was reached. */
@@ -44,11 +46,11 @@ export function annotate(tree: GTree, notes: Notes, mistakes: Better[], novelty:
     const old = next[key];
     next[key] = { symbol: old?.symbol || symbol, comment: text ? same(old, text) : (old?.comment ?? ''), shapes: old?.shapes ?? [] };
   };
-  for (const { move, line } of mistakes) {
+  for (const { move, line, text } of mistakes) {
     const node = main[move.index];
     if (node === undefined || move.cls === 'ok' || stillDecided(move)) continue;
     const better = line[0] && line[0].uci !== tree.nodes[node].move!.uci ? line[0] : null;
-    add(keyOf(tree, node), SYMBOL[move.cls], `${evalText(move.before)} → ${evalText(move.after)}.${better ? ` Better was ${better.san}.` : ''}`);
+    add(keyOf(tree, node), SYMBOL[move.cls], `${evalText(move.before)} → ${evalText(move.after)}.${text ? ` ${text}` : better ? ` Better was ${better.san}.` : ''}`);
     if (!better) continue;
     let at = tree.nodes[node].parent;
     for (const m of line) {

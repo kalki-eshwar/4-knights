@@ -3,7 +3,7 @@
 // runs on the graphics chip with WebGL 2, which every device has.
 
 import * as THREE from 'three';
-import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
+import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH, type SerializedBVH } from 'three-mesh-bvh';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { LOOK_GLSL, type LookUniforms } from './materials';
 import type { Place } from './places';
@@ -168,11 +168,35 @@ function infoOf(g: THREE.BufferGeometry): THREE.BufferAttribute {
   const n = g.getAttribute('normal');
   const m = g.getAttribute('mat');
   const out = new Float32Array(n.count * 4);
-  for (let i = 0; i < n.count; i++) out.set([n.getX(i), n.getY(i), n.getZ(i), m.getX(i)], i * 4);
+  for (let i = 0; i < n.count; i++) {
+    out[i * 4] = n.getX(i);
+    out[i * 4 + 1] = n.getY(i);
+    out[i * 4 + 2] = n.getZ(i);
+    out[i * 4 + 3] = m.getX(i);
+  }
   return new THREE.BufferAttribute(out, 4);
 }
 
+/** The triangles of a scene, sorted by where they are; in a worker, or here if there is none. */
+function sorted(g: THREE.BufferGeometry): Promise<MeshBVH> {
+  return new Promise<MeshBVH>((done, fail) => {
+    const w = new Worker(new URL('./sorter.ts', import.meta.url), { type: 'module' });
+    const over = (then: () => void) => {
+      window.clearTimeout(stop);
+      w.terminate();
+      then();
+    };
+    const stop = window.setTimeout(() => over(() => fail(new Error('too slow'))), 12_000);
+    w.onerror = () => over(() => fail(new Error('no worker')));
+    w.onmessage = (e: MessageEvent<SerializedBVH>) => over(() => done(MeshBVH.deserialize(e.data, g)));
+    w.postMessage({ position: g.getAttribute('position').array, index: g.index ? new Uint32Array(g.index.array) : null });
+  }).catch(() => new MeshBVH(g, { strategy: SAH }));
+}
+
 export class Tracer {
+  /** The place is there to be drawn. */
+  placed = false;
+  private placing = 0;
   /** How many rays every point has had. */
   count = 0;
   /** In how many slices a round is drawn, and which one is next. */
@@ -233,10 +257,18 @@ export class Tracer {
 
   setPlace(g: THREE.BufferGeometry, place: Place) {
     const u = this.material.uniforms;
+    const mine = ++this.placing;
+    this.placed = false;
     const copy = g.clone();
-    this.place.updateFrom(new MeshBVH(copy, { strategy: SAH }));
-    this.placeInfo.updateFrom(infoOf(copy));
-    copy.dispose();
+    void sorted(copy).then((bvh) => {
+      if (this.placing === mine) {
+        this.place.updateFrom(bvh);
+        this.placeInfo.updateFrom(infoOf(copy));
+        this.placed = true;
+        this.restart();
+      }
+      copy.dispose();
+    });
     u.uSunSize.value = place.sun.size;
     u.uLamps.value = Math.min(LAMPS, place.lamps.length);
     place.lamps.slice(0, LAMPS).forEach((l, i) => {
@@ -342,6 +374,7 @@ export class Tracer {
   }
 
   dispose() {
+    this.placing++;
     this.targets.forEach((t) => t.dispose());
     this.place.dispose();
     this.men.dispose();

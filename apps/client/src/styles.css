@@ -3959,8 +3959,16 @@ tbody tr:hover td {
 }
 
 .review-tabs {
+  flex-wrap: wrap;
   max-width: 560px;
   margin-bottom: 18px;
+}
+
+/* Two and two on a phone, where four do not fit beside each other. */
+@media (max-width: 480px) {
+  .review-tabs button {
+    flex: 1 1 45%;
+  }
 }
 
 .graph svg {
@@ -4057,6 +4065,10 @@ table.cross th:nth-child(2) {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.mistakes .why {
+  flex-basis: 100%;
 }
 
 .mistakes li button:hover {

@@ -6,9 +6,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Shell } from '../App';
 import { call } from '../api';
 import { checkGame, type Checked } from '../shell/checkGame';
+import { explainMoves, explanation, turned, type Explanations } from '../shell/explain';
 import { addLessons, lessonsOf, teaches } from '../shell/mistakes';
 import { STOCKFISH, activeEngine, externalArgs, useEngines } from '../engines';
-import { annotate, findNovelty, stillDecided, type Better } from '../shell/autoAnnotate';
+import { annotate, evalText, findNovelty, stillDecided, type Better } from '../shell/autoAnnotate';
 import { movesFromSan } from '../shell/sanLine';
 import { CLAMP, countMoves, review, winPercent, type MoveClass, type ReviewedMove } from '../shell/review';
 import type { Color, MoveJson, TreeJson } from '../types';
@@ -24,6 +25,7 @@ const LABEL: Record<MoveClass, string> = { ok: '', inaccuracy: 'Inaccuracy', mis
 
 interface Result extends Checked {
   key: string;
+  why: Explanations;
 }
 
 /** How many half-moves of a better line go into the game. */
@@ -69,7 +71,9 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
     try {
       const got = await checkGame(line, { ms, engine: externalArgs(external, 1), lineLength: LINE_LENGTH, onStep: (n) => (setDone(n), run.current === mine) });
       if (!got || run.current !== mine) return;
-      setResult({ key, ...got });
+      const why = await explainMoves(line, got, review(got.evals, line.moves, line.startFen).moves.filter((m) => m.cls !== 'ok'));
+      if (run.current !== mine) return;
+      setResult({ key, ...got, why });
     } catch (e) {
       if (run.current === mine) shell.notify((e as Error).message, 'error');
     } finally {
@@ -91,7 +95,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
       const mistakes: Better[] = [];
       for (const move of rev.moves.filter((m) => m.cls !== 'ok' && !stillDecided(m))) {
         const from = move.index === 0 ? line.startFen : line.moves[move.index - 1].fen;
-        mistakes.push({ move, line: await movesFromSan(result.lines[move.index] ?? [], from) });
+        mistakes.push({ move, line: await movesFromSan(result.lines[move.index] ?? [], from), text: explanation(result.why[move.index], result.best[move.index], move.san) });
       }
       const db = shell.db;
       const found = db
@@ -122,7 +126,8 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
       for (const m of rev.moves.filter((x) => x.color === side && teaches(x))) {
         lines[m.index] = await movesFromSan(result.lines[m.index] ?? [], m.index === 0 ? line.startFen : line.moves[m.index - 1].fen);
       }
-      const added = addLessons(lessonsOf(line, rev, lines, side));
+      const why = Object.fromEntries(Object.entries(result.why).map(([i, e]) => [i, [e.why, e.better].filter(Boolean).join(' ')]));
+      const added = addLessons(lessonsOf(line, rev, lines, side, Date.now(), why));
       if (added) shell.go('mistakes', 'prepare');
       else shell.notify('There is nothing new to practise here.', 'info');
     } catch (e) {
@@ -188,7 +193,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
             ))}
           </div>
           {tab === 'graph' && <Graph evals={result.evals} moves={rev.moves} onOpen={openAt} />}
-          {tab === 'mistakes' && <MistakeList moves={rev.moves.filter((m) => m.cls !== 'ok')} best={result.best} onOpen={openAt} />}
+          {tab === 'mistakes' && <MistakeList moves={rev.moves.filter((m) => m.cls !== 'ok')} best={result.best} why={result.why} onOpen={openAt} />}
           {tab === 'report' && (
             <table className="report">
               <thead>
@@ -214,7 +219,7 @@ export function Review({ shell, active }: { shell: Shell; active: boolean }) {
               </tbody>
             </table>
           )}
-          {tab === 'critical' && <MistakeList moves={rev.critical} best={result.best} onOpen={openAt} empty="No mistake cost more than a pawn or two." />}
+          {tab === 'critical' && <MistakeList moves={rev.critical} best={result.best} why={result.why} onOpen={openAt} empty="No mistake cost more than a pawn or two." />}
           <p className="head-actions">
             <button className="button primary" onClick={() => void annotateGame()} disabled={annotating} title="Adds a symbol, a comment and the better line to each mistake, and marks the first new move">
               {annotating ? 'Annotating…' : 'Annotate the game'}
@@ -245,21 +250,23 @@ function moveName(m: ReviewedMove): string {
   return `${m.number}${m.color === 'w' ? '.' : '...'} ${m.san}`;
 }
 
-function MistakeList({ moves, best, onOpen, empty = 'No inaccuracies, mistakes or blunders found.' }: { moves: ReviewedMove[]; best: (string | null)[]; onOpen: (m: ReviewedMove) => void; empty?: string }) {
+function MistakeList({ moves, best, why, onOpen, empty = 'No inaccuracies, mistakes or blunders found.' }: { moves: ReviewedMove[]; best: (string | null)[]; why: Explanations; onOpen: (m: ReviewedMove) => void; empty?: string }) {
   if (moves.length === 0) return <p className="muted">{empty}</p>;
   return (
     <ul className="mistakes">
       {moves.map((m) => {
-        const better = best[m.index];
+        const text = explanation(why[m.index], best[m.index], m.san);
+        const how = turned(m);
         return (
           <li key={m.index} className={`cls-${m.cls}`}>
             <button onClick={() => onOpen(m)} title="Show this move on the analysis board">
               <strong>{moveName(m)}</strong>
               <span className="tag">{LABEL[m.cls]}</span>
               <span className="muted">
-                {m.color === 'w' ? 'White' : 'Black'} lost {(m.loss / 100).toFixed(1)} pawns
-                {better && better !== m.san ? ` · better was ${better}` : ''}
+                {evalText(m.before)} → {evalText(m.after)}
+                {how && ` · ${how}`}
               </span>
+              {text && <span className="why">{text}</span>}
             </button>
           </li>
         );

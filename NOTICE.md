@@ -41,6 +41,11 @@ for other people, the AGPL asks you to offer them your modified source.
   built and checked against a pinned SHA-256), is also under the GNU GPL
   version 3; it comes from https://tests.stockfishchess.org/nns and
   https://github.com/official-stockfish/networks.
+- **Stockfish on the website** is stockfish.js 19.0.2, a small build of
+  Stockfish 19 for browsers (`apps/client/src/web/stockfish`), under the GNU GPL
+  version 3. Copyright (C) 2026 Chess.com, LLC, and the Stockfish developers;
+  its network is by Chris Bao. The two files are unchanged; their source is
+  https://github.com/nmrugg/stockfish.js/tree/v19.0.2.
 - **Masters Chess Database (MCD)**, the games in `data/mcd/mcd.pgn.zst`, which
   the app can download: 202,729 games between players rated 2300 or more,
   some of them online or between engines, from the broadcasts of tournaments on

@@ -63,7 +63,7 @@
       <img src="docs/screenshots/notation.png" alt="Notation with variations">
       <h3>Notation that keeps up</h3>
       Variations, comments and annotation symbols, a scoresheet view, arrows and highlights on the board,
-      and PGN in and out. Game review can annotate a game for you, with better lines and the first new move. Deep analysis and printing to PDF are a click away.
+      and PGN in and out. Game review explains mistakes in words, and can annotate a game for you, with better lines and the first new move. Deep analysis and printing to PDF are a click away.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/play.png" alt="Play against the computer">

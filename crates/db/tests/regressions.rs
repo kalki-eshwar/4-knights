@@ -1288,8 +1288,21 @@ fn a_photo_or_a_letter_is_not_a_game() {
         add(b"Dear Sir,\n\nthank you for 3 letters. See you at 1-0.\n"),
         0
     );
+    // Random bytes have a tag or a move in them by chance.
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut noise: Vec<u8> = std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as u8
+    })
+    .take(8_000_000)
+    .collect();
+    noise.extend_from_slice(b"\x01[Q \"\"]\x02 e4 \x03 e5 \x04");
+    assert_eq!(add(&noise), 0);
     // Moves without tags are a game, and so are tags without moves.
     assert_eq!(add(b"1. e4 e5 *"), 1);
+    assert_eq!(add(b"[Opening \"English\"]\n\n1. c4 *\n"), 1);
     assert_eq!(add(b"[White \"A\"]\n[Black \"B\"]\n\n1-0\n"), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

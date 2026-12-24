@@ -28,6 +28,8 @@ export interface Lesson extends Learned {
   black: string;
   date: string;
   added: number;
+  /** Why it was a mistake, in words. Lessons from before this was known have none. */
+  why?: string;
 }
 
 /** The most that are kept: the oldest that are well known go first. */
@@ -48,6 +50,7 @@ export function lessonsOf(
   lines: MoveJson[][],
   side: Color,
   now = Date.now(),
+  why: Record<number, string> = {},
 ): Lesson[] {
   return rev.moves
     .filter((m) => m.color === side && teaches(m))
@@ -72,6 +75,7 @@ export function lessonsOf(
           black: game.header?.black ?? '',
           date: game.header?.date ?? '',
           added: now,
+          ...(why[m.index] ? { why: why[m.index] } : {}),
           tries: 0,
           correct: 0,
         },

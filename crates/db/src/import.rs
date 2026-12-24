@@ -238,6 +238,21 @@ pub(crate) fn prepare_one(text: &str) -> Option<Prepared> {
     only
 }
 
+/// Whether what was read is a game at all. A photo or a letter opened by
+/// mistake is full of words, and in random bytes even a "[" with a name
+/// after it, or an "e4", turns up now and then. A game has a tag that games
+/// have, or else a legal move in what is text throughout.
+fn is_game(raw: &RawGame<'_>, p: &Prepared, data: &[u8]) -> bool {
+    const TAGS: [&[u8]; 9] = [
+        b"Event", b"Site", b"Date", b"Round", b"White", b"Black", b"Result", b"FEN", b"Variant",
+    ];
+    raw.tags.iter().any(|(name, _)| TAGS.contains(name))
+        || (p.plies > 0
+            && !data[raw.span.clone()]
+                .iter()
+                .any(|&c| c < b' ' && !c.is_ascii_whitespace()))
+}
+
 /// Text from the file: UTF-8, or Latin-1/Windows-1252 as older files are.
 fn lossy(b: &[u8]) -> Cow<'_, str> {
     decode_text(b)
@@ -527,10 +542,8 @@ impl Database {
             }
             let prepared: Vec<Prepared> = batch
                 .par_iter()
-                .map(|g| (g.tags.is_empty(), prepare(g, data)))
-                // Words without a single tag or legal move are not a game: a
-                // photo or a letter opened by mistake is full of them.
-                .filter(|(untagged, p)| !(*untagged && p.plies == 0))
+                .map(|g| (g, prepare(g, data)))
+                .filter(|(g, p)| is_game(g, p, data))
                 .map(|(_, p)| p)
                 .collect();
             drop(batch);

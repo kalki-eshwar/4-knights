@@ -60,6 +60,8 @@ const MOVE_MS = 280;
 /** How high the camera stands (an angle): over the board, or so that it looks somebody in the face. */
 const UP = 0.58;
 const UP_FACING = 0.53;
+/** Lets the app draw and answer in between two pieces of work. */
+const breath = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 /** Phones and tablets get people of fewer triangles. */
 const isSmall = () => window.matchMedia?.('(pointer: coarse)').matches ?? false;
 
@@ -111,6 +113,9 @@ export class View3D {
   private size = 0;
   /** How much of the canvas's own sharpness the ray tracer uses; less on slow machines. */
   private share = 1;
+  /** Counts the times the light was set up; while one is under way, the last picture stays. */
+  private lighting = 0;
+  private lit = false;
   private hideMen = false;
   private rival: Rival3D | null = null;
   private player: Player | null = null;
@@ -153,6 +158,25 @@ export class View3D {
   onLost?: () => void;
   onNoRays?: () => void;
 
+  /**
+   * Everything the first picture needs, in pieces, so that the app does not
+   * stand still meanwhile. False if the view was given up before it was done.
+   */
+  async prepare(o: Look3D): Promise<boolean> {
+    for (const role of ['p', 'r', 'n', 'b', 'q', 'k'] as Role[]) {
+      pieceShape(role);
+      await breath();
+      if (this.gone) return false;
+    }
+    this.setLook(o);
+    return this.untilLit();
+  }
+
+  private async untilLit(): Promise<boolean> {
+    while (!this.gone && !this.lit) await new Promise((resolve) => setTimeout(resolve, 16));
+    return !this.gone;
+  }
+
   setLook(o: Look3D) {
     const was = this.options;
     this.options = o;
@@ -164,7 +188,7 @@ export class View3D {
     this.look.uDark.value.set(o.dark).multiplyScalar(0.42);
     this.look.uBoardKind.value = men.board;
     if (was?.place !== o.place) this.goTo(o.place);
-    else if (was.men !== o.men || was.light !== o.light || was.dark !== o.dark) this.lightUp();
+    else if (was.men !== o.men || was.light !== o.light || was.dark !== o.dark) void this.lightUp();
     this.renderer.toneMappingExposure = place.exposure;
     for (const l of this.labels.values()) l.visible = false;
     const l = this.label(this.side);
@@ -256,32 +280,74 @@ export class View3D {
       this.sun.shadow.camera.near = 1;
     }
     this.sun.shadow.camera.updateProjectionMatrix();
-    this.lightUp();
+    void this.lightUp();
     this.tracer?.setPlace(g, place);
   }
 
-  /** Light from all around, for the quick picture: what is seen from just over the board. */
-  private lightUp() {
+  /**
+   * Light from all around, for the quick picture: what is seen from just over
+   * the board. The graphics chip needs a while for its programs the first time
+   * (one kind without that light, one with it, one for the screen); they are
+   * made beside the app, and the last picture stays until all is there.
+   */
+  private async lightUp() {
+    const mine = ++this.lighting;
+    this.lit = false;
+    const over = () => this.gone || this.lighting !== mine;
+    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
     const gen = new THREE.PMREMGenerator(this.renderer);
-    for (const m of [...this.men, ...this.taken]) m.mesh.visible = false;
-    if (this.player) this.player.mesh.visible = false;
+    let first: THREE.WebGLRenderTarget | null = null;
+    try {
+      await this.programs(null, target);
+      if (over()) return;
+      first = this.around(gen, null);
+      await this.programs(first.texture, target);
+      if (over()) return;
+      await this.programs(first.texture, null);
+      if (over()) return;
+      // Once more, now that the first light falls on things.
+      const env = this.around(gen, first.texture);
+      this.scene.environment = env.texture;
+      this.env?.dispose();
+      this.env = env;
+      this.lit = true;
+      this.changed();
+    } finally {
+      // Whoever comes after this one lights the scene anew.
+      if (!this.lit && this.scene.environment === first?.texture) this.scene.environment = this.env?.texture ?? null;
+      first?.dispose();
+      target.dispose();
+      gen.dispose();
+    }
+  }
+
+  /** Has the programs for the scene made, for the light `env` and the place it is drawn to (null is the screen). */
+  private async programs(env: THREE.Texture | null, target: THREE.WebGLRenderTarget | null, only?: THREE.Object3D) {
+    const r = this.renderer;
+    const was = this.scene.environment;
+    this.scene.environment = env;
+    r.setRenderTarget(target);
+    if (target) r.toneMapping = THREE.NoToneMapping;
+    const made = r.compileAsync(only ?? this.scene, this.camera, this.scene);
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.setRenderTarget(null);
+    this.scene.environment = was;
+    // A chip that never says it is done is not waited for: then drawing waits.
+    await Promise.race([made, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  }
+
+  /** What is seen from just over the board, the men and the person left out. */
+  private around(gen: THREE.PMREMGenerator, env: THREE.Texture | null): THREE.WebGLRenderTarget {
+    const hidden = [...this.men, ...this.taken].map((m) => m.mesh).concat(this.player ? (this.player.mesh as THREE.Mesh) : []);
+    const seen = hidden.map((m) => m.visible);
+    for (const m of hidden) m.visible = false;
     this.look.uStands.value = this.look.uRods.value = 0;
-    this.scene.environment = null;
-    const shadows = this.renderer.shadowMap.enabled;
+    this.scene.environment = env;
     this.renderer.toneMapping = THREE.NoToneMapping;
-    let env = gen.fromScene(this.scene, 0.02, 0.6, 2600, { position: new THREE.Vector3(0, 2.6, 0) });
-    // Once more, now that the first light falls on things.
-    this.scene.environment = env.texture;
-    const second = gen.fromScene(this.scene, 0.02, 0.6, 2600, { position: new THREE.Vector3(0, 2.6, 0) });
-    env.dispose();
-    env = second;
+    const got = gen.fromScene(this.scene, 0.02, 0.6, 2600, { position: new THREE.Vector3(0, 2.6, 0) });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.shadowMap.enabled = shadows;
-    this.scene.environment = env.texture;
-    this.env?.dispose();
-    this.env = env;
-    gen.dispose();
-    for (const m of [...this.men, ...this.taken]) m.mesh.visible = !this.hideMen;
+    hidden.forEach((m, i) => (m.visible = seen[i]));
+    return got;
   }
 
   private shape(role: Role, color: Color): THREE.BufferGeometry {
@@ -437,10 +503,13 @@ export class View3D {
     }
     if (!r) return this.changed();
     if (!this.player) {
-      void sculpted(r.id, isSmall() ? 1.5 : 1).then((g) => {
-        const now = this.rival;
-        if (this.gone || this.player || now?.id !== r.id) return;
+      void sculpted(r.id, isSmall() ? 1.5 : 1).then(async (g) => {
+        const wanted = () => !this.gone && !this.player && this.rival?.id === r.id;
+        if (!(await this.untilLit()) || !wanted()) return;
         const p = new Player(r.id, g, this.skin);
+        await this.programs(this.scene.environment, null, p.mesh);
+        const now = this.rival;
+        if (!wanted() || !now) return p.dispose();
         this.player = p;
         p.still = this.still;
         p.hurry = now.hurry ? 0.6 : 1;
@@ -738,14 +807,14 @@ export class View3D {
   private loop = () => {
     if (this.gone) return;
     this.frame = requestAnimationFrame(this.loop);
-    if (!this.size || !this.options || this.canvas.offsetParent === null) return;
+    if (!this.size || !this.options || !this.lit || this.canvas.offsetParent === null) return;
     const now = performance.now();
     const moving = this.men.some((s) => s.from || s.held) || this.taken.some((s) => s.from || s.held) || !!this.dragged;
     // Somebody who only sits and looks does not need every frame.
     const p = this.player;
     const lives = !!p && p.mesh.visible && now - this.lived >= (moving || p.moving ? 0 : this.still ? 200 : 30);
     const t = this.tracer;
-    const tracing = !!t && this.tracerReady && !moving && t.count < ENOUGH;
+    const tracing = !!t && t.placed && this.tracerReady && !moving && t.count < ENOUGH;
     if (!this.dirty && !moving && !tracing && !lives) return;
     const shown = t?.count ?? 0;
     const fresh = this.dirty || moving;

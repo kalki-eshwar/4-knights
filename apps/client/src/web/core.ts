@@ -1,60 +1,14 @@
 // The website's stand-in for the app's Rust side: hands commands to the core
 // in its workers.
 
-import type { FromCore, ToCore } from './core.worker';
+import { CoreWorker, spareCore, startDatabases } from './coreWorker';
+import { STOCKFISH_LITE, STOCKFISH_PATH, Stockfish, type AskArgs } from './stockfish';
+import { stockfishWorker } from './stockfishWorker';
 
 export const FILES = 'sq-files';
 
-type Waiting = { resolve: (v: unknown) => void; reject: (e: Error) => void };
-
-class CoreWorker {
-  private readonly worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' });
-  private readonly waiting = new Map<number, Waiting>();
-  private last = 0;
-  readonly ready: Promise<void>;
-  onReport: (r: { fen: string; found: unknown }) => void = () => {};
-
-  constructor(module: WebAssembly.Module, store: string | null) {
-    this.ready = new Promise((resolve, reject) => {
-      this.worker.onmessage = (e: MessageEvent<FromCore>) => {
-        const m = e.data;
-        if ('ready' in m) resolve();
-        else if ('failed' in m) reject(new Error(m.failed));
-        else if ('report' in m) this.onReport(m.report);
-        else {
-          const w = this.waiting.get(m.id);
-          this.waiting.delete(m.id);
-          if ('ok' in m.answer) w?.resolve(m.answer.ok);
-          else w?.reject(new Error(m.answer.error));
-        }
-      };
-      this.worker.onerror = () => reject(new Error('The chess core could not start in this browser.'));
-    });
-    this.ready.catch(() => undefined);
-    this.post({ start: module, store });
-  }
-
-  private post(m: ToCore) {
-    this.worker.postMessage(m);
-  }
-
-  call(cmd: string, args: unknown): Promise<unknown> {
-    const id = ++this.last;
-    return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject });
-      this.post({ id, cmd, args });
-    });
-  }
-
-  end() {
-    this.worker.terminate();
-    for (const w of this.waiting.values()) w.reject(new Error('The chess core was stopped.'));
-    this.waiting.clear();
-  }
-}
-
 /**
- * The engine: a core of its own without databases. It has one thread, so it
+ * The small engine: a core of its own without databases. It has one thread, so it
  * hears nothing while it thinks. To stop it, its worker is ended, and what
  * it had reported by then is the answer.
  */
@@ -65,7 +19,8 @@ export class Thinker {
   constructor(private readonly make: () => CoreWorker) {}
 
   private fresh(): CoreWorker {
-    if (!this.core) {
+    if (!this.core || this.core.broken) {
+      this.core?.end();
       this.core = this.make();
       this.core.onReport = (r) => {
         if (!this.now) return;
@@ -76,8 +31,7 @@ export class Thinker {
     return this.core;
   }
 
-  async analyse(args: { fen: string; engine?: string | null }): Promise<unknown> {
-    if (args.engine?.trim()) throw new Error('The website has the built-in engine only; the app has more.');
+  async analyse(args: { fen: string }): Promise<unknown> {
     // The one before gets to say what it found first.
     while (this.now) {
       const { done } = this.now;
@@ -125,21 +79,36 @@ export class Thinker {
 /** Starts the core and returns how to call it, and how to end it. */
 export async function startCores(bytes: ArrayBuffer): Promise<{ call: <T>(cmd: string, args: object) => Promise<T>; end: () => void }> {
   const module = await WebAssembly.compile(bytes);
-  const databases = new CoreWorker(module, FILES);
-  await databases.ready;
-  const engine = new Thinker(() => new CoreWorker(module, null));
+  const start = (store: string | null) => new CoreWorker(new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' }), module, store);
+  const databases = await startDatabases(() => start(FILES));
+  const without = () => start(null);
+  const engine = new Thinker(without);
   /** Plays the computer's moves, so that a game goes on while something is analysed. */
-  let player: CoreWorker | null = null;
-  const run = (cmd: string, args: object): Promise<unknown> => {
+  const player = spareCore(without);
+  /** Puts what Stockfish says into words, also while the databases are at work. */
+  const clerk = spareCore(without);
+  const stockfish = new Stockfish(stockfishWorker, (cmd, args) => clerk.call(cmd, args));
+  const run = async (cmd: string, args: object): Promise<unknown> => {
+    // Which engine is meant; none (undefined) is the small one, or all of them where one is to stop.
+    const which = (args as { engine?: string | null }).engine?.trim();
     switch (cmd) {
+      case 'info':
+        return { ...((await databases.call(cmd, args)) as object), stockfish: STOCKFISH_LITE };
       case 'analyse':
+        if (which === STOCKFISH_PATH) return stockfish.analyse(args as AskArgs);
+        if (which) throw new Error('The website has its own engines only; the app can use others.');
         return engine.analyse(args as { fen: string });
       case 'analysis_progress':
-        return Promise.resolve(engine.progress(args as { fen: string }));
-      case 'stop_analysis':
-        return Promise.resolve(engine.stop());
+        return which === STOCKFISH_PATH ? stockfish.progress(args as { fen: string }) : engine.progress(args as { fen: string });
+      case 'stop_analysis': {
+        const small = which === undefined || which === '' ? engine.stop() : false;
+        const large = which === undefined || which === STOCKFISH_PATH ? stockfish.stop() : false;
+        return small || large;
+      }
+      case 'engine_options':
+        return stockfish.options();
       case 'bot_move':
-        return (player ??= new CoreWorker(module, null)).call(cmd, args);
+        return player.call(cmd, args);
       default:
         return databases.call(cmd, args);
     }
@@ -149,7 +118,9 @@ export async function startCores(bytes: ArrayBuffer): Promise<{ call: <T>(cmd: s
     end: () => {
       databases.end();
       engine.end();
-      player?.end();
+      player.end();
+      stockfish.close();
+      clerk.end();
     },
   };
 }

@@ -115,7 +115,8 @@ export function EngineSettings({ path, compact = false, cores: known }: { path: 
   return (
     <div className="engine-settings">
       <p className="muted small">
-        {info.name} · {info.options.length} options · this computer has {cores} logical cores
+        {info.name}
+        {threads && ` · this computer has ${cores} logical ${cores === 1 ? 'core' : 'cores'}`}
       </p>
 
       {threads && (

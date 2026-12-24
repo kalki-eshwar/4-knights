@@ -48,8 +48,8 @@ Please correct this page when something here is wrong or gets built.
 | Variations, comments, symbols, arrows and coloured squares | Yes | With undo and redo |
 | Annotate a game automatically | Yes | *Review → Annotate the game*: symbols, evaluations and better lines |
 | Mark the first new move | Yes | Compared with the open database, as part of the automatic annotation |
-| Evaluation graph, accuracy and mistakes | Yes | |
-| Explain the threats, plans and motifs in words | **No** | |
+| Evaluation graph, accuracy and mistakes | Yes | Each mistake is explained in words where the board shows why: a piece left without protection, a fork, a mate allowed or missed |
+| Explain the threats, plans and motifs in words | Partly | Reviews say in words what a mistake gave away or missed; plans and quiet threats are not described |
 | Diagrams inside the notation, training questions, critical positions | **No** | |
 | Read moves aloud, enter moves by voice | **No** | |
 | 3D board | Yes | *Board style → 3D*: in a park, a library, on a beach at sunset, a city roof at night or a mountain lake, with wooden, marble or metal pieces. Ray traced while nothing moves, if you like |
@@ -102,7 +102,7 @@ Please correct this page when something here is wrong or gets built.
 | Print and PDF | Yes | With diagrams |
 | Web pages, e-books and board pictures | **No** | |
 | Cloud databases, shared between devices | Yes | Optional account with 10 GB: databases, notes, repertoire, progress and settings, encrypted on your device |
-| In a browser | Yes | The same app on the website, with an account. It uses the built-in engine; Stockfish is in the installed apps |
+| In a browser | Yes | The same app on the website, with an account. Stockfish runs there too, in a smaller build with one thread; the installed apps have the full one |
 | Sharing a database with other people | **No** | |
 | Correspondence chess | **No** | |
 | Electronic boards (DGT and others) | **No** | |

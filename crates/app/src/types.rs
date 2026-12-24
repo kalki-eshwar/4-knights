@@ -129,6 +129,19 @@ pub struct OauthWaitArgs {
     pub seconds: Option<u64>,
 }
 
+/// What an engine outside this program said about a position (the website
+/// runs Stockfish in the page), to be put into the form of every analysis.
+#[derive(Deserialize)]
+pub struct EngineSaidArgs {
+    pub fen: String,
+    pub engine: String,
+    /// Its last `info` line for each candidate move, best first.
+    pub infos: Vec<String>,
+    #[serde(default)]
+    pub best: Option<String>,
+    pub ms: f64,
+}
+
 /// Which analysis's progress to read.
 #[derive(Deserialize)]
 pub struct ProgressArgs {

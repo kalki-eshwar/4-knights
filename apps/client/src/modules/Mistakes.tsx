@@ -9,6 +9,7 @@ import { Board } from '../components/Board';
 import { activeEngine, externalArgs, useEngines } from '../engines';
 import { evalText } from '../shell/autoAnnotate';
 import { checkGame } from '../shell/checkGame';
+import { explainMoves } from '../shell/explain';
 import { addLessons, allLessons, checkedGames, gameChecked, inTurn, judgeAnswer, lessonsOf, ownerOf, removeLesson, subscribeLessons, updateLesson, type Found, type Lesson } from '../shell/mistakes';
 import { mateScore, review, scoreCp } from '../shell/review';
 import { movesFromSan } from '../shell/sanLine';
@@ -186,6 +187,7 @@ export function Mistakes({ shell, active }: { shell: Shell; active: boolean }) {
                 <p className="muted">
                   In the game: {current.san} ({evalText(current.after)}). Better: {current.line[0]} ({evalText(current.before)}).
                 </p>
+                {current.why && <p>{current.why}</p>}
                 <p className="notation small muted">{current.line.join(' ')}</p>
                 <p className="muted small">{wrong || shown ? 'It comes back today.' : current.due !== undefined ? `It comes back ${whenText(current.due)}.` : ''}</p>
               </div>
@@ -294,7 +296,9 @@ function useScanner(shell: Shell, engine: string): Scanner {
         if (!got) break;
         const rev = review(got.evals, line.moves, line.startFen);
         const lines = await Promise.all(got.lines.map((l, i) => (rev.moves[i]?.color === side && rev.moves[i].cls !== 'ok' ? movesFromSan(l, i === 0 ? line.startFen : line.moves[i - 1].fen) : [])));
-        found += addLessons(lessonsOf(line, rev, lines, side));
+        const told = await explainMoves(line, got, rev.moves.filter((m) => m.color === side && m.cls !== 'ok'));
+        const why = Object.fromEntries(Object.entries(told).map(([i, e]) => [i, [e.why, e.better].filter(Boolean).join(' ')]));
+        found += addLessons(lessonsOf(line, rev, lines, side, Date.now(), why));
         gameChecked(`${db.path}#${g.id}`);
         games++;
       }

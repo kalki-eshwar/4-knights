@@ -26,11 +26,13 @@ declare module 'node:assert/strict' {
 
 declare module 'node:crypto' {
   export const webcrypto: Crypto;
+  export function createHash(kind: 'sha256'): { update(data: Uint8Array): { digest(form: 'hex'): string } };
 }
 
 declare module 'node:fs' {
   export function readdirSync(dir: string): string[];
   export function readFileSync(file: string, encoding: 'utf8'): string;
+  export function readFileSync(file: string): Uint8Array;
 }
 
 declare module 'node:path' {
