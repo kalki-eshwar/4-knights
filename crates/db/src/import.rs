@@ -701,21 +701,6 @@ fn interleaved_import(stored: u64, options: &ImportOptions) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dates() {
-        assert_eq!(parse_date("2023.05.17"), 20230517);
-        assert_eq!(parse_date("2023.??.??"), 20230000);
-        assert_eq!(parse_date("????.??.??"), 0);
-        assert_eq!(format_date(20230517), "2023.05.17");
-        assert_eq!(format_date(20230000), "2023.??.??");
-        assert_eq!(format_date(0), "????.??.??");
-    }
-}
-
 /// Compression formats a PGN file may come in, told apart by the first
 /// bytes of the file, not by its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -866,3 +851,18 @@ impl<W: Write> Write for Reporting<'_, W> {
 
 /// How much is unpacked between reports of progress.
 const UNPACK_REPORT_BYTES: u64 = 32 << 20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(parse_date("2023.05.17"), 20230517);
+        assert_eq!(parse_date("2023.??.??"), 20230000);
+        assert_eq!(parse_date("????.??.??"), 0);
+        assert_eq!(format_date(20230517), "2023.05.17");
+        assert_eq!(format_date(20230000), "2023.??.??");
+        assert_eq!(format_date(0), "????.??.??");
+    }
+}
