@@ -1,7 +1,8 @@
 // Writes a release version into every file that carries one, so the app, the
 // installers and the store builds all say what the tag says:
 //   node scripts/set-version.mjs 0.6.1      (a leading "v" is fine)
-// The release workflow runs it first on every tag build.
+// The release workflow runs it first on every tag build. Run it too when you
+// write the notes for a new release, so that builds made elsewhere say the same.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 

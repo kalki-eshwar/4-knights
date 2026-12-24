@@ -338,6 +338,9 @@ file is missing. The same text is the body of the GitHub release, the `notes`
 of `latest.json` (the app shows it when it offers the update) and part of the
 app (Settings > About lists every version's notes, offline).
 
+Then run `node scripts/set-version.mjs <version>` and commit both: the version is
+compiled into the app, and a test fails when it is not the one of the newest notes.
+
 ### Working in a browser
 
 To work on the interface in an ordinary browser, run the API over HTTP

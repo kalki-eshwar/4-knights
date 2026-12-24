@@ -10,13 +10,10 @@
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
-version="${1:-}"
 
-# The version the app shows is compiled in; Tauri merges this over tauri.conf.json.
-if [ -n "$version" ]; then
-  TAURI_CONFIG="{\"version\":\"$version\"}"
-  export TAURI_CONFIG
-fi
+# The version the app shows is compiled in, from the files set-version.mjs writes.
+[ -z "${1:-}" ] || node scripts/set-version.mjs "$1"
+version="$(node -p 'require("./apps/client/package.json").version')"
 
 npm --prefix apps/client run build
 # Match the Xcode project's minimum iOS version, so C code (SQLite) is
@@ -46,10 +43,8 @@ PATH="$work/bin:$PATH" xcodebuild \
 
 mkdir "$work/Payload"
 cp -R "target/ios-device/Build/Products/release-iphoneos/4Knights.app" "$work/Payload/"
-if [ -n "$version" ]; then
-  plist="$work/Payload/4Knights.app/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" "$plist"
-fi
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" \
+  "$work/Payload/4Knights.app/Info.plist"
 ipa="$root/target/4-knights-ios.ipa"
 rm -f "$ipa"
 (cd "$work" && zip -qry "$ipa" Payload)
