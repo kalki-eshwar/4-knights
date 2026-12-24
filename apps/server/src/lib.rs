@@ -15,6 +15,7 @@ pub mod game;
 pub mod glicko;
 pub mod hub;
 pub mod limits;
+mod mail;
 pub mod protocol;
 pub mod store;
 mod website;

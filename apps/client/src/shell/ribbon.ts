@@ -120,6 +120,8 @@ function groupsOf(module: ModuleId, section: SectionId | null, now: Now): Ribbon
       return now.games.lichess ? [GAME_BOARD] : [group('My games', MY_GAMES.items[1])];
     case 'online':
       return now.games.online ? [GAME_BOARD] : [group('My games', MY_GAMES.items[0])];
+    case 'correspondence':
+      return now.games.correspondence ? [GAME_BOARD] : [group('My games', MY_GAMES.items[0])];
     case 'broadcasts':
       return [WATCH];
     case 'match':

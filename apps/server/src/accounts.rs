@@ -24,6 +24,7 @@
 //! | `GET`, `POST /api/invitations`, `DELETE …/{id}` | The owner's: all of them, a new one, taking one back |
 //! | `GET /api/share` | The files the account shares |
 //! | `POST /api/share` | Shares a file: whoever knows the answer can read it |
+//! | `/api/mail…` | Correspondence games: see `mail.rs` |
 //! | `GET /api/share/{id}` | A shared file, for anyone |
 //!
 //! A shared file is locked like the others, with a key of its own. The key is
@@ -183,7 +184,7 @@ impl Requests {
 pub(crate) struct Refused(StatusCode, String);
 
 impl Refused {
-    fn new(status: StatusCode, message: impl Into<String>) -> Refused {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Refused {
         Refused(status, message.into())
     }
 }
@@ -217,7 +218,7 @@ impl IntoResponse for Refused {
     }
 }
 
-type Answer = Result<Response, Refused>;
+pub(crate) type Answer = Result<Response, Refused>;
 
 fn broken(what: &str, e: impl std::fmt::Display) -> Refused {
     eprintln!("{what}: {e}");
@@ -250,6 +251,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/api/invitations/{id}", axum::routing::delete(uninvite))
         .route("/api/share", get(shares).post(share))
         .route("/api/share/{id}", get(shared))
+        .merge(crate::mail::routes())
         .layer(DefaultBodyLimit::max(MAX_JSON))
         .layer(axum::middleware::from_fn_with_state(hub, guard))
 }
@@ -306,13 +308,13 @@ async fn guard(
     response
 }
 
-struct Session {
-    user: UserId,
+pub(crate) struct Session {
+    pub(crate) user: UserId,
     name: String,
     token: String,
 }
 
-fn session(hub: &Hub, headers: &HeaderMap) -> Result<Session, Refused> {
+pub(crate) fn session(hub: &Hub, headers: &HeaderMap) -> Result<Session, Refused> {
     let ended = || {
         Refused::new(
             StatusCode::UNAUTHORIZED,

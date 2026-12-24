@@ -431,6 +431,9 @@ upload, download and share. An owner (`sq-server owner NAME`) makes them in the 
 `deploy/check.mjs <address>` signs up, signs in and deletes the account again, as the app does. It runs after every
 deployment.
 
+**Correspondence games** are requests under `/api/mail` (`apps/server/src/mail.rs`), apart from live play. Nothing runs on
+the server while nobody asks: a game whose time is up ends when one of its players looks at it.
+
 **Limits** (`sq-server --help`): 10 GB for each person, 30 GB for everybody together, 6 GB of the disk always left free,
 4 TB sent in a month, all of it counted: files, the website and online play. Beyond them uploads, downloads and the website are refused (games go on); nothing grows by itself. From 70 % on, the log
 and `/api/status` say so.

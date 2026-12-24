@@ -80,8 +80,10 @@ import { OpenShared } from './components/ShareDatabase';
 import { readLink, shareMoved } from './shell/cloud/share';
 import { changed as syncSoon, moved as databaseMoved, startSyncing, useAccount } from './shell/cloud/account';
 import { comboFromEvent, owner } from './shortcuts';
+import { useMailWatch } from './shell/mailWatch';
 import { getPrefs, setPref, usePref } from './shell/prefs';
 import { DatabaseView } from './modules/Database';
+import { Correspondence } from './modules/Correspondence';
 import { Home } from './modules/Home';
 import { Online } from './modules/Online';
 import { Play } from './modules/Play';
@@ -245,7 +247,7 @@ export interface Shell {
 /** The number of requests from one screen to another so far. */
 let requests = 0;
 
-const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'mistakes', 'middlegame', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
+const SCREENS: ModuleId[] = ['home', 'database', 'analysis', 'play', 'online', 'correspondence', 'tactics', 'engines', 'settings', 'review', 'print', 'export', 'prepare', 'opponent', 'onlinegames', 'repertoire', 'trainer', 'players', 'tournaments', 'stats', 'openings', 'match', 'lichess', 'broadcasts', 'deep', 'cloud', 'tablebases', 'books', 'eco', 'endgames', 'mistakes', 'middlegame', 'crowd', 'replay', 'manager', 'cleanup', 'browse', 'weekly', 'reference', 'motifs', 'newgame'];
 
 /** What a tab's board shows, as the game on "the board" for the screens that work on it. */
 function lineOfSnapshot(s: Snapshot): Line {
@@ -587,6 +589,14 @@ export default function App() {
       openScreen({ module: m, dbPath, section: m === 'settings' ? null : (sec ?? open?.section ?? sectionOf(m)) });
     },
     [commit, openGameTab, openScreen, setActiveId],
+  );
+  const mailScreen = useRef(false);
+  mailScreen.current = module === 'correspondence';
+  useMailWatch(
+    useCallback((text) => {
+      // Its own screen shows it already.
+      if (!mailScreen.current) notify(text, 'info', { label: 'Look', run: () => go('correspondence', 'play') });
+    }, [go, notify]),
   );
 
   // Where each section was last, to come back to; a game being played there goes on meanwhile.
@@ -1750,6 +1760,13 @@ export default function App() {
         <section hidden={module !== 'online'} className="module">
           <ErrorBoundary name="Online">
             <Online shell={shell} active={module === 'online'} />
+          </ErrorBoundary>
+        </section>
+        )}
+        {open('correspondence') && (
+        <section hidden={module !== 'correspondence'} className="module">
+          <ErrorBoundary name="Correspondence">
+            <Correspondence shell={shell} active={module === 'correspondence'} />
           </ErrorBoundary>
         </section>
         )}

@@ -135,7 +135,7 @@ describe('the ribbon', () => {
 
   test('every page is on the start page of a section, or on its ribbon', () => {
     // Those the start pages have as cards of their own.
-    const found = new Set<string>(['newgame', 'play', 'lichess', 'online', 'prepare', 'analysis', 'settings']);
+    const found = new Set<string>(['newgame', 'play', 'lichess', 'online', 'correspondence', 'prepare', 'analysis', 'settings']);
     for (const s of SECTIONS) for (const g of ribbonFor(s.start, s.id, now())) for (const i of g.items) if ('module' in i.target) found.add(i.target.module);
     assert.deepEqual(pages.filter((p) => !found.has(p)), []);
   });

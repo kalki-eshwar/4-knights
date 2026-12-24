@@ -36,6 +36,7 @@ export const PAGES: Record<ScreenId, PageInfo> = {
   play: page('Computer', 'computer', 'Eight engine levels, with clocks, odds and strength that adapts'),
   lichess: page('Lichess', 'knight', 'Play on lichess.org from here'),
   online: page('4Knights server', 'globe', 'Rated and casual games on a server of your own or a club’s'),
+  correspondence: page('Correspondence', 'cloud', 'Games with days for each move, on the 4Knights server'),
   broadcasts: page('Broadcasts', 'trophy', 'Live and past tournaments from lichess.org'),
   match: page('Engine match', 'bolt', 'Two engines play each other'),
   engines: page('Engines', 'cog', 'Add and choose UCI engines, and set threads and hash'),
@@ -82,6 +83,7 @@ export function sectionOf(module: string): SectionId | null {
     case 'newgame':
     case 'play':
     case 'online':
+    case 'correspondence':
     case 'match':
     case 'lichess':
     case 'broadcasts':

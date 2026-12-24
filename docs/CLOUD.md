@@ -16,7 +16,7 @@ These take next to no room on the server.
 | The website: databases, analysis, repertoire and training, kept in the browser | There |
 | Stockfish on the website, running in the browser | There |
 | Opening a database somebody shared (the installed app needs no account for it) | There |
-| Correspondence games: days for each move | Planned |
+| Correspondence games, with days for each move | There |
 
 ## With an invitation
 

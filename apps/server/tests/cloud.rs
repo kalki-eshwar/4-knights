@@ -600,6 +600,58 @@ async fn files_take_an_invitation_and_an_account_does_not() {
     assert!(s.hub.store().invitations().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn correspondence_games_need_an_account_and_no_invitation() {
+    let s = start("mail", |c, _| c.by_invitation = true).await;
+    assert_eq!(s.ask("GET", "/api/mail", "", b"").await.status, 401);
+    assert_eq!(s.ask("GET", "/api/mail/turn", "x", b"").await.status, 401);
+    let anna = s.register("Anna").await;
+    let ben = s.register("Ben").await;
+    let cleo = s.register("Cleo").await;
+    let offer = |to: &str| json!({ "to": to, "days": 3, "color": "white" });
+    let got = s.post("/api/mail/offers", &anna, offer("Nobody")).await;
+    assert_eq!(
+        (got.status, got.error()),
+        (404, "There is no account with that name.".into())
+    );
+    let got = s.post("/api/mail/offers", &anna, offer("ben")).await;
+    let id = got.json()["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/mail/offers/{id}");
+    assert_eq!(s.post(&path, &cleo, json!({})).await.status, 404);
+    let game = s.post(&path, &ben, json!({})).await.json()["game"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/mail/games/{game}");
+    assert_eq!(s.ask("GET", &path, &cleo, b"").await.status, 404);
+    let waits = s.ask("GET", "/api/mail/turn", &anna, b"").await.json();
+    assert_eq!(waits, json!({ "games": 1, "offers": 0 }));
+    let got = s
+        .post(&path, &anna, json!({ "uci": "e2e4", "ply": 0 }))
+        .await;
+    assert_eq!(got.json()["moves"][0]["san"], "e4", "{}", got.error());
+    let got = s
+        .post(&path, &anna, json!({ "uci": "d2d4", "ply": 1 }))
+        .await;
+    assert_eq!(
+        (got.status, got.error()),
+        (409, "It is not your turn.".into())
+    );
+    let got = s
+        .post(&path, &ben, json!({ "uci": "e7e5", "ply": 1 }))
+        .await;
+    assert_eq!(got.json()["turn"], "white");
+    s.post(&format!("{path}/draw"), &ben, json!({ "yes": true }))
+        .await;
+    let got = s.post(&format!("{path}/resign"), &anna, json!({})).await;
+    assert_eq!(
+        (&got.json()["result"], &got.json()["you"]),
+        (&json!("0-1"), &json!("white"))
+    );
+    let list = s.ask("GET", "/api/mail", &ben, b"").await.json();
+    assert_eq!(list["games"][0]["reason"], "resignation");
+}
+
 #[test]
 fn who_had_files_before_invitations_keeps_them() {
     let path = std::env::temp_dir().join(format!("sq-before-{}.sqlite", std::process::id()));

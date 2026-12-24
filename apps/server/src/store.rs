@@ -296,6 +296,7 @@ impl Store {
             |r| r.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(crate::mail::SCHEMA)?;
         if !invited_before {
             // Whoever had files before invitations were needed keeps them.
             conn.execute(
@@ -316,12 +317,12 @@ impl Store {
     }
 
     /// The connection for writes.
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The connection for reads.
-    fn reader(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn reader(&self) -> MutexGuard<'_, Connection> {
         self.read
             .as_ref()
             .unwrap_or(&self.write)
@@ -492,6 +493,7 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user])?;
         }
         tx.execute("DELETE FROM invitations WHERE used_by = ?1", [user])?;
+        crate::mail::forget_user(&tx, user)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
         tx.execute("INSERT OR IGNORE INTO gone (user_id) VALUES (?1)", [user])?;
         tx.commit()?;
