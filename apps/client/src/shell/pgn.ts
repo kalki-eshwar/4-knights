@@ -69,6 +69,17 @@ export function buildTreePgn(opts: {
     let first = true;
     let forceNumber = force;
     while (t.nodes[from].children.length) {
+      // What was tried after the game's last move: a variation stands beside a move, so that move is given again.
+      if (t.nodes[from].over && from !== 0 && !(first && only !== undefined)) {
+        for (const v of t.nodes[from].children) {
+          const white = ((ply - 1) % 2 === 0) === startWhite;
+          const number = firstNumber + Math.floor((ply - 1 + (startWhite ? 0 : 1)) / 2);
+          parts.push('(', `${number}.${white ? '' : '..'} ${t.nodes[from].move!.san}`);
+          line(from, v, ply, false);
+          parts.push(')');
+        }
+        break;
+      }
       const kids = t.nodes[from].children;
       const id = first && only !== undefined ? only : kids[0];
       const white = (ply % 2 === 0) === startWhite;

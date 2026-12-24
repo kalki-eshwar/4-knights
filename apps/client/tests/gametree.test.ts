@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { addMove, followGame, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, notesByMove, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
+import { addMove, endHere, followGame, fromMoves, isMain, keyOf, lineThrough, mainline, newTree, notesByMove, pathTo, promote, remove, sameMain } from '../src/shell/gametree';
 import { buildTreePgn } from '../src/shell/pgn';
 
 const mv = (uci: string, san: string) => ({ uci, san, fen: `fen-${uci}` });
@@ -74,28 +74,55 @@ describe('following a game that is being played', () => {
   const sans = (t: ReturnType<typeof line>) => mainline(t).map((n) => t.nodes[n].move!.san);
 
   test('whoever is at the last move goes along, others stay', () => {
-    const at = followGame(line(), 3, more(), line());
+    const at = followGame(line(), 3, more());
     assert.deepEqual(sans(at.tree), ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']);
     assert.equal(at.tree.nodes[at.cur].move!.san, 'Bb5');
-    assert.equal(followGame(line(), 1, more(), line()).cur, 1);
+    assert.equal(followGame(line(), 1, more()).cur, 1);
     // From before the first move.
-    const start = followGame(newTree(), 0, line(), newTree());
+    const start = followGame(newTree(), 0, line());
     assert.equal(start.tree.nodes[start.cur].move!.san, 'Nf3');
   });
 
   test('what the user tried stays as a variation', () => {
     const tried = addMove(line(), 3, mv('d7d6', 'd6'));
-    const at = followGame(tried.tree, tried.id, more(), line());
+    const at = followGame(tried.tree, tried.id, more());
     assert.deepEqual(sans(at.tree), ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']);
     assert.equal(at.cur, tried.id);
     assert.equal(at.tree.nodes[tried.id].move!.san, 'd6');
     assert.equal(isMain(at.tree, tried.id), false);
   });
 
+  test('what is tried after the last move is a variation at once, and stays one', () => {
+    const live = endHere(line());
+    const tried = addMove(live, 3, mv('d7d6', 'd6'));
+    assert.deepEqual(sans(tried.tree), ['e4', 'e5', 'Nf3']);
+    assert.equal(isMain(tried.tree, tried.id), false);
+    assert.deepEqual(lineThrough(tried.tree, 3), [1, 2, 3], 'forward from the last move goes nowhere');
+    const deeper = addMove(tried.tree, tried.id, mv('d2d4', 'd4'));
+    assert.equal(lineThrough(deeper.tree, tried.id).length, 5, 'but on through the variation');
+    // The very move that is then played becomes the game's.
+    const at = followGame(deeper.tree, tried.id, endHere(fromMoves([mv('e2e4', 'e4'), mv('e7e5', 'e5'), mv('g1f3', 'Nf3'), mv('d7d6', 'd6')])));
+    assert.deepEqual(sans(at.tree), ['e4', 'e5', 'Nf3', 'd6']);
+    assert.equal(isMain(at.tree, deeper.id), false);
+    assert.equal(at.tree.nodes.filter((n) => n.over).length, 1);
+  });
+
+  test('nothing new changes nothing', () => {
+    const live = endHere(line());
+    assert.equal(followGame(live, 3, live).tree, live);
+  });
+
+  test('moves tried after the game are a variation in PGN as well', () => {
+    const tried = addMove(endHere(line()), 3, mv('d7d6', 'd6'));
+    const t = addMove(tried.tree, tried.id, mv('d2d4', 'd4')).tree;
+    const pgn = buildTreePgn({ startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', tree: t, notes: {} });
+    assert.match(pgn, /1\. e4 e5 2\. Nf3 \(2\. Nf3 d6 3\. d4\) \*/);
+  });
+
   test('a move that was put right becomes the main line, and clocks come along', () => {
     const right = fromMoves([mv('e2e4', 'e4'), mv('c7c5', 'c5')]);
     right.nodes[2] = { ...right.nodes[2], extra: { commands: '[%clk 1:00:00]' } };
-    const at = followGame(line(), 3, right, line());
+    const at = followGame(endHere(line()), 3, right);
     assert.deepEqual(sans(at.tree), ['e4', 'c5']);
     assert.equal(at.tree.nodes[at.cur].extra?.commands, '[%clk 1:00:00]');
   });

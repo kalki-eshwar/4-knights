@@ -19,6 +19,11 @@ export interface TNode {
   parent: number;
   children: number[];
   extra?: Extra;
+  /**
+   * The game's own moves end here, so far or for good (a broadcast game):
+   * whatever follows is somebody's analysis, never the main line.
+   */
+  over?: boolean;
 }
 
 export interface GTree {
@@ -71,21 +76,34 @@ export function pathTo(t: GTree, id: number): number[] {
 
 export const depthOf = (t: GTree, id: number): number => pathTo(t, id).length;
 
+/** The move the game goes on with from `n`; none where its own moves end. */
+const next = (t: GTree, n: number): number | undefined => (t.nodes[n].over ? undefined : t.nodes[n].children[0]);
+
 /** The main line from the start. */
 export function mainline(t: GTree): number[] {
   const out: number[] = [];
-  for (let n = t.nodes[0].children[0]; n !== undefined; n = t.nodes[n].children[0]) out.push(n);
+  for (let n = next(t, 0); n !== undefined; n = next(t, n)) out.push(n);
   return out;
+}
+
+/** `t` with its own moves ending where its main line does now: what is tried from there on is a variation. */
+export function endHere(t: GTree): GTree {
+  const line = mainline(t);
+  const at = line[line.length - 1] ?? 0;
+  if (t.nodes[at].over) return t;
+  const nodes = t.nodes.slice();
+  nodes[at] = { ...nodes[at], over: true };
+  return { nodes };
 }
 
 /** The way to `id`, then on along first children: what the board can step through. */
 export function lineThrough(t: GTree, id: number): number[] {
   const out = pathTo(t, id);
-  for (let n = t.nodes[id].children[0]; n !== undefined; n = t.nodes[n].children[0]) out.push(n);
+  for (let n = next(t, id); n !== undefined; n = next(t, n)) out.push(n);
   return out;
 }
 
-export const isMain = (t: GTree, id: number): boolean => pathTo(t, id).every((n) => t.nodes[t.nodes[n].parent].children[0] === n);
+export const isMain = (t: GTree, id: number): boolean => pathTo(t, id).every((n) => next(t, t.nodes[n].parent) === n);
 
 /** The tree with only the nodes that can be reached from its start, numbered in order; `at` gives the new number of an old one. */
 export function compact(t: GTree): { tree: GTree; at: (id: number) => number } {
@@ -123,9 +141,10 @@ export function promote(t: GTree, id: number): GTree | null {
   for (let n = id; n > 0; n = t.nodes[n].parent) {
     const p = t.nodes[n].parent;
     const kids = t.nodes[p].children;
-    if (kids[0] !== n) {
+    if (next(t, p) !== n) {
       const nodes = t.nodes.slice();
-      nodes[p] = { ...nodes[p], children: [n, ...kids.filter((c) => c !== n)] };
+      const { over: _, ...rest } = nodes[p];
+      nodes[p] = { ...rest, children: [n, ...kids.filter((c) => c !== n)] };
       return { nodes };
     }
   }
@@ -135,14 +154,16 @@ export function promote(t: GTree, id: number): GTree | null {
 /**
  * `t` with the moves of a game that is still being played brought up to date
  * from `fresh`, which has the moves played so far. The moves played are the
- * main line; what the user tried stays, as variations. `before` has the moves
- * as they were known until now: whoever stood on the last one goes along to
- * the new last one, also when the broadcast has put a wrong move right.
+ * main line; what the user tried stays, as variations. Whoever stood on the
+ * last move goes along to the new last one, also when the broadcast has put a
+ * wrong move right. `t` itself when it has everything already.
  */
-export function followGame(t: GTree, cur: number, fresh: GTree, before: GTree): { tree: GTree; cur: number } {
-  let tip: number | undefined = 0;
-  for (const n of mainline(before)) {
-    tip = tip === undefined ? undefined : t.nodes[tip].children.find((c) => t.nodes[c].move?.uci === before.nodes[n].move?.uci);
+export function followGame(t: GTree, cur: number, fresh: GTree): { tree: GTree; cur: number } {
+  let tip: number | undefined = mainline(t).pop() ?? 0;
+  if (!t.nodes[tip].over) {
+    // Kept by a version that did not mark where the game ends: moves the players have not made are the user's.
+    const played = mainline(fresh).map((n) => fresh.nodes[n].move!.uci);
+    if (!pathTo(t, tip).every((n, i) => t.nodes[n].move!.uci === played[i])) tip = undefined;
   }
   let tree = t;
   let at = 0;
@@ -159,6 +180,17 @@ export function followGame(t: GTree, cur: number, fresh: GTree, before: GTree): 
       if (played.extra && !nodes[at].extra) nodes[at] = { ...nodes[at], extra: played.extra };
       tree = { nodes };
     }
+  }
+  // The game ends at its last move, and nowhere before.
+  const ends = tree.nodes.filter((n) => n.over && n.id !== at);
+  if (ends.length || !tree.nodes[at].over) {
+    const nodes = tree.nodes.slice();
+    for (const { id } of ends) {
+      const { over: _, ...rest } = nodes[id];
+      nodes[id] = rest;
+    }
+    nodes[at] = { ...nodes[at], over: true };
+    tree = { nodes };
   }
   return { tree, cur: cur === tip ? at : cur };
 }

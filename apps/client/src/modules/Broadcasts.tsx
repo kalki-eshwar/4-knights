@@ -217,21 +217,23 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     }
   }, []);
 
-  const pick = useCallback(
-    async (p: BroadcastPreview) => {
+  const showTour = useCallback(
+    async (tour: string, first: string) => {
       const token = ++tourToken.current;
-      setTourId(p.tour.id);
+      // An answer about the round shown before is not for this one.
+      ++roundToken.current;
+      setTourId(tour);
       setDetail(null);
-      setRoundId(p.round.id);
+      setRoundId(first);
       setGames(null);
       setNews(null);
       setError(null);
       try {
-        const d = await fetchTour(p.tour.id);
+        const d = await fetchTour(tour);
         if (token !== tourToken.current) return;
         setDetail(d);
         // The round that was in the list, unless the tournament has moved on.
-        const wanted = d.rounds.some((r) => r.id === p.round.id) ? p.round.id : (d.defaultRoundId ?? d.rounds[d.rounds.length - 1]?.id ?? null);
+        const wanted = d.rounds.some((r) => r.id === first) ? first : (d.defaultRoundId ?? d.rounds[d.rounds.length - 1]?.id ?? null);
         setRoundId(wanted);
         if (wanted) void loadRound(wanted);
         else setGames([]);
@@ -243,6 +245,17 @@ export function Broadcasts({ shell, active }: { shell: Shell; active: boolean })
     },
     [loadRound],
   );
+  const pick = (p: BroadcastPreview) => showTour(p.tour.id, p.round.id);
+
+  // A board asks for the page of its tournament.
+  const asked = shell.tourRequest;
+  const answered = useRef(0);
+  useEffect(() => {
+    if (!asked || asked.n === answered.current) return;
+    answered.current = asked.n;
+    if (asked.tour !== tourId) void showTour(asked.tour, asked.round);
+    else if (asked.round !== roundId) chooseRound(asked.round);
+  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chooseRound = (id: string) => {
     setRoundId(id);

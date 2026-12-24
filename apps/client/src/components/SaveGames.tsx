@@ -5,7 +5,7 @@ import { useState } from 'react';
 import type { Shell } from '../App';
 import { storageGet, storageSet } from '../chess';
 import { kindOf, nameOf } from '../shell/databases';
-import { tabTitle, unsaved, type Tab } from '../shell/tabs';
+import { gameTitle, unsaved, type Tab } from '../shell/tabs';
 import { Modal } from './Modal';
 
 /** What makes the boards go. */
@@ -37,7 +37,7 @@ export function SaveGames({ shell, tabs, reason, comeBack, onSave, onLeave, onCa
   });
   const [busy, setBusy] = useState(false);
   const one = tabs.length === 1 ? tabs[0] : null;
-  const title = (t: Tab) => tabTitle(t, () => '');
+  const title = gameTitle;
   const databaseOf = (t: Tab) => {
     const d = shell.known.find((k) => k.path === t.snap?.dbPath);
     return d ? nameOf(d) : 'its database';

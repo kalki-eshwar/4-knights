@@ -193,10 +193,9 @@ export function stepRoundIndex(round: Pick<RoundList, 'games' | 'index'>, delta:
   return next >= 0 && next < round.games.length ? next : null;
 }
 
-/** Where the game with `key` is in a round that was read again; `hint` (its old place) when it is not there. */
+/** Where the game with `key` is in a round that was read again; -1 when it is not there: another game is not it. `hint` is its old place, for a tab that kept no key. */
 export function roundIndexOf(games: Pick<RoundGame, 'key'>[], key: string, hint: number): number {
-  const at = games.findIndex((g) => g.key === key);
-  if (at >= 0) return at;
+  if (key) return games.findIndex((g) => g.key === key);
   return hint >= 0 && hint < games.length ? hint : -1;
 }
 
@@ -220,14 +219,7 @@ export function lineFen(l: Line): string {
 /** How many half-moves a line has on its main line. */
 export function lineLength(l: Line): number {
   if (!l.imported) return l.moves.length;
-  const nodes = l.imported.tree.nodes;
-  let n = 0;
-  let at = 0;
-  while (nodes[at]?.children.length && n < nodes.length) {
-    at = nodes[at].children[0];
-    n++;
-  }
-  return n;
+  return mainline(l.imported.tree).length;
 }
 
 /**
@@ -259,6 +251,11 @@ export function tabTitle(tab: Tab, screenLabel: (m: string) => string, databaseN
     if (tab.dbPath) return databaseName?.(tab.dbPath) ?? screenLabel('database');
     return tab.module ? screenLabel(tab.module) : 'Screen';
   }
+  return tab.round?.tourName || gameTitle(tab);
+}
+
+/** The game on a tab: its players, else what it was opened as. */
+export function gameTitle(tab: Tab): string {
   const header = tab.snap?.header ?? tab.line?.header;
   if (header && (header.white || header.black)) return players(header);
   return tab.snap?.title ?? tab.line?.title ?? 'Analysis board';
@@ -522,8 +519,18 @@ export function wentBack(tabs: Tab[], id: string): Tab[] {
  * game they played or pasted). `null`: open a new tab.
  */
 export function boardToReuse(tabs: Tab[], preferred: string | null): Tab | null {
-  const free = (t: Tab) => t.kind === 'game' && !unsaved(t);
+  // The tab of a tournament is for its games.
+  const free = (t: Tab) => t.kind === 'game' && !t.round && !unsaved(t);
   return tabs.find((t) => t.id === preferred && free(t)) ?? [...tabs].reverse().find(free) ?? null;
+}
+
+/** The tab that shows games of the tournament `tour`: each has one, which goes from game to game. */
+export const roundTabOf = (tabs: Tab[], tour: string): Tab | undefined => tabs.find((t) => t.kind === 'game' && t.round?.tourId === tour);
+
+/** The tabs with `tab` added right after the one with the id `after`. */
+export function withTabAfter(tabs: Tab[], tab: Tab, after: string): Tab[] {
+  const at = tabs.findIndex((t) => t.id === after);
+  return at < 0 ? withTab(tabs, tab) : [...tabs.slice(0, at + 1), tab, ...tabs.slice(at + 1)];
 }
 
 /** Whether a click asks for a new tab, as in a browser: with Command on a Mac, with Ctrl elsewhere. */

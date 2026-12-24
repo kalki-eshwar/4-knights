@@ -86,6 +86,20 @@ export function headerOf(tags: [string, string][]): GameHeader {
   };
 }
 
+/**
+ * The last move of the game, when it is also given as a variation with moves
+ * after it: that is how a game says that they were tried after it had ended
+ * (see `buildTreePgn`), as a variation must stand beside a move.
+ */
+function triedAfter(nodes: ParsedNode[]): number | undefined {
+  const kids = new Map<number, ParsedNode[]>();
+  for (const n of nodes) kids.set(n.parent, [...(kids.get(n.parent) ?? []), n]);
+  let last: ParsedNode | undefined;
+  for (let n = kids.get(0)?.[0]; n; n = kids.get(n.id)?.[0]) last = n;
+  const again = last && kids.get(last.parent)!.some((n) => n !== last && n.uci === last!.uci && kids.has(n.id));
+  return again ? last!.id : undefined;
+}
+
 export function importGame(g: ParsedGame): Imported {
   let tree = newTree();
   const extras = new Map<number, Extra>();
@@ -112,6 +126,8 @@ export function importGame(g: ParsedGame): Imported {
       notes[keyOf(tree, added.id)] = note;
     }
   }
+  const last = triedAfter(g.nodes);
+  if (last !== undefined) tree = { nodes: tree.nodes.map((n) => (n.id === at.get(last) ? { ...n, over: true } : n)) };
   if (extras.size) tree = { nodes: tree.nodes.map((n) => (extras.has(n.id) ? { ...n, extra: extras.get(n.id) } : n)) };
   const main = movesOf(tree, mainline(tree));
   const header = headerOf(g.tags);

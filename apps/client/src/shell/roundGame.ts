@@ -3,7 +3,7 @@
 // move ahead: that move is added, so that a live game opens where it is.
 
 import { call } from '../api';
-import { addMove, mainline, movesOf } from './gametree';
+import { addMove, endHere, mainline, movesOf } from './gametree';
 import { readPasted } from './paste';
 import type { Imported } from './pgnImport';
 import type { RoundGame } from './broadcasts';
@@ -39,4 +39,8 @@ export async function withLastMove(got: Imported, g: RoundGame, playMove: PlayMo
   return { ...got, tree, line: { ...got.line, moves: movesOf(tree, mainline(tree)) } };
 }
 
-export const readRoundGame = async (g: RoundGame): Promise<Imported> => withLastMove(await readPasted(g.pgn), g);
+/** What the players have played is the game; what anyone tries after it is a variation. */
+export const readRoundGame = async (g: RoundGame): Promise<Imported> => {
+  const got = await withLastMove(await readPasted(g.pgn), g);
+  return { ...got, tree: endHere(got.tree) };
+};

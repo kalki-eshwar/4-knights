@@ -57,6 +57,17 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
     let number = force;
     while (tree.nodes[from].children.length) {
       const kids = tree.nodes[from].children;
+      // After the game's own last move there are only variations.
+      if (tree.nodes[from].over && !(firstStep && only !== undefined)) {
+        for (const v of kids) {
+          out.push(
+            <div key={`v${v}`} className="nvariation">
+              {line(from, v, ply, true)}
+            </div>,
+          );
+        }
+        break;
+      }
       const id = firstStep && only !== undefined ? only : kids[0];
       const white = (ply % 2 === 0) === startWhite;
       const n = first + Math.floor((ply + (startWhite ? 0 : 1)) / 2);
@@ -112,6 +123,19 @@ export function Notation({ tree, startFen, current, notes, onSelect, result, emp
     };
     while (tree.nodes[from].children.length) {
       const kids = tree.nodes[from].children;
+      if (tree.nodes[from].over) {
+        if (cells.length) flush();
+        for (const v of kids) {
+          rows.push(
+            <tr key={`v${v}`} className="score-extra">
+              <td colSpan={3}>
+                <div className="nvariation">{line(from, v, ply, true)}</div>
+              </td>
+            </tr>,
+          );
+        }
+        break;
+      }
       const id = kids[0];
       const white = (ply % 2 === 0) === startWhite;
       if (white && cells.length) flush();
@@ -193,6 +217,8 @@ interface EditorProps {
   setPenColor: (c: ShapeColor) => void;
   /** Annotation mode: symbols, drawing and comments are shown only then. */
   annotate: boolean;
+  /** The game's own moves are not the user's to change (a broadcast game). */
+  fixed?: boolean;
 }
 
 const MOVE_SYMBOLS = SYMBOLS.filter((s) => s.nag <= 6);
@@ -200,7 +226,7 @@ const POSITION_SYMBOLS = SYMBOLS.filter((s) => s.nag > 6);
 const COLOR_NAME = { G: 'Green', R: 'Red', B: 'Blue', Y: 'Yellow' } as const;
 
 /** The symbols, comment, drawing tools and variation controls for the move the board is on. */
-export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, onUndo, pen, setPen, penColor, setPenColor, annotate }: EditorProps) {
+export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete, onUndo, pen, setPen, penColor, setPenColor, annotate, fixed = false }: EditorProps) {
   const key = keyOf(tree, current);
   const note = notes[key] ?? EMPTY_NOTE;
   const onMove = current !== 0;
@@ -311,12 +337,12 @@ export function NoteEditor({ tree, current, notes, onChange, onPromote, onDelete
       </>
       )}
       <div className="note-actions">
-        {onMove && !isMain(tree, current) && (
+        {onMove && !fixed && !isMain(tree, current) && (
           <button className="button ghost small" onClick={onPromote} title="Make this variation the main line">
             Make main line
           </button>
         )}
-        {onMove && (
+        {onMove && !(fixed && isMain(tree, current)) && (
           <button className="button ghost small" onClick={onDelete} title="Delete this move and the moves after it">
             {depthOf(tree, current) > 0 && isMain(tree, current) ? 'Delete from here' : 'Delete variation'}
           </button>

@@ -46,6 +46,8 @@ import {
 import { clockIn, heldBack, toMove } from '../shell/broadcasts';
 import { readRoundGame } from '../shell/roundGame';
 import { ClockTime, LiveBadge, RunningClock, TurnDot } from '../components/RunningClock';
+import { RoundPanel } from '../components/RoundPanel';
+import { useWide } from '../shell/usePhone';
 import { buildTreePgn } from '../shell/pgn';
 import { emptyHistory, record, redo, undo, type BoardState } from '../shell/history';
 import { nameOf } from '../shell/databases';
@@ -75,6 +77,8 @@ interface Props {
   /** The broadcast round this game was opened from: its games to step through or pick from, and the tournament's other rounds. */
   round?: RoundList;
   onMoveInRound: (to: { delta?: number; index?: number; roundId?: string }) => void;
+  /** To the page of the round's tournament. */
+  onTournament: () => void;
   /** Tells the shell what the tab shows now (for its preview, and for the next start). */
   /** The board as it was last seen, for a screen that starts again after a failure: `line` is only what the tab opened with. */
   resume?: Line;
@@ -111,7 +115,7 @@ interface Game {
   cur: number;
 }
 
-export function Analysis({ shell, line, resume, version, active, list, onStepList, round, onMoveInRound, onSnapshot, onSaver, onClose }: Props) {
+export function Analysis({ shell, line, resume, version, active, list, onStepList, round, onMoveInRound, onTournament, onSnapshot, onSaver, onClose }: Props) {
   const [seed] = useState(() => seedGame(resume ?? line));
   const [startFen, setStartFen] = useState(seed.startFen);
   const [game, setGame] = useState<Game>(seed.game);
@@ -165,6 +169,9 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   const [penColor, setPenColor] = useState<ShapeColor>('G');
   // A pane another screen asked for ("Engine here", "Search database").
   const answered = useRef(shell.paneRequest?.n ?? 0);
+  // The tournament's rounds and games stand beside the board where there is room.
+  const wide = useWide(1000);
+  const beside = usePref('roundPanel') && wide && !!round;
   const paneRequest = shell.paneRequest;
   useEffect(() => {
     if (!paneRequest || paneRequest.n === answered.current) return;
@@ -233,7 +240,8 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
 
   /** Deletes the move on the board and those after it, with their notes, and says how to get them back. */
   function deleteFromHere() {
-    if (cur === 0) return;
+    // The players' own moves in a broadcast are not the user's to take away.
+    if (cur === 0 || (round && isMain(tree, cur))) return;
     const r = remove(tree, cur);
     setGame({ tree: r.tree, cur: r.at });
     setNotes(notesIn(r.tree, notes));
@@ -272,28 +280,26 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   // A broadcast game that is being played: new moves are added as they come,
   // and whoever is looking at the last one is taken along.
   const playing = round?.games && round.index >= 0 ? round.games[round.index] : undefined;
-  const followed = useRef({ game: playing, version });
+  // The notes that came with the game: one the user took away stays away.
+  const cameWith = useRef<{ version: number; notes: Notes }>({ version, notes: seed.notes });
   useEffect(() => {
-    const was = followed.current;
-    if (!playing || was.game?.key !== playing.key || was.version !== version) {
-      followed.current = { game: playing, version };
-      return;
-    }
-    if (was.game.pgn === playing.pgn && was.game.fen === playing.fen) return;
+    // Also on the first look: a board brought back after a restart, or left for a while, has the moves of then.
+    if (!playing) return;
     let live = true;
-    Promise.all([readRoundGame(was.game), readRoundGame(playing)])
-      .then(([old, now]) => {
+    readRoundGame(playing)
+      .then((now) => {
         if (!live) return;
-        followed.current = { game: playing, version };
         const b = last.current;
-        const next = followGame(b.tree, b.cur, now.tree, old.tree);
-        const added = Object.fromEntries(Object.entries(now.notes).filter(([k]) => !(k in b.notes) && !(k in old.notes)));
+        const next = followGame(b.tree, b.cur, now.tree);
+        const had = cameWith.current.version === version ? cameWith.current.notes : now.notes;
+        cameWith.current = { version, notes: now.notes };
+        const added = Object.fromEntries(Object.entries(now.notes).filter(([k]) => !(k in b.notes) && !(k in had)));
         const notesNow = Object.keys(added).length ? { ...b.notes, ...added } : b.notes;
         // The players' moves are not the user's changes: nothing to undo or to keep.
         const o = opening.current;
         if (o.tree === b.tree && o.notes === b.notes) opening.current = { ...o, tree: next.tree, notes: notesNow };
         last.current = { tree: next.tree, cur: next.cur, notes: notesNow };
-        setGame(next);
+        if (next.tree !== b.tree || next.cur !== b.cur) setGame(next);
         setNotes(notesNow);
         setHeader((h) => (h && now.line.header ? { ...h, result: now.line.header.result, plies: now.line.header.plies } : h));
       })
@@ -425,8 +431,11 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
     return null;
   };
   // At the last move of a game being played, the clocks run.
-  const atLive = !!playing?.live && playing.fen?.split(' ')[0] === (cur === 0 ? startFen : tree.nodes[cur].move!.fen).split(' ')[0];
   const hasClocks = useMemo(() => tree.nodes.some((n) => n.extra?.commands?.includes('%clk')), [tree]);
+  const onMainLine = isMain(tree, cur);
+  /** In a live game the end is where the next move is about to appear, so there is no way to go from here. */
+  const atGameEnd = onMainLine && ply === mainMoves.length;
+  const atLive = !!playing?.live && atGameEnd;
   const player = (side: Color) => {
     if (!hasClocks && !playing) return null;
     const ms = clockAt(side);
@@ -438,10 +447,6 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
       </span>
     );
   };
-
-  const onMainLine = isMain(tree, cur);
-  /** In a live game the end is where the next move is about to appear, so there is no way to go from here. */
-  const atGameEnd = onMainLine && ply === mainMoves.length;
 
   // Position (legal moves, status) for the current board.
   useEffect(() => {
@@ -802,12 +807,9 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   /** In a broadcast game: whose move it is in the position shown, unless the game ended there. */
   const turnShown = !!playing && !over && (playing.live || !atGameEnd);
   /** To the move just played in a live game, past whatever was tried on the board. */
-  const toLive = () =>
-    setGame((g) => {
-      const at = playing?.fen?.split(' ')[0];
-      const node = [...g.tree.nodes].reverse().find((n) => n.move && n.move.fen.split(' ')[0] === at);
-      return { ...g, cur: node?.id ?? mainline(g.tree).pop() ?? 0 };
-    });
+  const toLive = () => setGame((g) => ({ ...g, cur: mainline(g.tree).pop() ?? 0 }));
+  /** The move just played, with its number: "34. Qb6". */
+  const newest = playing?.live && mainMoves.length ? `${moveLabel(startFen, mainMoves.length - 1)} ${mainMoves[mainMoves.length - 1].san}` : null;
   // A finished position shows its result rather than an evaluation.
   const evalShown =
     ending && !locked
@@ -933,6 +935,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
                   penColor={penColor}
                   setPenColor={setPenColor}
                   annotate={annotate}
+                  fixed={!!round}
                   tree={tree}
                   current={cur}
                   notes={notes}
@@ -1194,18 +1197,24 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
   return (
     <div className="workspace analysis-workspace" style={{ ["--side-w" as string]: `${layout.sideWidth}px` }}>
       {details}
+      {beside && round && <RoundPanel round={round} onMove={onMoveInRound} onOverview={onTournament} onHide={() => setPref('roundPanel', false)} />}
       {marking && savedKey && header && <MarkGames shell={shell} path={from.dbPath!} ids={[header.id]} games={[header]} onClose={() => setMarking(false)} />}
       <div className="board-column">
         <div className="board-stack">
         {playing && (
           <div className="turn-row live-row">
             {playing.live ? <LiveBadge /> : <span className="bc-badge">{playing.result.replace('1/2-1/2', '½-½')}</span>}
-            {playing.live && !atLive && !atGameEnd ? (
-              <button className="live-back" onClick={toLive} title="Go to the move just played">
-                {toMove(playing) && <TurnDot side={toMove(playing)!} />}
-                Go to the live move
-                {toMove(playing) && <RunningClock game={playing} side={toMove(playing)!} />}
-              </button>
+            {playing.live && !atLive ? (
+              <span className="live-now">
+                {newest ? `Now ${newest}` : 'Not begun yet'}
+                {toMove(playing) && (
+                  <>
+                    {' · '}
+                    <TurnDot side={toMove(playing)!} />
+                    <RunningClock game={playing} side={toMove(playing)!} />
+                  </>
+                )}
+              </span>
             ) : (
               turnShown && <span>{turnOf(fen) === 'w' ? 'White to move' : 'Black to move'}</span>
             )}
@@ -1264,6 +1273,11 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
           <button className="icon-button" onClick={() => setPly(moves.length)} disabled={ply >= moves.length} title="End (↓)">
             <Icon name="last" />
           </button>
+          {playing?.live && (
+            <button className={`button live-button ${atLive ? 'on' : ''}`} onClick={toLive} disabled={atLive} title={atLive ? 'You are at the move just played, and go along with the game' : 'Go to the move just played, and along with the game'}>
+              <span className="bc-dot live" aria-hidden /> {atLive ? 'At the live move' : 'Go to the live move'}
+            </button>
+          )}
           <span className="controls-gap" />
           <button className="icon-button" onClick={() => setOrientation(orientation === 'w' ? 'b' : 'w')} title="Flip board (F)">
             <Icon name="flip" />
@@ -1294,7 +1308,7 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
             </button>
           </div>
         )}
-        {round && (
+        {round && !beside && (
           <div className="list-bar round-bar">
             <button className="icon-button" onClick={() => onMoveInRound({ delta: -1 })} disabled={stepRoundIndex(round, -1) === null} aria-label="Previous game" title="Previous game of the round (Ctrl+Alt+Left)">
               <Icon name="prev" />
@@ -1321,9 +1335,14 @@ export function Analysis({ shell, line, resume, version, active, list, onStepLis
               <Icon name="next" />
             </button>
             <span className="round-where">
-              <span className="muted small list-label" title={round.tourName}>
+              <button className="link small list-label" title="Show the tournament on the Broadcasts screen" onClick={onTournament}>
                 {round.tourName}
-              </span>
+              </button>
+              {wide && (
+                <button className="link small" onClick={() => setPref('roundPanel', true)}>
+                  Show the games
+                </button>
+              )}
               {round.rounds && round.rounds.length > 1 ? (
                 <select className="round-pick" aria-label="Round" value={round.roundId} onChange={(e) => onMoveInRound({ roundId: e.target.value })} title="Another round of this tournament">
                   {round.rounds.map((r) => (

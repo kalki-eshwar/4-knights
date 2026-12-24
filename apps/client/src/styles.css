@@ -6876,7 +6876,7 @@ table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal;
 .clock-time { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-2); font-size: 13px; padding: 1px 6px; border: 1px solid var(--border); }
 .clock-time.running { color: var(--bg); background: var(--text); border-color: var(--text); font-weight: 600; }
 .bc-time { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; }
-.bc-time .turn-dot, .board-player .turn-dot, .bc-preview .turn-dot, .live-back .turn-dot { flex: none; width: 11px; height: 11px; }
+.bc-time .turn-dot, .board-player .turn-dot, .bc-preview .turn-dot, .live-now .turn-dot { flex: none; width: 11px; height: 11px; }
 .bc-badge.live { display: inline-flex; align-items: center; gap: 5px; }
 .bc-badge.live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: live-pulse 1.6s ease-in-out infinite; }
 @keyframes live-pulse { 50% { opacity: .25; } }
@@ -6884,8 +6884,6 @@ table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal;
 .live-row { justify-content: flex-start; gap: 10px; height: 28px; font-size: 13px; color: var(--text-2); }
 .bc-held { font-weight: 600; color: var(--text); }
 .live-held { margin-left: auto; white-space: nowrap; }
-.live-back { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
-.live-back:hover { border-color: var(--text-2); }
 .bc-preview { position: fixed; z-index: 60; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; justify-items: center; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); pointer-events: none; }
 .bc-preview p { margin: 0; }
 .bc-preview .diagram { margin: 0; }
@@ -6914,6 +6912,32 @@ table.bc-games { display: table; width: 100%; min-width: 0; white-space: normal;
 .round-where { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .round-where .list-label { text-align: left; }
 .round-pick { max-width: 55%; text-overflow: ellipsis; }
+
+/* The tournament beside the board: its rounds and games */
+.round-panel { flex: none; width: clamp(210px, 21vw, 290px); min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 0 10px 10px; box-sizing: border-box; border-right: 1px solid var(--border); background: var(--surface); }
+.rp-head { display: flex; align-items: flex-start; gap: 6px; padding-right: 6px; }
+.rp-title { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 650; line-height: 1.3; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.rp-title:hover { text-decoration: underline; }
+.rp-round { display: grid; gap: 3px; padding-right: 10px; }
+.rp-round select { width: 100%; }
+.rp-count { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 20px; }
+.rp-games { flex: 1 1 0; min-height: 0; overflow-y: auto; border-top: 1px solid var(--border); }
+.rp-game { display: flex; gap: 8px; width: 100%; padding: 7px 10px 7px 6px; border: 0; border-bottom: 1px solid var(--border); border-left: 3px solid transparent; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.rp-game:hover { background: var(--surface-2); }
+.rp-game.on { background: var(--surface-2); border-left-color: var(--art); }
+.rp-board { flex: none; width: 20px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.rp-sides { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.rp-side { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-game.on .rp-name { font-weight: 600; }
+.rp-colour { flex: none; width: 9px; height: 9px; border: 1px solid var(--text-2); background: #fff; }
+.rp-colour.b { background: #222; }
+.rp-side .turn-dot { flex: none; width: 8px; height: 8px; }
+.rp-side .clock-time { font-size: 12px; font-variant-numeric: tabular-nums; }
+.rp-points { font-variant-numeric: tabular-nums; }
+.live-button { display: inline-flex; align-items: center; gap: 7px; margin-left: 6px; }
+.live-button.on, .live-button.on:disabled { opacity: 1; background: none; border-color: transparent; color: var(--text-2); }
+.live-now { display: inline-flex; align-items: center; gap: 7px; }
 
 /* ---------- Changing stored games ---------- */
 

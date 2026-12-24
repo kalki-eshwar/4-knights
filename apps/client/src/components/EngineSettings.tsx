@@ -124,7 +124,7 @@ export function EngineSettings({ path, compact = false, cores: known }: { path: 
           <span>{MAIN.Threads}</span>
           <div className="chips">
             {[1, 2, 4, 8, 16, 32, 64]
-              .filter((n) => n <= Math.min(threads.max ?? 1024, Math.max(cores * 2, 4)))
+              .filter((n) => n <= Math.min(threads.max ?? 1024, Math.max(cores - 1, 1)))
               .map((n) => (
                 <button key={n} className={`chip ${Number(value(threads)) === n ? 'active' : ''}`} onClick={() => set(threads, String(n))}>
                   {n}
@@ -134,6 +134,7 @@ export function EngineSettings({ path, compact = false, cores: known }: { path: 
               Max
             </button>
             {control(threads)}
+            {Number(value(threads)) > cores - 1 && cores > 1 && <p className="muted small">4Knights uses {cores - 1} at most: one core stays free, so that the screen keeps up.</p>}
           </div>
         </div>
       )}

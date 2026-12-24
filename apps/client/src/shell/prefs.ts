@@ -25,6 +25,8 @@ export interface Prefs {
   livePuzzles: boolean;
   /** How the app moves: quick and light, or with some weight. */
   feel: 'light' | 'weighty';
+  /** The rounds and games of a broadcast stand beside its board. */
+  roundPanel: boolean;
   /** What the pieces sound like. */
   sound: SoundSet | 'off';
   /** How loud, 0 to 100. */
@@ -41,11 +43,12 @@ export const PREF_KEYS: Record<keyof Prefs, string> = {
   askToSave: 'sq.save.ask',
   feel: 'sq.feel',
   livePuzzles: 'sq.puzzles.live',
+  roundPanel: 'sq.round.panel',
   sound: 'sq.sound',
   volume: 'sq.sound.volume',
 };
 
-export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false, sound: 'wood', volume: 70 };
+export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false, roundPanel: true, sound: 'wood', volume: 70 };
 
 /** A stored value made sound: anything unexpected is the default. */
 export function cleanPref<K extends keyof Prefs>(key: K, raw: unknown): Prefs[K] {
@@ -71,6 +74,7 @@ function load(): Prefs {
     askToSave: cleanPref('askToSave', storageGet<unknown>(PREF_KEYS.askToSave, null)),
     livePuzzles: cleanPref('livePuzzles', storageGet<unknown>(PREF_KEYS.livePuzzles, null)),
     feel: cleanPref('feel', storageGet<unknown>(PREF_KEYS.feel, null)),
+    roundPanel: cleanPref('roundPanel', storageGet<unknown>(PREF_KEYS.roundPanel, null)),
     sound: cleanPref('sound', storageGet<unknown>(PREF_KEYS.sound, null)),
     volume: cleanPref('volume', storageGet<unknown>(PREF_KEYS.volume, null)),
   };

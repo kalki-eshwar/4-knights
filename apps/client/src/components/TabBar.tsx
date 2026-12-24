@@ -10,7 +10,7 @@ import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { RIcon } from './Art';
 import { screenInfo } from '../shell/screens';
-import { HOME_ID, lineFen, lineLength, tabTitle, type Tab } from '../shell/tabs';
+import { gameTitle, HOME_ID, lineFen, lineLength, tabTitle, type Tab } from '../shell/tabs';
 import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
 import { TAGLINE } from '../logo';
 import { placeText } from '../shell/place';
@@ -64,7 +64,8 @@ function Preview({ tab, shell }: { tab: Tab; shell: Shell }) {
     <div className="tab-preview game">
       {fen && <Diagram fen={fen} size={150} orientation={tab.snap?.orientation ?? tab.line?.orientation ?? 'w'} />}
       <div className="preview-text">
-        <strong>{tabTitle(tab, (m) => screenInfo(m).label)}</strong>
+        <strong>{gameTitle(tab)}</strong>
+        {tab.round && <span className="muted small">{[tab.round.tourName, tab.round.roundName].filter(Boolean).join(' · ')}</span>}
         {header && (
           <span className="muted small">
             {resultText(header.result)}
@@ -277,6 +278,8 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, pre
             >
               {home ? (
                 <Logo size={22} />
+              ) : t.round ? (
+                <RIcon name="trophy" size={16} />
               ) : t.kind === 'game' ? (
                 <Icon name="board" size={16} />
               ) : dbTab ? (
@@ -284,7 +287,7 @@ export function TabBar({ shell, tabs, activeId, onActivate, onClose, onMove, pre
               ) : (
                 <RIcon name={screenInfo(t.module ?? '').icon} size={16} />
               )}
-              {t.round?.games?.[t.round.index]?.live && <span className="bc-dot live" role="img" aria-label="Live" title="Being played now" />}
+              {t.round?.games?.some((g) => g.live) && <span className="bc-dot live" role="img" aria-label="Live" title="Being played now" />}
               <span className="tab-title">{label}</span>
               {!home && (
                 <button

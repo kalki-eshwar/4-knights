@@ -263,8 +263,9 @@ describe('the games of a broadcast round', () => {
 
   test('a game is found again by its key when the round is read again, else by its old place', () => {
     assert.equal(roundIndexOf([g('x'), g('a'), g('b')], 'b', 1), 2);
-    assert.equal(roundIndexOf([g('x'), g('y')], 'gone', 1), 1);
-    assert.equal(roundIndexOf([g('x')], 'gone', 5), -1);
+    assert.equal(roundIndexOf([g('x'), g('y')], 'gone', 1), -1, 'another game is not the one that was there');
+    assert.equal(roundIndexOf([g('x'), g('y')], '', 1), 1);
+    assert.equal(roundIndexOf([g('x')], '', 5), -1);
     assert.equal(roundIndexOf([g('x')], 'gone', -1), -1);
   });
 

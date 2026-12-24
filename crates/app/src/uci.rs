@@ -118,12 +118,26 @@ pub fn default_threads() -> usize {
 
 /// The threads for one of `share` engines analysing side by side on `cores`
 /// cores: what was chosen for it, but no more than an even share, or the
-/// greediest engine would leave the others standing still.
+/// greediest engine would leave the others standing still. One core always
+/// stays free: an engine on all of them, or on more threads than there are
+/// cores, holds up everything else on the computer, this program's own
+/// screen included.
 pub fn shared_threads(chosen: usize, share: usize, cores: usize) -> usize {
-    if share < 2 {
-        return chosen.max(1);
+    let free = cores.saturating_sub(1).max(1);
+    chosen.min(free).min(cores / share.max(1)).max(1)
+}
+
+/// Lets everything else on the computer go before the program `pid`: an engine
+/// takes all the time there is, and must not take it from the screen.
+fn give_way(pid: u32) {
+    if cfg!(unix) {
+        let _ = Command::new("renice")
+            .args(["-n", "10", "-p", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
-    chosen.min(cores / share).max(1)
 }
 
 /// What a finished (or stopped) search found.
@@ -178,12 +192,14 @@ impl UciEngine {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // No console window.
-            command.creation_flags(0x0800_0000);
+            // No console window, and below the usual priority (see `give_way`).
+            command.creation_flags(0x0800_0000 | 0x0000_4000);
         }
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start {}: {e}", path.display()))?;
+        // Before it starts its threads: they take after it.
+        give_way(child.id());
         let stdin = child.stdin.take().ok_or("The engine has no input.")?;
         let stdout = child.stdout.take().ok_or("The engine has no output.")?;
         let (send, lines) = mpsc::channel();
@@ -236,15 +252,15 @@ impl UciEngine {
     }
 
     fn handshake(&mut self) -> Result<(), String> {
-        self.send("uci")?;
+        let not_one = format!(
+            "{} did not answer `uci`. Is it a UCI chess engine?",
+            self.path.display()
+        );
+        // A program that is no engine may be gone before it is spoken to.
+        self.send("uci").map_err(|_| not_one.clone())?;
         let deadline = Instant::now() + START_WAIT;
         loop {
-            let line = self.next_line(deadline).ok_or_else(|| {
-                format!(
-                    "{} did not answer `uci`. Is it a UCI chess engine?",
-                    self.path.display()
-                )
-            })?;
+            let line = self.next_line(deadline).ok_or_else(|| not_one.clone())?;
             let line = line.trim();
             if line == "uciok" {
                 break;
@@ -570,7 +586,9 @@ mod tests {
 
     #[test]
     fn engines_side_by_side_share_the_cores() {
-        assert_eq!(shared_threads(16, 1, 12), 16, "alone, as chosen");
+        assert_eq!(shared_threads(8, 1, 12), 8, "alone, as chosen");
+        assert_eq!(shared_threads(16, 1, 12), 11, "one core stays free");
+        assert_eq!(shared_threads(4, 0, 1), 1);
         assert_eq!(shared_threads(16, 2, 12), 6);
         assert_eq!(shared_threads(2, 2, 12), 2, "never more than chosen");
         assert_eq!(shared_threads(8, 4, 2), 1, "always one");

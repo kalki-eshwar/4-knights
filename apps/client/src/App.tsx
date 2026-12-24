@@ -54,7 +54,7 @@ import { screenInfo } from './shell/screens';
 import type { ModuleId } from './shell/modules';
 import { ribbonFor, type Now } from './shell/ribbon';
 import { SECTIONS, sectionOf, type SectionId } from './shell/sections';
-import { lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, unsaved, withSnapshot, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
+import { roundTabOf, withTabAfter, lastGameTab, afterClose, asksForTab, backFrom, boardToReuse, HOME_ID, openPlace, wentBack, type Place, homeTab, indexInList, movedTabs, moveTab, newGameId, renumberedTabs, restoreTabs, roundIndexOf, saveTabs, stepIndex, tabTitle, unsaved, withSnapshot, withTab, withoutTab, type GameList, type GameListSeed, type RoundList, type Snapshot, type Tab } from './shell/tabs';
 import { accountServer } from './shell/cloud/account';
 import { CloudServer, serviceOf } from './shell/cloud/server';
 import { People } from './modules/People';
@@ -62,7 +62,7 @@ import { Bars } from './components/Bars';
 import { RestartNotice } from './components/RestartNotice';
 import { useServerWatch } from './shell/serverWatch';
 import { fetchGames, fetchTour, type RoundGame } from './shell/broadcasts';
-import { mainline, movesOf, type GTree } from './shell/gametree';
+import { followGame, mainline, movesOf, type GTree } from './shell/gametree';
 import { lineOfGame } from './shell/storedGame';
 import { buildTreePgn } from './shell/pgn';
 import { isBusy, openInTurn } from './shell/mainDb';
@@ -76,6 +76,7 @@ import { notesKey } from './shell/storedGame';
 import { buildPgn } from './shell/pgn';
 import { readPasted } from './shell/paste';
 import { readRoundGame } from './shell/roundGame';
+import { keepTries, triesOf } from './shell/roundTries';
 import { watchRound } from './shell/liveRound';
 import type { PaneTab } from './shell/pane';
 import { PasteDialog } from './components/PasteDialog';
@@ -165,6 +166,8 @@ export interface Shell {
   openGameFrom: (id: number, seed: GameListSeed) => Promise<void>;
   /** Opens game `index` of a broadcast round on a board that steps through the round's games. */
   openRound: (src: RoundSource, index: number) => Promise<void>;
+  /** The tournament a board asked the Broadcasts screen to show; `n` changes with every request. */
+  tourRequest: { tour: string; round: string; n: number } | null;
   /** Shows the changelog. */
   openChangelog: () => void;
   /** Opens the analysis board with one of its panes in front (the engine, the database...). */
@@ -489,6 +492,8 @@ export default function App() {
       const left = tabsRef.current[at];
       const what = left && unsaved(left);
       if (!what) return;
+      // Not to come back with the broadcast game either.
+      if (left.round) keepTries(left.round.key, null);
       const key = what === 'changes' ? notesKey(left.snap?.dbPath, left.snap?.header?.id) : null;
       const kept = key ? loadSaved(key) : null;
       if (key) keepChanges(key, null);
@@ -801,44 +806,89 @@ export default function App() {
 
   // The games of a broadcast round: open one, step through them, jump to one or to another round.
   // One that is being played opens at the move just made, a finished one at its start.
+  // What the user tried in it before is still there.
   const lineOfRoundGame = useCallback(async (g: RoundGame): Promise<Line> => {
     const got = await readRoundGame(g);
-    return { ...got.line, imported: { tree: got.tree, notes: got.notes }, cur: g.live ? (mainline(got.tree).pop() ?? 0) : 0 };
+    const tried = triesOf(g.key);
+    const tree = tried ? followGame(tried.tree, 0, got.tree).tree : got.tree;
+    const notes = tried ? { ...got.notes, ...tried.notes } : got.notes;
+    return { ...got.line, imported: { tree, notes }, cur: g.live ? (mainline(tree).pop() ?? 0) : 0, own: tried ? true : undefined };
   }, []);
+  /** Keeps what was tried in the broadcast game on a tab, as another game takes its place. */
+  const keepRoundGame = useCallback((t: Tab | undefined) => {
+    if (t?.round?.key && t.snap && t.own) keepTries(t.round.key, { tree: t.snap.tree, notes: t.snap.notes });
+  }, []);
+  /** Puts game `l` of `round` on the tab `id`. */
+  const showInRound = useCallback(
+    (id: string, l: Line, round: RoundList) => {
+      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, own: l.own, saved: undefined, list: undefined, round } : t)));
+      if (boardTab.current === id) setBoard(l);
+    },
+    [commit, setBoard],
+  );
 
+  // Every tournament has one tab, beside the screen it was opened from: its games follow each other there.
+  // The game asked for last is the one that is shown, however long another takes to read.
+  const roundSeq = useRef(0);
+  const [tourRequest, setTourRequest] = useState<Shell['tourRequest']>(null);
   const openRound = useCallback(
     async (src: RoundSource, index: number) => {
       const g = src.games?.[index];
       if (!g) return;
-      const newTab = inNewTab();
+      const seq = ++roundSeq.current;
+      const round: RoundList = { ...src, key: g.key, index, readAt: Date.now() };
       try {
+        const shown = roundTabOf(tabsRef.current, src.tourId);
+        // Already on its board: that is where it is, with whatever was tried.
+        if (shown?.round?.key === g.key) {
+          commit(tabsRef.current.map((t) => (t.id === shown.id ? { ...t, round } : t)));
+          return setActiveId(shown.id);
+        }
+        keepRoundGame(shown);
         const l = await lineOfRoundGame(g);
-        openGameTab(l, { newTab, section: 'analyse', round: { ...src, key: g.key, index, readAt: Date.now() } });
+        if (seq !== roundSeq.current) return;
+        const there = roundTabOf(tabsRef.current, src.tourId);
+        if (there) {
+          boardTab.current = there.id;
+          showInRound(there.id, l, round);
+          setActiveId(there.id);
+        } else if (phoneRef.current) openGameTab(l, { section: 'analyse', round });
+        else {
+          const id = newGameId();
+          const here = activeRef.current;
+          commit(withTabAfter(tabsRef.current, { id, kind: 'game', line: l, version: 1, round, section: 'analyse', own: l.own, from: here }, here));
+          boardTab.current = id;
+          setBoard(l);
+          setActiveId(id);
+        }
       } catch (e) {
-        notify((e as Error).message, 'error');
+        if (seq === roundSeq.current) notify((e as Error).message, 'error');
       }
     },
-    [inNewTab, lineOfRoundGame, notify, openGameTab],
+    [commit, keepRoundGame, lineOfRoundGame, notify, openGameTab, setActiveId, setBoard, showInRound],
   );
 
-  const roundSeq = useRef(0);
   const moveInRound = useCallback(
     async (id: string, to: { delta?: number; index?: number; roundId?: string }) => {
       const r = tabsRef.current.find((t) => t.id === id)?.round;
-      const leave = r && (await askToSave([id], 'replace'));
-      if (!leave) return;
+      if (!r) return;
       const seq = ++roundSeq.current;
       try {
-        let { games, roundId, roundName } = r;
+        let { games, roundId, roundName, readAt } = r;
         let index = to.index ?? -1;
         if (to.roundId && to.roundId !== r.roundId) {
           games = (await fetchGames(to.roundId)).games;
+          readAt = Date.now();
           roundId = to.roundId;
           roundName = r.rounds?.find((x) => x.id === to.roundId)?.name ?? roundName;
-          index = 0;
+          // What is being played, else the first board.
+          index = Math.max(0, games.findIndex((g) => g.live && g.plies > 0));
         } else {
-          // A round being played has new games and moves: read it again when it has been a while.
-          if (!games || Date.now() - r.readAt > 20_000) games = (await fetchGames(r.roundId)).games;
+          // The games known are shown at once: a round that is being played is followed, and brings what is new.
+          if (!games) {
+            games = (await fetchGames(r.roundId)).games;
+            readAt = Date.now();
+          }
           if (to.delta !== undefined) {
             const here = roundIndexOf(games, r.key, r.index);
             index = here < 0 ? -1 : here + to.delta;
@@ -847,21 +897,22 @@ export default function App() {
         if (seq !== roundSeq.current) return;
         const g = games[index];
         if (!g) {
-          notify(to.delta ? 'That was the last game of the round.' : 'That game is not in the round.', 'info');
+          notify(to.delta ? 'That was the last game of the round.' : games.length ? 'That game is not in the round.' : `${roundName} has no games yet.`, 'info');
           return;
         }
+        if (g.key === r.key) return;
+        keepRoundGame(tabsRef.current.find((t) => t.id === id));
         const l = await lineOfRoundGame(g);
-        const now = tabsRef.current.find((t) => t.id === id);
-        if (seq !== roundSeq.current || !now?.round) return;
-        leave();
-        const round: RoundList = { ...now.round, roundId, roundName, games, key: g.key, index, readAt: Date.now() };
-        commit(tabsRef.current.map((t) => (t.id === id ? { ...t, line: l, version: (t.version ?? 0) + 1, snap: undefined, own: false, saved: undefined, round } : t)));
-        if (boardTab.current === id) setBoard(l);
+        const now = tabsRef.current.find((t) => t.id === id)?.round;
+        if (seq !== roundSeq.current || !now) return;
+        // The round went on while the game was read: what is newer stays.
+        const newer = now.roundId === roundId && now.games && now.readAt > readAt && now.games.some((x) => x.key === g.key) ? now : { games, readAt };
+        showInRound(id, l, { ...now, roundId, roundName, games: newer.games, key: g.key, index: newer.games!.findIndex((x) => x.key === g.key), readAt: newer.readAt });
       } catch (e) {
         if (seq === roundSeq.current) notify((e as Error).message, 'error');
       }
     },
-    [commit, lineOfRoundGame, notify, setBoard],
+    [keepRoundGame, lineOfRoundGame, notify, showInRound],
   );
 
   // A round tab brought back after a restart reads its round again when it is shown, so that it can step.
@@ -884,8 +935,8 @@ export default function App() {
     };
   }, [roundTab?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // While a game of a round is being played, the board in front of the user keeps up with it.
-  const livePlay = activeTab.kind === 'game' && activeTab.round?.games?.[activeTab.round.index]?.live ? activeTab : null;
+  // While a round is being played, the board in front of the user and the games beside it keep up with it.
+  const livePlay = activeTab.kind === 'game' && activeTab.round?.games?.some((g) => g.live) ? activeTab : null;
   const liveRound = livePlay?.round?.roundId;
   useEffect(() => {
     if (!livePlay || !liveRound) return;
@@ -896,7 +947,6 @@ export default function App() {
       // Another game or round may have been chosen meanwhile.
       if (!r || r.roundId !== liveRound || r.games === games) return;
       const index = games.findIndex((g) => g.key === r.key);
-      if (index < 0) return;
       commit(tabsRef.current.map((t) => (t.id === id ? { ...t, round: { ...t.round!, games, index, readAt: at } } : t)));
     });
   }, [livePlay?.id, liveRound]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1676,6 +1726,7 @@ export default function App() {
     openDatabaseTab,
     openOwnDatabase,
     openRound,
+    tourRequest,
     editDatabase,
     addKnownDatabase,
     info,
@@ -1822,6 +1873,10 @@ export default function App() {
                   onStepList={(d) => void stepList(t.id, d)}
                   round={t.round}
                   onMoveInRound={(to) => void moveInRound(t.id, to)}
+                  onTournament={() => {
+                    if (t.round) setTourRequest((r) => ({ tour: t.round!.tourId, round: t.round!.roundId, n: (r?.n ?? 0) + 1 }));
+                    go('broadcasts');
+                  }}
                   onSnapshot={(snap) => snapshotOf(t.id, snap)}
                   onSaver={(save) => {
                     savers.current.set(t.id, save);
