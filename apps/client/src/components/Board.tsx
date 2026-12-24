@@ -10,6 +10,8 @@ import type { Color, Legal } from '../types';
 import { useBoardPrefs } from '../boardTheme';
 import { useStage } from '../board3d/stage';
 import type { Rival3D, View3D } from '../board3d/view';
+import { soundOfStep } from '../sound/moves';
+import { playSound, readySounds, wakeSounds } from '../sound/play';
 import type { Tint } from '../board3d/materials';
 
 /** The colours of the marks on the 3D board: red, green, blue and how strong. */
@@ -85,6 +87,8 @@ interface Drag {
 
 export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSquare, arrows: given = [], flash, shapes = [], onShapes, draw = null, blindfold = false, rival = null }: Props) {
   const boardRef = useRef<HTMLDivElement>(null);
+  /** The 3D picture, while there is one. */
+  const view = useRef<View3D | null>(null);
   const [size, setSize] = useState(480);
   const [selected, setSelected] = useState<string | null>(null);
   const [drag, setDragState] = useState<Drag | null>(null);
@@ -121,6 +125,19 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   if (drawing && drawing.to === drawing.from) lit.set(drawing.from, drawing.color);
 
   const pieces = useMemo(() => parseBoard(fen), [fen]);
+
+  // A piece is heard when it stands: at once here, on the 3D board when it gets there.
+  const heard = useRef(fen);
+  useEffect(() => {
+    const before = heard.current;
+    heard.current = fen;
+    const s = before === fen ? null : soundOfStep(before, fen);
+    // Boards behind another screen are silent.
+    if (!s || !boardRef.current?.getClientRects().length) return;
+    if (view.current) view.current.whenDown(() => void playSound(s));
+    else void playSound(s);
+  }, [fen]);
+  useEffect(readySounds, []);
   const turn: Color = fen.split(' ')[1] === 'b' ? 'b' : 'w';
 
   useEffect(() => {
@@ -188,7 +205,6 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
   const prefs = useBoardPrefs();
   const Board3D = useStage(boardRef, prefs.view === '3d');
   const solid = Board3D !== null;
-  const view = useRef<View3D | null>(null);
   const turning = useRef<{ id: number; x: number; y: number } | null>(null);
   useEffect(() => {
     if (!solid) return;
@@ -299,6 +315,7 @@ export function Board({ fen, orientation, legal = [], onMove, lastMove, checkSqu
     // A second finger, or a palm, on the board is not a move.
     if (!e.isPrimary) return;
     lastPointerDown.current = performance.now();
+    wakeSounds();
     if (e.pointerType !== 'mouse') touchOnBoard.current = true;
     releaseButtonFocus();
     if (onShapes && (e.button === 2 || (draw && e.button === 0))) {

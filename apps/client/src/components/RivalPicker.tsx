@@ -1,4 +1,4 @@
-// Who sits across the 3D board when you play the engine.
+// Who sits across the 3D board when you play the engine. Part of the 3D board's settings.
 
 import arjun from '../assets/people/arjun.webp';
 import betty from '../assets/people/betty.webp';
@@ -13,8 +13,7 @@ const FACE: Record<RivalId, string> = { turk, kofi, arjun, betty, daisy };
 
 export function RivalPicker({ prefs, onChange }: { prefs: BoardPrefs; onChange: (p: BoardPrefs) => void }) {
   const problem = useStageProblem();
-  // They need the 3D board: on the flat one nobody is there.
-  const now = prefs.view === '3d' && !problem ? prefs.rival : 'none';
+  const now = problem ? 'none' : prefs.rival;
   const chosen = RIVALS.find((r) => r.id === now);
   return (
     <div className="rivals">
@@ -28,7 +27,7 @@ export function RivalPicker({ prefs, onChange }: { prefs: BoardPrefs; onChange: 
             className={`rival ${now === r.id ? 'active' : ''}`}
             onClick={() => {
               stageRetry();
-              onChange({ ...prefs, view: '3d', rival: r.id });
+              onChange({ ...prefs, rival: r.id });
             }}
           >
             <img src={FACE[r.id]} alt="" width={56} height={56} />
@@ -42,7 +41,7 @@ export function RivalPicker({ prefs, onChange }: { prefs: BoardPrefs; onChange: 
           <span>Nobody</span>
         </button>
       </div>
-      <span className="muted small">{problem ? `${problem} So nobody can sit there.` : chosen ? `${chosen.about}.` : 'Choosing somebody shows the board in 3D.'}</span>
+      <span className="muted small">{problem ? `${problem} So nobody can sit there.` : chosen ? `${chosen.about}.` : 'The chair stays empty.'}</span>
     </div>
   );
 }

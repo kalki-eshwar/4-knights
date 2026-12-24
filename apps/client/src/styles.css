@@ -7283,3 +7283,9 @@ p:has(> .button) { margin-bottom: 8px; }
 @media (max-width: 760px) {
   .mail-lists > :last-child { order: -1; }
 }
+
+/* ---------- Sounds ---------- */
+
+.sound-settings { display: grid; gap: 10px; min-width: 0; }
+.sound-volume { display: flex; align-items: center; gap: 12px; }
+.sound-volume input { flex: 1; min-width: 0; accent-color: var(--text); }

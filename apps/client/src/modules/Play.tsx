@@ -14,7 +14,6 @@ import { call } from '../api';
 import { START_FEN, storageGet, storageSet } from '../chess';
 import { Board } from '../components/Board';
 import { stageRetry, useStageProblem } from '../board3d/stage';
-import { RivalPicker } from '../components/RivalPicker';
 import { RIVALS, useBoardPrefs } from '../boardTheme';
 import { type GameAction, GameLayout, type PlayerSide } from '../components/GameLayout';
 import { Icon } from '../components/Icon';
@@ -654,10 +653,6 @@ export function Play({ shell, active }: { shell: Shell; active: boolean }) {
               ))}
             </div>
             <span className="muted small">{levelName(setup.level)}</span>
-          </div>
-          <div className="setting">
-            <span className="setting-label">Across the board</span>
-            <RivalPicker prefs={prefs} onChange={shell.setBoardPrefs} />
           </div>
           <div className="setting">
             <span className="setting-label">Handicap</span>

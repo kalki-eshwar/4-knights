@@ -4,6 +4,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { storageGet, storageSet } from '../chess';
+import { SOUND_SETS, type SoundSet } from '../sound/knocks';
 
 export interface Prefs {
   /** A white or black circle above the board says whose turn it is. */
@@ -24,6 +25,10 @@ export interface Prefs {
   livePuzzles: boolean;
   /** How the app moves: quick and light, or with some weight. */
   feel: 'light' | 'weighty';
+  /** What the pieces sound like. */
+  sound: SoundSet | 'off';
+  /** How loud, 0 to 100. */
+  volume: number;
 }
 
 export const PREF_KEYS: Record<keyof Prefs, string> = {
@@ -36,15 +41,19 @@ export const PREF_KEYS: Record<keyof Prefs, string> = {
   askToSave: 'sq.save.ask',
   feel: 'sq.feel',
   livePuzzles: 'sq.puzzles.live',
+  sound: 'sq.sound',
+  volume: 'sq.sound.volume',
 };
 
-export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false };
+export const DEFAULT_PREFS: Prefs = { turnDot: false, notationView: 'moves', annotate: false, trainerMode: 'lines', lichessSync: true, newTabs: false, askToSave: true, feel: 'light', livePuzzles: false, sound: 'wood', volume: 70 };
 
 /** A stored value made sound: anything unexpected is the default. */
 export function cleanPref<K extends keyof Prefs>(key: K, raw: unknown): Prefs[K] {
   if (key === 'notationView') return (raw === 'sheet' ? 'sheet' : 'moves') as Prefs[K];
   if (key === 'trainerMode') return (raw === 'book' ? 'book' : 'lines') as Prefs[K];
   if (key === 'feel') return (raw === 'weighty' ? 'weighty' : 'light') as Prefs[K];
+  if (key === 'sound') return (raw === 'off' ? raw : (SOUND_SETS.find((s) => s === raw) ?? DEFAULT_PREFS.sound)) as Prefs[K];
+  if (key === 'volume') return (typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : DEFAULT_PREFS.volume) as Prefs[K];
   return (typeof raw === 'boolean' ? raw : DEFAULT_PREFS[key]) as Prefs[K];
 }
 
@@ -62,6 +71,8 @@ function load(): Prefs {
     askToSave: cleanPref('askToSave', storageGet<unknown>(PREF_KEYS.askToSave, null)),
     livePuzzles: cleanPref('livePuzzles', storageGet<unknown>(PREF_KEYS.livePuzzles, null)),
     feel: cleanPref('feel', storageGet<unknown>(PREF_KEYS.feel, null)),
+    sound: cleanPref('sound', storageGet<unknown>(PREF_KEYS.sound, null)),
+    volume: cleanPref('volume', storageGet<unknown>(PREF_KEYS.volume, null)),
   };
 }
 

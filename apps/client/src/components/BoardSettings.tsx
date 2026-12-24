@@ -9,6 +9,7 @@ import { clearCustomPieces, customPieces, loadCustomPieces, PIECE_SETS } from '.
 import { GLYPH } from '../chess';
 import { Icon } from './Icon';
 import { RivalPicker } from './RivalPicker';
+import { SoundSettings } from './SoundSettings';
 
 const PLACE: Record<BoardPrefs['place'], string> = { park: 'Park', library: 'Library', beach: 'Beach at sunset', roof: 'City roof at night', lake: 'Mountain lake' };
 const MEN: Record<BoardPrefs['men'], string> = { wood: 'Wood', marble: 'Marble', metal: 'Gold and steel' };
@@ -199,6 +200,10 @@ export function BoardSettings({
         </div>
         </>
         )}
+        <div className="setting">
+          <span className="setting-label">Sounds</span>
+          <SoundSettings />
+        </div>
         <label className="toggle-row">
           <input
             type="checkbox"

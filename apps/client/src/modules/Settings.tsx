@@ -12,6 +12,7 @@ import { DEFAULT_LAYOUT, setLayout, usePaneLayout } from '../shell/paneLayout';
 import { syzygyPath } from '../engines';
 import { RIcon } from '../components/Art';
 import { Icon } from '../components/Icon';
+import { SoundSettings } from '../components/SoundSettings';
 import { Switch } from '../components/Switch';
 import { usePhone } from '../shell/usePhone';
 import { ShortcutSettings } from '../components/ShortcutSettings';
@@ -260,6 +261,9 @@ function Appearance({ shell }: { shell: Shell }) {
         <button className="button" onClick={shell.openBoardSettings}>
           <RIcon name="palette" size={18} /> Change
         </button>
+      </Row>
+      <Row title="Sounds" hint="Real wooden pieces, recorded: moves, captures, castling and promotion.">
+        <SoundSettings />
       </Row>
       <Row title="Show whose turn it is" hint="A white or black circle above the board.">
         <Switch on={turnDot} onChange={(on) => setPref('turnDot', on)} label="Show whose turn it is" />

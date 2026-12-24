@@ -126,6 +126,10 @@ export class View3D {
   private taken: Standing[] = [];
   /** What is left to do for a move that is being made by hand. */
   private settle: (() => void)[] = [];
+  /** The move is being made by hand. */
+  private carrying = false;
+  /** To be told when the piece that moves stands on its square. */
+  private down: (() => void) | null = null;
   private lived = 0;
   private still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -437,6 +441,13 @@ export class View3D {
     for (const s of [...next, ...this.taken]) if (!s.held) s.mesh.visible = !hidden;
     this.dragged = null;
     if (carries.length) {
+      this.carrying = true;
+      const last = carries[carries.length - 1];
+      const { at } = last;
+      last.at = (p) => {
+        at(p);
+        if (!p) this.isDown();
+      };
       this.player!.play(carries, () => this.finishMove(true));
       if (men.length < before) this.settle.push(() => this.player?.react('gotOne'));
     } else if (rival && isMove) {
@@ -448,12 +459,32 @@ export class View3D {
     this.changed();
   }
 
+  /** Calls `f` once the move under way is done: when the piece touches the board. */
+  whenDown(f: () => void) {
+    if (this.carrying) {
+      this.down = f;
+      return;
+    }
+    const now = performance.now();
+    const left = Math.max(0, ...this.men.filter((s) => s.from).map((s) => (s.start ?? now) + MOVE_MS - now));
+    if (left > 0) window.setTimeout(f, left);
+    else f();
+  }
+
+  private isDown() {
+    this.carrying = false;
+    const f = this.down;
+    this.down = null;
+    f?.();
+  }
+
   /** Everything of a move made by hand is where it belongs, whether the hand was done or not. */
   private finishMove(done = false) {
     if (!done) this.player?.stopCarrying();
     const todo = this.settle;
     this.settle = [];
     for (const f of todo) f();
+    this.isDown();
     if (todo.length) this.changed();
   }
 

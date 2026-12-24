@@ -61,5 +61,11 @@ for other people, the AGPL asks you to offer them your modified source.
 - **The 3D board** is drawn with three.js (https://threejs.org) and
   three-mesh-bvh (https://github.com/gkjohnson/three-mesh-bvh), both under the
   MIT licence. The pieces, the places and the ray tracer are 4Knights' own.
+- **The sounds of the board** (`apps/client/src/assets/sounds`) are cut from
+  three recordings of chess pieces on Freesound, all given to the public domain
+  (CC0 1.0): "chess pieces.wav" by simone_ds (https://freesound.org/s/366065/),
+  "Chess Pieces Move (Close)" by JJTaynos (https://freesound.org/s/733927/) and
+  "Chess Pieces" by MattyCauldron (https://freesound.org/s/765866/). Single
+  knocks were taken out and made equally loud.
 - **Other chess engines.** 4Knights can run UCI engines you add (such as Lc0);
   each is a separate program that keeps its own licence.
