@@ -101,9 +101,9 @@ Please correct this page when something here is wrong or gets built.
 | Live play | Yes | On Lichess or a 4Knights server |
 | Print and PDF | Yes | With diagrams |
 | Web pages, e-books and board pictures | **No** | |
-| Cloud databases, shared between devices | Yes | Optional account with 10 GB: databases, notes, repertoire, progress and settings, encrypted on your device |
+| Cloud databases, shared between devices | Yes | With an account and, for now, an invitation; 10 GB for each person: databases, notes, repertoire, progress and settings, encrypted on your device |
 | In a browser | Yes | The same app on the website, with an account. Stockfish runs there too, in a smaller build with one thread; the installed apps have the full one |
-| Sharing a database with other people | Yes | A link to an encrypted copy; you can send the games again or end it. Others get a copy of their own: nobody edits yours. Up to about 100 MB of games as text |
+| Sharing a database with other people | Yes | A link to an encrypted copy; you can send the games again or end it. Others get a copy of their own: nobody edits yours. Up to about 100 MB of games as text. Sharing takes an invitation, opening does not |
 | Correspondence chess | **No** | |
 | Electronic boards (DGT and others) | **No** | |
 | Languages other than English | **No** | |

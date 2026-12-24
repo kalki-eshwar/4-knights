@@ -1,7 +1,7 @@
 // The 4Knights account in the settings: who is signed in, how much of the
 // cloud storage is used, which databases are kept there, and the password.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Shell } from '../App';
 import { onWebsite } from '../api';
 import { AccountForm } from '../components/AccountForm';
@@ -9,8 +9,10 @@ import { RIcon } from '../components/Art';
 import { Modal } from '../components/Modal';
 import { Switch } from '../components/Switch';
 import {
-  answerLoss, bringHere, changePassword, cloudMemory, deleteAccount, deleteFromCloud, MIN_PASSWORD, setInCloud, signOut, syncNow, useAccount,
+  acceptInvitation, answerLoss, bringHere, changePassword, cloudMemory, deleteAccount, deleteFromCloud, invitations, invite, setInCloud, signOut, syncNow, uninvite, useAccount,
 } from '../shell/cloud/account';
+import { MIN_PASSWORD } from '../shell/cloud/signUp';
+import type { Invitation } from '../shell/cloud/server';
 import { LARGE, syncedByDefault, type Memory } from '../shell/cloud/sync';
 import { kindInfo, kindOf, nameOf } from '../shell/databases';
 import { bytes } from '../shell/cloud/words';
@@ -51,13 +53,13 @@ export function Account({ shell }: { shell: Shell }) {
       <div className="settings-card">
         <h2>4Knights account</h2>
         <p className="settings-empty">
-          You don’t need one: everything in the app works without it. With a free account your games, repertoire and progress are the same on all your
-          devices, you can use 4Knights on its website, and you can play rated games.
+          You don’t need one: everything in the app works without it. With a free account you can play rated games and use 4Knights on its
+          website. With an invitation to cloud storage, your games, repertoire and progress are the same on all your devices too.
         </p>
         <ul className="account-points muted">
-          <li>10 GB of storage for each account.</li>
-          <li>Everything is encrypted on your device before it is sent. Nobody else can read it, us included.</li>
-          <li>What is on this device now is added to the account you sign in to.</li>
+          <li>Anyone can make an account. Cloud storage is by invitation for now, with 10 GB for each person.</li>
+          <li>What goes to the cloud is encrypted on your device first. Nobody else can read it, us included.</li>
+          <li>With cloud storage, what is on this device now is added to the account you sign in to.</li>
         </ul>
         <AccountForm start="register" />
       </div>
@@ -118,6 +120,10 @@ function SignedIn({ shell }: { shell: Shell }) {
             </button>
           </div>
         </div>
+        {account.invited === false ? (
+          <UseInvitation />
+        ) : (
+          <>
         <div className="account-storage">
           <div className="settings-row-title">Cloud storage</div>
           {account.used !== null && account.limit ? <StorageBar used={account.used} limit={account.limit} /> : <p className="muted small">Shown after the first sync.</p>}
@@ -135,6 +141,13 @@ function SignedIn({ shell }: { shell: Shell }) {
             </button>
           </div>
         </div>
+          </>
+        )}
+        {account.invited === false && account.error && !account.syncing && (
+          <p className="account-error" role="alert">
+            {account.error}
+          </p>
+        )}
         {account.problems.length > 0 && !account.syncing && (
           <ul className="account-problems" role="alert">
             {account.problems.map((x) => (
@@ -159,7 +172,7 @@ function SignedIn({ shell }: { shell: Shell }) {
           <div className="settings-row">
             <div className="settings-row-text">
               <div className="settings-row-title">Your recovery code is not written down</div>
-              <div className="settings-row-hint">Without it, a forgotten password means that everything in the cloud is lost. Make a new one and keep it safe.</div>
+              <div className="settings-row-hint">Without it, a forgotten password means that the account is lost, with all it has in the cloud. Make a new one and keep it safe.</div>
             </div>
             <div className="settings-row-control">
               <button className="button primary" onClick={() => setAsking('code')}>
@@ -170,7 +183,9 @@ function SignedIn({ shell }: { shell: Shell }) {
         )}
       </div>
 
-      <CloudDatabases shell={shell} onDelete={(cloud, label) => setAsking({ cloud, label })} />
+      {account.owner && <Invitations shell={shell} />}
+
+      {account.invited !== false && <CloudDatabases shell={shell} onDelete={(cloud, label) => setAsking({ cloud, label })} />}
 
       <div className="settings-card">
         <h2>Security</h2>
@@ -186,7 +201,9 @@ function SignedIn({ shell }: { shell: Shell }) {
       {asking === 'out' && (
         <Confirm title="Sign out?" yes="Sign out" wait={account.syncing} onYes={signOut} onClose={() => setAsking(null)}>
           Your games and settings are taken out of this browser.{' '}
-          {account.syncing
+          {account.invited === false
+            ? 'They are not in the cloud, so they would be lost: export the databases you want to keep first.'
+            : account.syncing
             ? 'What is new is being stored in the cloud first…'
             : account.error || !account.synced
               ? 'What you did since the last sync could not be stored in the cloud, and would be lost.'
@@ -200,6 +217,146 @@ function SignedIn({ shell }: { shell: Shell }) {
         </Confirm>
       )}
     </>
+  );
+}
+
+/** Where somebody without cloud storage enters the code they were given. */
+function UseInvitation() {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function use() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await acceptInvitation(code);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="account-storage">
+      <div className="settings-row-title">Cloud storage is by invitation</div>
+      <p className="muted small">
+        Your account works for everything else.{' '}
+        {onWebsite ? 'Your games and progress are in this browser only: signing out removes them.' : 'Your games and progress are on this device.'} Do you have an invitation? Then they are
+        kept the same on all your devices.
+      </p>
+      <form
+        className="invitation-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void use();
+        }}
+      >
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="XXXX-XXXX-XXXX" aria-label="Code of your invitation" autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} />
+        <button className="button primary" type="submit" disabled={busy || !code.trim()}>
+          {busy ? 'One moment…' : 'Use the invitation'}
+        </button>
+      </form>
+      {error && (
+        <p className="account-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The owner's: who has cloud storage, new invitations, and taking them back. */
+function Invitations({ shell }: { shell: Shell }) {
+  const [all, setAll] = useState<Invitation[] | null>(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ending, setEnding] = useState<Invitation | null>(null);
+
+  const run = useCallback(async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      setAll(await invitations());
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => void run(() => Promise.resolve()), [run]);
+
+  const copy = (i: Invitation) =>
+    navigator.clipboard.writeText(i.code).then(
+      () => shell.notify('Copied. Whoever gets it enters it under Settings → Account.', 'success'),
+      () => shell.notify('It could not be copied. Select the code and copy it yourself.', 'info'),
+    );
+
+  return (
+    <div className="settings-card invitations">
+      <h2>Invitations</h2>
+      <p className="muted settings-empty">Cloud storage takes an invitation. Each is good for one account. Only you see this list.</p>
+      <form
+        className="invitation-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy) void run(() => invite(note)).then((ok) => ok && setNote(''));
+        }}
+      >
+        <input value={note} maxLength={60} onChange={(e) => setNote(e.target.value)} placeholder="Whom is it for? (only you see this)" aria-label="Whom the invitation is for" />
+        <button className="button primary" type="submit" disabled={busy}>
+          New invitation
+        </button>
+      </form>
+      {error && (
+        <p className="account-error" role="alert">
+          {error}
+        </p>
+      )}
+      {all?.length === 0 && <p className="muted small">Nobody is invited yet.</p>}
+      {all?.map((i) => (
+        <div className="settings-row" key={i.id}>
+          <div className="settings-row-text">
+            <div className="settings-row-title">{i.note || 'Invitation'}</div>
+            <div className="settings-row-hint">
+              {i.used_by ? (
+                <>
+                  Used by <strong>{i.used_by}</strong>, {bytes(i.stored)} stored
+                </>
+              ) : (
+                <>
+                  <code>{i.code}</code>, not used yet
+                </>
+              )}
+            </div>
+          </div>
+          <div className="settings-row-control">
+            {!i.used_by && (
+              <button className="button" onClick={() => void copy(i)}>
+                Copy
+              </button>
+            )}
+            <button className="button ghost" disabled={busy} onClick={() => (i.used_by ? setEnding(i) : void run(() => uninvite(i.id)))}>
+              Take back
+            </button>
+          </div>
+        </div>
+      ))}
+      {ending && (
+        <Confirm
+          title={`Take back the invitation of ${ending.used_by}?`}
+          yes="Take it back"
+          danger
+          onYes={() => run(() => uninvite(ending.id)).then(() => setEnding(null))}
+          onClose={() => setEnding(null)}
+        >
+          Their devices stop syncing, and the links they shared stop working. What they stored is not deleted: it is there again if you invite them again.
+        </Confirm>
+      )}
+    </div>
   );
 }
 

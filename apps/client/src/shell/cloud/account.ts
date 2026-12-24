@@ -8,9 +8,10 @@ import { PRESET_SERVER, saveToken } from '../../online';
 import { serverToUse } from '../server';
 import { storageGet, storageSet } from '../../chess';
 import { every } from '../every';
+import { checkNewName, checkNewPassword, SignUp, type Attempt } from './signUp';
 import { importMaster, makeKeys, passwordProof, random, recoveryProof, unlockMaster, Vault, type Stretch } from './crypto';
 import { browserKeep as keep } from './keep';
-import { CloudError, CloudServer, offline, serviceOf } from './server';
+import { CloudError, CloudServer, offline, serviceOf, type Invitation } from './server';
 import { applyIncoming, databaseMoved, Syncer, type Device, type Memory, type Outcome, type Progress } from './sync';
 
 
@@ -33,6 +34,10 @@ export interface AccountState {
   synced: number | null;
   used: number | null;
   limit: number | null;
+  /** Whether this account may keep files in the cloud; null until the server said. */
+  invited: boolean | null;
+  /** Whether it can invite others. */
+  owner: boolean;
   /** Repertoire, progress or settings from another device wait for a restart. */
   waiting: boolean;
   problems: string[];
@@ -46,21 +51,20 @@ export interface AccountState {
   round: number;
 }
 
-export const MIN_PASSWORD = 10;
 const SESSION = 'sq.account';
 const LAST = 'sq.account.last';
 const EVERY = 2 * 60_000;
 /** After a change, others may follow at once. */
 const SETTLE = 12_000;
 
-type Last = Pick<AccountState, 'synced' | 'used' | 'limit'>;
+type Last = Pick<AccountState, 'synced' | 'used' | 'limit' | 'invited' | 'owner'>;
 
 function readSession(): Session | null {
   const s = storageGet<Partial<Session> | null>(SESSION, null);
   return s && typeof s.server === 'string' && typeof s.name === 'string' && typeof s.token === 'string' ? (s as Session) : null;
 }
 
-const fresh = { ended: false, syncing: false, progress: null, synced: null, used: null, limit: null, waiting: false, problems: [], error: null, offline: false, code: null };
+const fresh = { ended: false, syncing: false, progress: null, synced: null, used: null, limit: null, invited: null, owner: false, waiting: false, problems: [], error: null, offline: false, code: null };
 let state: AccountState = { session: null, ...fresh, round: 0 };
 if (typeof localStorage !== 'undefined') {
   const session = readSession();
@@ -108,12 +112,36 @@ const service = (s: Session) => new CloudServer(serviceOf(s.server), s.token);
  * The app keeps the master key's bytes in its own storage, as it does the
  * games. A browser keeps a key object whose bytes no script can read.
  */
-async function keepMaster(s: Session, master: Uint8Array): Promise<void> {
-  await keep.set(keyName(s), onWebsite ? await importMaster(master) : master);
+async function keepMaster(s: Pick<Session, 'server' | 'name'>, master: Uint8Array): Promise<void> {
+  const key = onWebsite ? await importMaster(master) : master;
+  try {
+    await keep.set(keyName(s), key);
+    unkept.delete(keyName(s));
+  } catch {
+    unkept.set(keyName(s), key);
+  }
+}
+
+/**
+ * Keys this browser would not store, as some do not in a private window. They
+ * last until the page is closed; after that the password is asked for again.
+ */
+const unkept = new Map<string, Uint8Array | CryptoKey>();
+
+/**
+ * Tries out storing a key. Safari asks the person first in some cases, and all
+ * stands still until they answer: that must not be after an account was made,
+ * with its recovery code not shown yet.
+ */
+async function tryKeeping(master: Uint8Array): Promise<void> {
+  const trial = { server: '', name: 'trial' };
+  await keepMaster(trial, master);
+  unkept.delete(keyName(trial));
+  await keep.remove(keyName(trial)).catch(() => undefined);
 }
 
 async function vaultOf(s: Session): Promise<Vault | null> {
-  const kept = await keep.get<Uint8Array | CryptoKey>(keyName(s));
+  const kept = unkept.get(keyName(s)) ?? (await keep.get<Uint8Array | CryptoKey>(keyName(s)));
   if (!kept) return null;
   return Vault.open(kept instanceof Uint8Array ? await importMaster(kept) : kept);
 }
@@ -124,31 +152,28 @@ function begin(session: Session, code: string | null = null) {
   storageSet(SESSION, session);
   saveToken(session.server, session.token);
   const same = state.session && idOf(state.session) === idOf(session);
-  set({ ...fresh, ...(same ? { synced: state.synced, used: state.used, limit: state.limit } : {}), session, code });
+  set({ ...fresh, ...(same ? { synced: state.synced, used: state.used, limit: state.limit, invited: state.invited, owner: state.owner } : {}), session, code });
   window.dispatchEvent(new Event(ACCOUNT_CHANGED));
   void syncNow();
 }
 
-export function checkNewPassword(password: string, name: string): string | null {
-  if ([...password].length < MIN_PASSWORD) return `Use a password of at least ${MIN_PASSWORD} characters.`;
-  if (password.length > 256) return 'That password is too long.';
-  if (name && password.toLowerCase().includes(name.toLowerCase()) && password.length < name.length + 6) return 'Use a password that is not your name.';
-  if (new Set(password).size < 4) return 'Use a password that is harder to guess.';
-  return null;
-}
-
 /** Makes an account and signs in. The recovery code is shown once (`state.code`). */
 export async function signUp(name: string, password: string): Promise<void> {
-  const bad = checkNewPassword(password, name);
+  const bad = checkNewName(name) ?? checkNewPassword(password, name);
   if (bad) throw new Error(bad);
   const at = accountServer();
-  const master = random(32);
-  const { keys, code } = await makeKeys(master, password, stretch);
-  const r = await new CloudServer(serviceOf(at)).register(name.trim(), keys);
-  const session: Session = { server: at, name: r.name, token: r.token, codeOpen: true };
-  await keepMaster(session, master);
-  begin(session, code);
+  const { answer, attempt } = await signUps.go(new CloudServer(serviceOf(at)), at, name.trim(), password);
+  const session: Session = { server: at, name: answer.name, token: answer.token, codeOpen: true };
+  await keepMaster(session, attempt.master);
+  begin(session, attempt.code);
 }
+
+const signUps = new SignUp(async (password): Promise<Attempt> => {
+  const master = random(32);
+  const made = await makeKeys(master, password, stretch);
+  await tryKeeping(master);
+  return { master, ...made };
+});
 
 export async function signIn(name: string, password: string): Promise<void> {
   const at = accountServer();
@@ -247,6 +272,7 @@ async function leave(s: Session, forgetSync: boolean) {
   saveToken(s.server, null);
   set({ session: null, ...fresh });
   await running?.catch(() => undefined);
+  unkept.delete(keyName(s));
   await keep.remove(keyName(s)).catch(() => undefined);
   if (forgetSync) await keep.remove(memoryName(s)).catch(() => undefined);
   window.dispatchEvent(new Event(ACCOUNT_CHANGED));
@@ -325,7 +351,7 @@ export function syncNow(): Promise<void> {
     try {
       const r: Outcome = await withSyncer(s, (x) => x.round());
       if (mine !== generation) return;
-      const last: Last = { synced: Date.now(), used: r.used, limit: r.limit };
+      const last: Last = { synced: r.invited ? Date.now() : null, used: r.used, limit: r.limit, invited: r.invited, owner: r.owner };
       storageSet(LAST, last);
       set({ ...last, waiting: r.waiting, problems: r.problems, error: null, offline: false, round: state.round + 1 });
     } catch (e) {
@@ -380,6 +406,25 @@ export async function applyBeforeStart(): Promise<void> {
   if (!s) return;
   await applyIncoming({ keep, storage: localStorage }, memoryName(s));
 }
+
+// ---- Invitations to cloud storage ----
+
+function here(): CloudServer {
+  const server = myServer();
+  if (!server) throw new Error('Sign in first.');
+  return server;
+}
+
+/** Uses an invitation, and starts syncing. */
+export async function acceptInvitation(code: string): Promise<void> {
+  if (!code.replace(/[^0-9a-z]/gi, '')) throw new Error('Type the code of your invitation.');
+  await here().useInvitation(code);
+  set({ invited: true });
+  await syncNow();
+}
+export const invitations = (): Promise<Invitation[]> => here().invitations();
+export const invite = (note: string): Promise<string> => here().invite(note);
+export const uninvite = (id: number): Promise<void> => here().uninvite(id);
 
 // ---- The databases in the cloud, for the settings ----
 

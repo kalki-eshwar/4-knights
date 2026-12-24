@@ -111,8 +111,9 @@ The installers are not code-signed yet, so Windows SmartScreen and macOS Gatekee
 
 ## Accounts, sync and the website
 
-An account is optional. With one, your databases, notes, repertoire, training progress and settings are the same on every
-device, and 4Knights also runs in a browser. There are 10 GB for each person.
+An account is optional, and anyone can make one: it is for rated games and for 4Knights in a browser. With an invitation to
+cloud storage, your databases, notes, repertoire, training progress and settings are also the same on every device, with
+10 GB for each person. [What the cloud is used for](docs/CLOUD.md) has the list.
 
 Everything is encrypted on your device before it is sent. The server never gets your password or a key, so whoever runs it
 cannot read your games. It also means nobody can reset your password: at sign-up you get a recovery code, and without the

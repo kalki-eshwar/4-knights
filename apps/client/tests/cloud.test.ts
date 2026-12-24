@@ -141,13 +141,14 @@ class FakeServer {
   before: (() => Promise<void>) | null = null;
   down = false;
   uploads = 0;
+  invited: boolean | undefined = undefined;
   private reach() {
     if (this.down) throw new CloudError('Could not reach the server.', 0);
   }
   list = async () => {
     this.reach();
     const files = [...this.files].map(([id, f]) => ({ id, version: f.version, size: f.bytes.length, changed: Date.now() / 1000 }));
-    return { files, used: files.reduce((n, f) => n + f.size, 0), limit: 1e10 };
+    return { files, used: files.reduce((n, f) => n + f.size, 0), limit: 1e10, invited: this.invited };
   };
   get = async (id: string) => {
     this.reach();
@@ -465,4 +466,22 @@ describe('syncing', () => {
     assert.deepEqual(b.games('/b/my-games'), ['g1', 'g2']);
     assert.deepEqual(a.games('/a/m'), ['g1', 'g2']);
   });
+});
+
+test('without an invitation nothing is sent, and with one it all goes', async () => {
+  const s = new FakeServer();
+  const v = await Vault.open(await importMaster(random(32)));
+  const d = new FakeDevice('/a');
+  d.store.set('sq.shares', '{}');
+  s.invited = false;
+  const without = await round(d, s, v);
+  assert.equal(without.invited, false);
+  assert.deepEqual([s.uploads, without.limit, without.problems.length], [0, 0, 0]);
+  s.invited = true;
+  const withOne = await round(d, s, v);
+  assert.equal(withOne.invited, true);
+  assert.ok(s.uploads > 0);
+  // A server from before invitations.
+  s.invited = undefined;
+  assert.equal((await round(d, s, v)).invited, true);
 });

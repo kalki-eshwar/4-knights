@@ -64,6 +64,28 @@ The deploy key can only hand over a new build. It gives no shell, no files and
 no tunnels. The server program has an account of its own without rights to
 anything but its database.
 
+## Who may keep files
+
+Anyone can make an account. Cloud storage takes an invitation. Make an account for yourself in the app, then let it invite
+others:
+
+```bash
+sudo 4knights owner YOUR-NAME
+```
+
+*Settings > Account* in the app then has a list of invitations, where you make them and take them back. The same from the
+server:
+
+```bash
+sudo 4knights invite Anna from the club    # prints the code
+sudo 4knights invitations
+sudo 4knights uninvite 3                   # its number in the list, or its code
+```
+
+Taking one back stops syncing and ends the links that person shared. Their files stay, for when you invite them again.
+Whoever had files when invitations came in was invited by that. To let everyone keep files, add `--cloud-for-everyone` to
+the service.
+
 ## Room and cost
 
 Cloud storage is on the server's own disk, 10 GB for each person and 30 GB for
@@ -82,7 +104,7 @@ used up, downloads and the website stop until next month and games go on.
 
 ```bash
 systemctl status 4knights          # is it running?
-journalctl -u 4knights -f          # what it says
+journalctl -u 4knights -f          # what it says; also why somebody could not sign up
 ls -l /var/lib/4knights/backups    # daily copies, the last seven (as root)
 ```
 

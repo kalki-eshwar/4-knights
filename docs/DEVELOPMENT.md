@@ -424,6 +424,13 @@ It never receives a password, a key, a file's name or anything that is in it.
 
 The website's code comes from the server itself, so a browser trusts the server more than the installed app does.
 
+**Invitations.** Anyone can make an account; keeping and sharing files takes an invitation, which the server checks on every
+upload, download and share. An owner (`sq-server owner NAME`) makes them in the app under *Settings > Account*;
+`sq-server invite`, `invitations` and `uninvite` do the same on the server. `--cloud-for-everyone` turns them off.
+
+`deploy/check.mjs <address>` signs up, signs in and deletes the account again, as the app does. It runs after every
+deployment.
+
 **Limits** (`sq-server --help`): 10 GB for each person, 30 GB for everybody together, 6 GB of the disk always left free,
 4 TB sent in a month, all of it counted: files, the website and online play. Beyond them uploads, downloads and the website are refused (games go on); nothing grows by itself. From 70 % on, the log
 and `/api/status` say so.

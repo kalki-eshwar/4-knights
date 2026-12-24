@@ -34,7 +34,7 @@ export function RecoveryCode() {
       }
     >
       <p>
-        If you forget your password, this code is the only way back to what you have in the cloud. We do not have it and cannot make another one for
+        If you forget your password, this code is the only way back into your account and to what it keeps in the cloud. We do not have it and cannot make another one for
         you. Write it down, or keep it in a password manager.
       </p>
       <p className="recovery-code-text" data-testid="recovery-code">

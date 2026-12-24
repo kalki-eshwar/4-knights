@@ -20,6 +20,8 @@
 //! | `GET /api/account` | The account and how much it stores |
 //! | `GET /api/cloud` | The list of its files |
 //! | `GET`, `PUT`, `DELETE /api/cloud/{id}` | One file; `?was=` is the version it replaces |
+//! | `POST /api/invitation` | Uses an invitation, which cloud storage needs |
+//! | `GET`, `POST /api/invitations`, `DELETE …/{id}` | The owner's: all of them, a new one, taking one back |
 //! | `GET /api/share` | The files the account shares |
 //! | `POST /api/share` | Shares a file: whoever knows the answer can read it |
 //! | `GET /api/share/{id}` | A shared file, for anyone |
@@ -27,6 +29,11 @@
 //! A shared file is locked like the others, with a key of its own. The key is
 //! in the link people pass on, after the `#`, which browsers do not send: the
 //! server hands out what it cannot read. Deleting the file ends the share.
+//!
+//! Anyone can make an account. Keeping files, and sharing them, takes an
+//! invitation (`--cloud-for-everyone` turns that off). Taking one back stops
+//! both; the files stay, unread, until the person is invited again or
+//! deletes them or the account.
 //!
 //! Requests carry the session as `Authorization: Bearer …`, never in a
 //! cookie, so another site's page cannot act for someone signed in here.
@@ -62,6 +69,8 @@ const UPLOAD_A_DAY: u64 = 15_000_000_000;
 const WEBSITE_A_DAY: u64 = 5_000_000_000;
 /// Files one person can share at a time.
 const MAX_SHARES: u64 = 100;
+/// Invitations there can be, used ones included.
+const MAX_INVITATIONS: u64 = 1_000;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// An upload that takes longer is given up.
 const UPLOAD_TIME: Duration = Duration::from_secs(15 * 60);
@@ -236,6 +245,9 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
             "/api/cloud/{id}",
             get(download).put(upload).delete(delete_file),
         )
+        .route("/api/invitation", post(use_invitation))
+        .route("/api/invitations", get(invitations).post(invite))
+        .route("/api/invitations/{id}", axum::routing::delete(uninvite))
         .route("/api/share", get(shares).post(share))
         .route("/api/share/{id}", get(shared))
         .layer(DefaultBodyLimit::max(MAX_JSON))
@@ -329,6 +341,31 @@ pub(crate) fn signed_in(hub: &Hub, headers: &HeaderMap) -> Result<(), Refused> {
     session(hub, headers).map(|_| ())
 }
 
+/// Whether a person may keep files here.
+fn invited(hub: &Hub, user: UserId) -> Result<bool, Refused> {
+    match hub.cloud() {
+        None => Ok(false),
+        Some(c) if !c.settings().by_invitation => Ok(true),
+        Some(_) => Ok(hub.store().invited(user).map_err(hub::internal)?),
+    }
+}
+
+fn must_be_invited(hub: &Hub, user: UserId) -> Result<(), Refused> {
+    if invited(hub, user)? {
+        return Ok(());
+    }
+    Err(Refused::new(
+        StatusCode::FORBIDDEN,
+        "Cloud storage is by invitation for now. Everything else works without it.",
+    ))
+}
+
+/// The room a person has: none without an invitation.
+fn limit(hub: &Hub, invited: bool) -> Option<u64> {
+    hub.cloud()
+        .map(|c| if invited { c.settings().per_person } else { 0 })
+}
+
 fn cloud(hub: &Hub) -> Result<&Cloud, Refused> {
     hub.cloud().ok_or_else(|| {
         Refused::new(
@@ -348,6 +385,7 @@ async fn server(State(hub): State<Arc<Hub>>) -> Response {
         "cloud": hub.cloud().map(|c| json!({
             "limit": c.settings().per_person,
             "largest": MAX_OBJECT,
+            "by_invitation": c.settings().by_invitation,
         })),
     }))
     .into_response()
@@ -440,8 +478,15 @@ async fn register(
     axum::Extension(from): axum::Extension<IpKey>,
     Json(a): Json<RegisterArgs>,
 ) -> Answer {
-    let (auth, keys) = a.keys.checked()?;
-    let (id, name) = hub.open_account(from, &a.name, auth, Some(keys)).await?;
+    let made = async {
+        let (auth, keys) = a.keys.checked()?;
+        Ok::<_, Refused>(hub.open_account(from, &a.name, auth, Some(keys)).await?)
+    };
+    // Said in the log, without who it was: people who cannot sign up do not
+    // write to anyone about it.
+    let (id, name) = made
+        .await
+        .inspect_err(|e| eprintln!("sign-up refused: {}", e.1))?;
     let token = hub.new_session(id)?;
     Ok(Json(json!({ "name": name, "token": token })).into_response())
 }
@@ -592,11 +637,13 @@ async fn account(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
     hub.store().keep_session(&me.token).map_err(hub::internal)?;
     let (used, files) = hub.store().usage(me.user).map_err(hub::internal)?;
     let keys = hub.store().keys(me.user).map_err(hub::internal)?;
+    let invited = invited(&hub, me.user)?;
     Ok(Json(json!({
         "name": me.name,
         "used": used,
         "files": files,
-        "limit": hub.cloud().map(|c| c.settings().per_person),
+        "limit": limit(&hub, invited),
+        "invited": invited,
         "salt": keys.as_ref().map(|k| k.salt.clone()),
         "wrapped": keys.map(|k| k.wrapped),
     }))
@@ -607,10 +654,104 @@ async fn account(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
 
 async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
     let me = session(&hub, &headers)?;
-    let limit = cloud(&hub)?.settings().per_person;
+    cloud(&hub)?;
+    let invited = invited(&hub, me.user)?;
+    let owner = hub.store().is_owner(me.user).map_err(hub::internal)?;
     let files = hub.store().objects(me.user).map_err(hub::internal)?;
     let (used, _) = hub.store().usage(me.user).map_err(hub::internal)?;
-    Ok(Json(json!({ "files": files, "used": used, "limit": limit })).into_response())
+    Ok(Json(json!({
+        "files": files,
+        "used": used,
+        "limit": limit(&hub, invited),
+        "invited": invited,
+        "owner": owner,
+    }))
+    .into_response())
+}
+
+// ---- Invitations ----
+
+#[derive(Deserialize)]
+struct CodeArgs {
+    code: String,
+}
+
+async fn use_invitation(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(a): Json<CodeArgs>,
+) -> Answer {
+    let me = session(&hub, &headers)?;
+    cloud(&hub)?;
+    let code = hub::read_invitation_code(&a.code);
+    if !hub
+        .store()
+        .accept_invitation(me.user, &code)
+        .map_err(hub::internal)?
+    {
+        return Err(Refused::new(
+            StatusCode::NOT_FOUND,
+            "That invitation does not work: it was used already or taken back, or a letter is wrong.",
+        ));
+    }
+    Ok(Json(json!({ "limit": limit(&hub, true) })).into_response())
+}
+
+fn owner(hub: &Hub, headers: &HeaderMap) -> Result<(), Refused> {
+    let me = session(hub, headers)?;
+    if hub.store().is_owner(me.user).map_err(hub::internal)? {
+        return Ok(());
+    }
+    Err(Refused::new(
+        StatusCode::FORBIDDEN,
+        "Only the owner of this server can do that.",
+    ))
+}
+
+async fn invitations(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
+    owner(&hub, &headers)?;
+    let all = hub.store().invitations().map_err(hub::internal)?;
+    Ok(Json(json!({ "invitations": all })).into_response())
+}
+
+#[derive(Deserialize)]
+struct InviteArgs {
+    /// Whom it is for.
+    #[serde(default)]
+    note: String,
+}
+
+/// A note as it is kept: one short line.
+pub fn clean_note(note: &str) -> String {
+    let words: Vec<&str> = note.split_whitespace().collect();
+    words.join(" ").chars().take(60).collect()
+}
+
+async fn invite(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(a): Json<InviteArgs>,
+) -> Answer {
+    owner(&hub, &headers)?;
+    let code = hub::invitation_code();
+    if !hub
+        .store()
+        .invite(&code, &clean_note(&a.note), MAX_INVITATIONS)
+        .map_err(hub::internal)?
+    {
+        return Err(Refused::new(
+            StatusCode::CONFLICT,
+            "There are too many invitations. Take some back first.",
+        ));
+    }
+    Ok(Json(json!({ "code": code })).into_response())
+}
+
+async fn uninvite(State(hub): State<Arc<Hub>>, headers: HeaderMap, Path(id): Path<i64>) -> Answer {
+    owner(&hub, &headers)?;
+    // Already gone is as good as taken back.
+    hub.store().uninvite(id).map_err(hub::internal)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Deserialize)]
@@ -639,6 +780,7 @@ async fn download(
 ) -> Answer {
     let me = session(&hub, &headers)?;
     let cloud = cloud(&hub)?;
+    must_be_invited(&hub, me.user)?;
     // A new version may replace the file between looking it up and opening
     // it; then it is looked up again.
     for _ in 0..3 {
@@ -690,6 +832,7 @@ async fn share(
 ) -> Answer {
     let me = session(&hub, &headers)?;
     cloud(&hub)?;
+    must_be_invited(&hub, me.user)?;
     let id = hub
         .store()
         .share(me.user, &a.file, &hub::random_id(24), MAX_SHARES)
@@ -744,6 +887,9 @@ async fn shared(
             .shared(&id)
             .map_err(hub::internal)?
             .ok_or_else(ended)?;
+        if !invited(&hub, user)? {
+            return Err(ended());
+        }
         match tokio::fs::File::open(cloud.file(user, &object.file)).await {
             Ok(file) => {
                 if !hub.requests.allow_page(from, object.size, Instant::now()) {
@@ -782,6 +928,7 @@ async fn upload(
 ) -> Answer {
     let me = session(&hub, request.headers())?;
     let cloud = cloud(&hub)?;
+    must_be_invited(&hub, me.user)?;
     if !valid_id(&id) {
         return Err(Refused::new(
             StatusCode::BAD_REQUEST,

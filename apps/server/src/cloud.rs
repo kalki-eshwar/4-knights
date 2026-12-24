@@ -41,6 +41,8 @@ pub struct Settings {
     pub keep_free: u64,
     /// Bytes everybody together can download in a calendar month.
     pub monthly_download: u64,
+    /// Only people with an invitation can keep files.
+    pub by_invitation: bool,
 }
 
 impl Settings {
@@ -51,6 +53,7 @@ impl Settings {
             total: 30 * GB,
             keep_free: 6 * GB,
             monthly_download: 4_000 * GB,
+            by_invitation: true,
         }
     }
 }

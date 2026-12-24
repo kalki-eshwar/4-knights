@@ -107,9 +107,32 @@ CREATE TABLE IF NOT EXISTS shares (
 CREATE TRIGGER IF NOT EXISTS shares_end AFTER DELETE ON objects
     BEGIN DELETE FROM shares WHERE user_id = OLD.user_id AND object = OLD.id; END;
 CREATE TABLE IF NOT EXISTS traffic (month INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+-- Who may keep files in the cloud: an invitation is good for one account.
+CREATE TABLE IF NOT EXISTS invitations (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    note TEXT NOT NULL,
+    made INTEGER NOT NULL,
+    used_by INTEGER UNIQUE REFERENCES users(id)
+);
+-- Accounts that make and take back invitations, and need none.
+CREATE TABLE IF NOT EXISTS owners (user_id INTEGER PRIMARY KEY REFERENCES users(id));
 -- Numbers of deleted accounts, never given out again.
 CREATE TABLE IF NOT EXISTS gone (user_id INTEGER PRIMARY KEY);
 ";
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Invitation {
+    pub id: i64,
+    pub code: String,
+    /// Whom it is for, in the owner's words.
+    pub note: String,
+    pub made: i64,
+    /// The name of the account that used it.
+    pub used_by: Option<String>,
+    /// Bytes that account keeps.
+    pub stored: u64,
+}
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -267,7 +290,21 @@ impl Store {
         // corrupts the file, and commits stop waiting for the disk.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        let invited_before: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'invitations')",
+            [],
+            |r| r.get(0),
+        )?;
         conn.execute_batch(SCHEMA)?;
+        if !invited_before {
+            // Whoever had files before invitations were needed keeps them.
+            conn.execute(
+                "INSERT INTO invitations (code, note, made, used_by)
+                 SELECT 'before-' || user_id, 'Had files before invitations', ?1, user_id
+                 FROM (SELECT DISTINCT user_id FROM objects)",
+                [unix_now()],
+            )?;
+        }
         conn.execute(
             "DELETE FROM sessions WHERE created <= ?1",
             [session_cutoff()],
@@ -451,13 +488,106 @@ impl Store {
                 [user],
             )?;
         }
-        for table in ["sessions", "ratings", "keys", "objects"] {
+        for table in ["sessions", "ratings", "keys", "objects", "owners"] {
             tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user])?;
         }
+        tx.execute("DELETE FROM invitations WHERE used_by = ?1", [user])?;
         tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
         tx.execute("INSERT OR IGNORE INTO gone (user_id) VALUES (?1)", [user])?;
         tx.commit()?;
         Ok(())
+    }
+
+    // ---- Invitations to cloud storage ----
+
+    /// Whether a person may keep files.
+    pub fn invited(&self, user: UserId) -> Result<bool, StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM invitations WHERE used_by = ?1)
+                 OR EXISTS (SELECT 1 FROM owners WHERE user_id = ?1)",
+            [user],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn is_owner(&self, user: UserId) -> Result<bool, StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM owners WHERE user_id = ?1)",
+            [user],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_owner(&self, user: UserId, owner: bool) -> Result<(), StoreError> {
+        self.conn().execute(
+            if owner {
+                "INSERT OR IGNORE INTO owners (user_id) VALUES (?1)"
+            } else {
+                "DELETE FROM owners WHERE user_id = ?1"
+            },
+            [user],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a new invitation, unless there are `most` already.
+    pub fn invite(&self, code: &str, note: &str, most: u64) -> Result<bool, StoreError> {
+        Ok(self.conn().execute(
+            "INSERT INTO invitations (code, note, made) SELECT ?1, ?2, ?3
+             WHERE (SELECT COUNT(*) FROM invitations) < ?4",
+            params![code, note, unix_now(), most],
+        )? > 0)
+    }
+
+    /// The newest first.
+    pub fn invitations(&self) -> Result<Vec<Invitation>, StoreError> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT i.id, i.code, i.note, i.made, u.name,
+                    (SELECT COALESCE(SUM(size), 0) FROM objects WHERE user_id = i.used_by)
+             FROM invitations i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Invitation {
+                id: r.get(0)?,
+                code: r.get(1)?,
+                note: r.get(2)?,
+                made: r.get(3)?,
+                used_by: r.get(4)?,
+                stored: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Takes an invitation back. The files of whoever used it stay, for when
+    /// they are invited again, but nobody gets at them until then.
+    pub fn uninvite(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM invitations WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// Uses an invitation for a person; false when there is no such one left.
+    /// Somebody who is invited already does not use up another.
+    pub fn accept_invitation(&self, user: UserId, code: &str) -> Result<bool, StoreError> {
+        if self.invited(user)? {
+            return Ok(true);
+        }
+        match self.conn().execute(
+            "UPDATE invitations SET used_by = ?1 WHERE code = ?2 AND used_by IS NULL",
+            params![user, code],
+        ) {
+            Ok(changed) => Ok(changed > 0),
+            // Two at once: the other one was used.
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Ok(true)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     // ---- Files (see cloud.rs) ----

@@ -24,6 +24,8 @@ function stretchInWorker(password: string, salt: string): Promise<string> {
   }).finally(() => worker.terminate());
 }
 
+/** Set where somebody was signed in once: they come to sign in, others to make an account. */
+const BEEN_HERE = 'sq.website.visited';
 let endCore = () => {};
 let shown: Root;
 
@@ -34,6 +36,7 @@ async function wipe() {
   shown.unmount();
   await new Promise((resolve) => setTimeout(resolve, 50));
   localStorage.clear();
+  localStorage.setItem(BEEN_HERE, '1');
   sessionStorage.clear();
   const gone = (name: string) =>
     new Promise<void>((resolve) => {
@@ -94,8 +97,8 @@ function Gate({ onIn }: { onIn: () => void }) {
           <strong>Somebody shared a chess database with you.</strong> Sign in or make a free account, and it opens here.
         </p>
       )}
-      <p>With a free account you can use 4Knights here, and your games, repertoire and progress are the same as in the app. They are encrypted before they leave your device: nobody else can read them.</p>
-      <AccountForm start={shared ? 'register' : 'login'} onDone={onIn} />
+      <p>With a free account you can use 4Knights here and play rated games. What you do stays in this browser. With an invitation to cloud storage your games, repertoire and progress are the same on all your devices, encrypted so that nobody else can read them.</p>
+      <AccountForm start={localStorage.getItem(BEEN_HERE) ? 'login' : 'register'} onDone={onIn} />
     </Frame>
   );
 }

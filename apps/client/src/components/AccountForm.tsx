@@ -2,7 +2,9 @@
 // recovery code. Shown in the settings, on the play screen and on the website.
 
 import { useRef, useState } from 'react';
-import { MIN_PASSWORD, recover, signIn, signUp } from '../shell/cloud/account';
+import { recover, signIn, signUp } from '../shell/cloud/account';
+import { checkNewName, checkNewPassword, MIN_PASSWORD } from '../shell/cloud/signUp';
+import { CloudError } from '../shell/cloud/server';
 
 type Mode = 'login' | 'register' | 'recover';
 
@@ -26,22 +28,32 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
   const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const making = mode !== 'login';
+  /** The way on, where the answer shows that the other form was meant. */
+  const [instead, setInstead] = useState<Mode | null>(null);
+  /** What is wrong with the name is said once the field was left. */
+  const [left, setLeft] = useState(false);
+  const badName = mode === 'register' && left && name.trim() ? checkNewName(name) : null;
 
   const go = (m: Mode) => {
     setMode(m);
     setError(null);
+    setInstead(null);
     setRepeat('');
   };
 
   async function submit() {
     if (sending.current) return;
-    if (making && password !== repeat) {
-      setError('The two passwords are not the same.');
-      return;
-    }
+    const wrong =
+      (mode === 'register' ? checkNewName(name) : name.trim() ? null : 'Type your name.') ??
+      (mode === 'recover' && !code.trim() ? 'Type your recovery code.' : null) ??
+      (password ? null : making ? 'Choose a password.' : 'Type your password.') ??
+      (making ? checkNewPassword(password, name) : null) ??
+      (making && password !== repeat ? (repeat ? 'The two passwords are not the same.' : 'Type the password a second time.') : null);
+    setInstead(null);
+    setError(wrong);
+    if (wrong) return;
     sending.current = true;
     setBusy(true);
-    setError(null);
     try {
       if (mode === 'login') await signIn(name, password);
       else if (mode === 'register') await signUp(name, password);
@@ -52,6 +64,8 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
       onDone?.();
     } catch (e) {
       setError((e as Error).message);
+      if (e instanceof CloudError && mode === 'login' && e.status === 404 && !only) setInstead('register');
+      if (e instanceof CloudError && mode === 'register' && e.message === 'That name is taken.') setInstead('login');
     } finally {
       sending.current = false;
       setBusy(false);
@@ -85,7 +99,10 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
       >
         <label className="field">
           Name
-          <input value={name} readOnly={only} autoComplete="username" autoCapitalize="off" autoCorrect="off" spellCheck={false} maxLength={20} onChange={(e) => setName(e.target.value)} />
+          <input value={name} readOnly={only} autoComplete="username" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-invalid={!!badName} onChange={(e) => setName(e.target.value)} onBlur={() => setLeft(true)} />
+          {mode === 'register' && (
+            <span className={`field-hint ${badName ? 'bad' : ''}`}>{badName ?? '3 to 20 letters and digits. Other players see it.'}</span>
+          )}
         </label>
         {mode === 'recover' && (
           <label className="field">
@@ -106,7 +123,7 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
         {mode === 'register' && (
           <p className="muted small">
             Nobody can look up or reset your password, us included: it is what locks your data. After signing up you get a recovery code. Without the
-            password and the code, what is in the cloud is lost.
+            password and the code, the account cannot be opened any more.
           </p>
         )}
         {error && (
@@ -114,7 +131,12 @@ export function AccountForm({ name: known, start = 'login', only, onDone }: Prop
             {error}
           </p>
         )}
-        <button className="button primary" type="submit" disabled={busy || !name.trim() || !password || (making && !repeat) || (mode === 'recover' && !code.trim())}>
+        {instead && (
+          <button type="button" className="button" onClick={() => go(instead)}>
+            {instead === 'register' ? 'Make a new account with this name' : 'It is mine: sign in'}
+          </button>
+        )}
+        <button className="button primary" type="submit" disabled={busy}>
           {busy ? 'One moment…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Set the new password'}
         </button>
         {mode !== 'register' && (

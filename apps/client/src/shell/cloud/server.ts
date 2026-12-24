@@ -27,6 +27,21 @@ export interface Listing {
   files: FileInfo[];
   used: number;
   limit: number;
+  /** Whether this account may keep files. Servers from before invitations do not say: everyone could. */
+  invited?: boolean;
+  /** Whether it can invite others. */
+  owner?: boolean;
+}
+
+export interface Invitation {
+  id: number;
+  code: string;
+  note: string;
+  /** Seconds since 1970. */
+  made: number;
+  used_by: string | null;
+  /** Bytes that account keeps. */
+  stored: number;
 }
 
 /** Where the account service of a play server (`wss://…/ws`) is. */
@@ -95,6 +110,11 @@ export class CloudServer {
   changePassword = (auth: string, keys: NewKeys) => this.post<null>('/api/account/password', { auth, keys });
   deleteAccount = (auth: string) => this.post<null>('/api/account/delete', { auth });
   account = async (): Promise<{ name: string; used: number; limit: number | null; salt: string | null; wrapped: string | null }> => (await this.request('GET', '/api/account')).json();
+
+  useInvitation = (code: string) => this.post<{ limit: number }>('/api/invitation', { code });
+  invitations = async (): Promise<Invitation[]> => ((await (await this.request('GET', '/api/invitations')).json()) as { invitations: Invitation[] }).invitations;
+  invite = async (note: string): Promise<string> => (await this.post<{ code: string }>('/api/invitations', { note })).code;
+  uninvite = async (id: number): Promise<void> => void (await this.request('DELETE', `/api/invitations/${id}`));
 
   list = async (): Promise<Listing> => (await this.request('GET', '/api/cloud')).json();
   async get(id: string): Promise<{ version: number; bytes: Uint8Array }> {

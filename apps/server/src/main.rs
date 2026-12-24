@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use sq_server::cloud::{GB, Settings};
 use sq_server::store::Store;
-use sq_server::{Config, Hub};
+use sq_server::{Config, Hub, clean_note, invitation_code};
 
 #[derive(Parser)]
 #[command(name = "sq-server", about = format!("Online play server for {}", sq_server::PRODUCT_NAME))]
@@ -20,7 +20,7 @@ struct Args {
     #[arg(long, default_value_t = 8165)]
     port: u16,
     /// SQLite file for accounts, ratings and games; created if missing.
-    #[arg(long, default_value = "sq-server.sqlite")]
+    #[arg(long, global = true, default_value = "sq-server.sqlite")]
     db: PathBuf,
     /// Connections allowed from one address (IPv4, or IPv6 /64).
     #[arg(long, default_value_t = 50)]
@@ -47,6 +47,76 @@ struct Args {
     /// the website stop until the next one; games go on.
     #[arg(long, default_value_t = 4000)]
     cloud_monthly_gb: u64,
+    /// Let everyone with an account keep files, not only those with an
+    /// invitation.
+    #[arg(long)]
+    cloud_for_everyone: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// For whoever runs the server. They work while it runs.
+#[derive(Subcommand)]
+enum Command {
+    /// Let an account make and take back invitations in the app.
+    Owner {
+        name: String,
+        /// It no longer may.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Make an invitation to cloud storage and print its code.
+    Invite {
+        /// Whom it is for.
+        note: Vec<String>,
+    },
+    /// List the invitations.
+    Invitations,
+    /// Take an invitation back, by its number or its code.
+    Uninvite { which: String },
+}
+
+fn run(command: Command, store: &Store) -> Result<(), String> {
+    let text = |e: sq_server::store::StoreError| e.to_string();
+    match command {
+        Command::Owner { name, remove } => {
+            let (id, name, _) = store
+                .user_by_name(&name)
+                .map_err(text)?
+                .ok_or("There is no account with that name.")?;
+            store.set_owner(id, !remove).map_err(text)?;
+            println!(
+                "{name} {} make invitations.",
+                if remove { "can no longer" } else { "can now" }
+            );
+        }
+        Command::Invite { note } => {
+            let code = invitation_code();
+            store
+                .invite(&code, &clean_note(&note.join(" ")), u64::MAX >> 1)
+                .map_err(text)?;
+            println!("{code}");
+        }
+        Command::Invitations => {
+            for i in store.invitations().map_err(text)? {
+                let who = i.used_by.map_or("not used yet".into(), |n| {
+                    format!("used by {n}, {} KB stored", i.stored.div_ceil(1000))
+                });
+                println!("{}\t{}\t{who}\t{}", i.id, i.code, i.note);
+            }
+        }
+        Command::Uninvite { which } => {
+            let found = store
+                .invitations()
+                .map_err(text)?
+                .into_iter()
+                .find(|i| i.id.to_string() == which || i.code.eq_ignore_ascii_case(&which))
+                .ok_or("There is no such invitation.")?;
+            store.uninvite(found.id).map_err(text)?;
+            println!("Taken back.");
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -59,6 +129,15 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(command) = args.command {
+        return match run(command, &store) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let config = Config {
         max_per_address: args.max_per_address,
         trust_proxy: args.trust_proxy,
@@ -72,6 +151,7 @@ async fn main() -> ExitCode {
                 total: args.cloud_total_gb * GB,
                 keep_free: args.cloud_keep_free_gb * GB,
                 monthly_download: args.cloud_monthly_gb * GB,
+                by_invitation: !args.cloud_for_everyone,
                 ..Settings::new(dir.clone())
             };
             match Hub::with_cloud(store, config, settings) {

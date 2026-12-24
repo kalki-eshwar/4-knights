@@ -81,6 +81,8 @@ export function ShareDatabase({ shell, db, onClose }: { shell: Shell; db: KnownD
           <p>The copy you share is kept with your account. {account.session ? 'Sign in again to go on.' : 'Sign in, or make a free account.'}</p>
           <AccountForm name={account.session?.name} only={!!account.session} start={account.session ? 'login' : 'register'} />
         </>
+      ) : account.invited === false ? (
+        <p>Sharing keeps a copy in the cloud, and cloud storage is by invitation for now. If you have an invitation, enter it under Settings → Account.</p>
       ) : !share ? (
         <>
           <p>

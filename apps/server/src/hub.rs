@@ -113,7 +113,8 @@ impl Default for Config {
             keep_finished: Duration::from_secs(15 * 60),
             max_connections: 10_000,
             max_per_address: 50,
-            accounts_per_hour: 10,
+            // Phone networks and schools put many people behind one address.
+            accounts_per_hour: 30,
             trust_proxy: false,
             guest_idle: Duration::from_secs(3600),
             sweep_every: Duration::from_secs(30),
@@ -1276,6 +1277,37 @@ pub(crate) fn random_id(len: usize) -> String {
         .take(len)
         .map(char::from)
         .collect()
+}
+
+/// The code of an invitation: easy to read out, and too many to guess
+/// (32 letters and digits, 12 of them).
+pub fn invitation_code() -> String {
+    const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut rng = rand::rng();
+    let mut code = String::new();
+    for i in 0..12 {
+        if i > 0 && i % 4 == 0 {
+            code.push('-');
+        }
+        code.push(char::from(LETTERS[rng.random_range(0..LETTERS.len())]));
+    }
+    code
+}
+
+/// A code as people type it: small letters, spaces, or an O for a 0.
+pub(crate) fn read_invitation_code(text: &str) -> String {
+    let plain: Vec<char> = text
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        })
+        .take(13)
+        .collect();
+    let parts: Vec<String> = plain.chunks(4).map(|c| c.iter().collect()).collect();
+    parts.join("-")
 }
 
 fn check_name(name: &str) -> Reply {
@@ -3070,6 +3102,17 @@ fn changes_wait(bytes: usize) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invitations_are_read_as_people_type_them() {
+        let code = invitation_code();
+        assert_eq!(code.len(), 14);
+        assert_eq!(read_invitation_code(&code), code);
+        let typed = code.to_lowercase().replace('-', " ").replace('0', "o");
+        assert_eq!(read_invitation_code(&format!("  {typed}\n")), code);
+        assert_ne!(read_invitation_code(&format!("{code}7")), code);
+        assert_eq!(read_invitation_code("é-?"), "");
+    }
+
     #[test]
     fn a_crowd_arriving_does_not_silence_the_lobby() {
         // A few hundred bytes for a hundred people: no reason to wait.

@@ -45,6 +45,7 @@ async fn start(name: &str, change: impl FnOnce(&mut Settings, &mut Config)) -> S
     let _ = std::fs::remove_dir_all(&dir);
     let mut settings = Settings::new(dir.clone());
     settings.keep_free = 0;
+    settings.by_invitation = false;
     let mut config = Config {
         accounts_per_hour: 100,
         ..Config::default()
@@ -504,4 +505,122 @@ async fn the_same_account_plays_online_and_old_apps_are_told_to_update() {
     let out = s.post("/api/account/logout", &token, json!({})).await;
     assert_eq!(out.status, 204);
     next(None, "logged_out").await;
+}
+
+#[tokio::test]
+async fn files_take_an_invitation_and_an_account_does_not() {
+    let s = start("invited", |c, _| c.by_invitation = true).await;
+    let about = s.ask("GET", "/api/server", "", b"").await.json();
+    assert_eq!(about["cloud"]["by_invitation"], true);
+    let (owner, anna, ben) = (
+        s.register("Owner").await,
+        s.register("Anna").await,
+        s.register("Ben").await,
+    );
+    let put = |t: String, was: u64| {
+        let s = &s;
+        async move {
+            let path = format!("/api/cloud/{A}?was={was}");
+            s.ask("PUT", &path, &t, b"locked").await
+        }
+    };
+    // Without one: signed in, told so, and nothing is kept.
+    let list = s.ask("GET", "/api/cloud", &anna, b"").await;
+    let said = (&list.json()["invited"], &list.json()["limit"], list.status);
+    assert_eq!(said, (&json!(false), &json!(0), 200));
+    let refused = put(anna.clone(), 0).await;
+    assert_eq!(refused.status, 403);
+    assert!(refused.error().contains("by invitation"));
+    assert_eq!(s.files_on_disk(), 0);
+    let share = s.post("/api/share", &anna, json!({"file": A})).await;
+    assert_eq!(share.status, 403);
+
+    // Only the owner has anything to do with invitations.
+    let id = s.hub.store().user_by_name("owner").unwrap().unwrap().0;
+    for (method, path) in [
+        ("GET", "/api/invitations"),
+        ("DELETE", "/api/invitations/1"),
+    ] {
+        assert_eq!(s.ask(method, path, &owner, b"").await.status, 403);
+    }
+    let make = json!({"note": "  Anna,\n from the club "});
+    let no = s.post("/api/invitations", &anna, make.clone()).await;
+    assert_eq!(no.status, 403);
+    s.hub.store().set_owner(id, true).unwrap();
+    assert_eq!(put(owner.clone(), 0).await.status, 200);
+    let code = s.post("/api/invitations", &owner, make).await.json()["code"].clone();
+
+    // It is good for one account, once, however it is typed.
+    let wrong = s
+        .post("/api/invitation", &anna, json!({"code": "AAAA-AAAA-AAAA"}))
+        .await;
+    assert_eq!(wrong.status, 404);
+    let typed = json!({"code": code.as_str().unwrap().to_lowercase()});
+    for _ in 0..2 {
+        let used = s.post("/api/invitation", &anna, typed.clone()).await;
+        assert_eq!(used.status, 200, "{}", used.error());
+    }
+    assert_eq!(
+        s.post("/api/invitation", &ben, typed.clone()).await.status,
+        404
+    );
+    assert_eq!(put(anna.clone(), 0).await.status, 200);
+    let file = json!({ "file": A });
+    let link = s.post("/api/share", &anna, file).await.json()["id"].clone();
+    let link = format!("/api/share/{}", link.as_str().unwrap());
+    assert_eq!(s.ask("GET", &link, "", b"").await.status, 200);
+    let all = s.ask("GET", "/api/invitations", &owner, b"").await.json();
+    let i = &all["invitations"][0];
+    assert_eq!(
+        (&i["note"], &i["used_by"], &i["stored"]),
+        (&json!("Anna, from the club"), &json!("Anna"), &json!(6))
+    );
+
+    // Taken back: nothing in, nothing out, and nothing deleted.
+    let path = format!("/api/invitations/{}", i["id"]);
+    assert_eq!(s.ask("DELETE", &path, &owner, b"").await.status, 204);
+    let read = format!("/api/cloud/{A}");
+    assert_eq!(put(anna.clone(), 1).await.status, 403);
+    assert_eq!(s.ask("GET", &read, &anna, b"").await.status, 403);
+    assert_eq!(s.ask("GET", &link, "", b"").await.status, 404);
+    assert_eq!(
+        s.post("/api/invitation", &anna, typed).await.status,
+        404,
+        "a code that was taken back works no more"
+    );
+    let again = s.post("/api/invitations", &owner, json!({})).await.json();
+    s.post("/api/invitation", &anna, again).await;
+    assert_eq!(s.ask("GET", &read, &anna, b"").await.body, b"locked");
+    // Her account goes, and what was hers of the invitation with it.
+    let auth = keys("password")["auth"].clone();
+    let gone = s
+        .post("/api/account/delete", &anna, json!({ "auth": auth }))
+        .await;
+    assert_eq!(gone.status, 204, "{}", gone.error());
+    assert!(s.hub.store().invitations().unwrap().is_empty());
+}
+
+#[test]
+fn who_had_files_before_invitations_keeps_them() {
+    let path = std::env::temp_dir().join(format!("sq-before-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let (with, without) = {
+        let store = Store::open(&path).unwrap();
+        let with = store.create_user("With", "x").unwrap();
+        let without = store.create_user("Without", "x").unwrap();
+        store.put_object(with, A, 0, 5, "f").unwrap();
+        (with, without)
+    };
+    // As a server from before left it.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE invitations; DROP TABLE owners")
+        .unwrap();
+    drop(conn);
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        assert!(store.invited(with).unwrap());
+        assert!(!store.invited(without).unwrap());
+        assert_eq!(store.invitations().unwrap().len(), 1);
+    }
+    let _ = std::fs::remove_file(&path);
 }

@@ -18,7 +18,7 @@ import type { DbInfo } from '../../types';
 import type { Vault } from './crypto';
 import type { Keep } from './keep';
 import { mergeTexts, sameData } from './merge';
-import { CloudError, type CloudServer, type FileInfo } from './server';
+import { CloudError, type CloudServer, type FileInfo, type Listing } from './server';
 
 type Texts = Record<string, string>;
 
@@ -132,6 +132,10 @@ export interface Outcome {
   waiting: boolean;
   /** Something that needs the user, or could not be done. */
   problems: string[];
+  /** Whether this account may keep files; without that nothing was synced. */
+  invited: boolean;
+  /** Whether it can invite others. */
+  owner: boolean;
 }
 
 export class Syncer {
@@ -195,11 +199,11 @@ export class Syncer {
     return this.files.get(await this.vault.nameOf(name))?.version ?? 0;
   }
 
-  private async look(): Promise<number> {
+  private async look(): Promise<Listing> {
     const l = await this.server.list();
     this.files = new Map(l.files.map((f) => [f.id, f]));
     this.used = l.used;
-    return l.limit;
+    return l;
   }
 
   /** Does `work` again, with what the cloud has now, when another device was faster. */
@@ -218,8 +222,10 @@ export class Syncer {
 
   async round(): Promise<Outcome> {
     await this.load();
-    const limit = await this.look();
+    const { limit, invited = true, owner = false } = await this.look();
     const problems: string[] = [];
+    // Nothing of theirs can be stored, so nothing is sent.
+    if (!invited) return { used: this.used, limit: 0, waiting: false, problems, invited, owner };
     // Which database is which comes first: the rest is written in those terms.
     await this.settled(() => this.syncRoot());
     await this.save();
@@ -240,7 +246,7 @@ export class Syncer {
     }
     this.progress(null);
     await this.tidy();
-    return { used: this.used, limit, waiting, problems };
+    return { used: this.used, limit, waiting, problems, invited, owner };
   }
 
   // ---- Repertoire, progress and settings ----

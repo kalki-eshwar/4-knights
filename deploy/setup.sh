@@ -169,6 +169,15 @@ exit 1
 SCRIPT
 chmod 755 /usr/local/sbin/4knights-install
 
+# --- For whoever runs the server: 4knights owner NAME, 4knights invite, … ---
+cat > /usr/local/bin/4knights <<'SCRIPT'
+#!/bin/sh
+# Written by deploy/setup.sh.
+[ $# -gt 0 ] || set -- --help
+exec sudo -u fourknights /opt/4knights/sq-server --db /var/lib/4knights/online.sqlite "$@"
+SCRIPT
+chmod 755 /usr/local/bin/4knights
+
 # --- The account GitHub signs in with ---
 id knights-deploy >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/knights-deploy --shell /bin/sh knights-deploy
 echo 'knights-deploy ALL=(root) NOPASSWD: /usr/local/sbin/4knights-install ""' > /etc/sudoers.d/4knights-deploy
