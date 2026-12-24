@@ -113,15 +113,17 @@ impl Store {
 
     /// Waits until the server has ended its games. Blocks.
     pub fn wait_for_restart(&self) -> Result<Waited, StoreError> {
-        let mut asked = false;
+        let mut asked: Option<i64> = None;
         loop {
             match self.restart()? {
-                None if asked => return Ok(Waited::CalledOff),
+                // After its time it was not called off: a server that starts
+                // again after a crash takes it as done.
+                None if asked.is_some_and(|at| unix_now() < at) => return Ok(Waited::CalledOff),
                 None => return Ok(Waited::Ready),
                 Some(r) if r.done.is_some() => return Ok(Waited::Ready),
                 // No server is there to do it.
                 Some(r) if unix_now() > r.at + 60 => return Ok(Waited::Ready),
-                Some(_) => asked = true,
+                Some(r) => asked = Some(r.at),
             }
             std::thread::sleep(LOOK);
         }
@@ -299,5 +301,20 @@ mod tests {
         assert_eq!(since(), T);
         s.started(T + 130 + 7200).unwrap();
         assert_eq!(since(), T + 7200);
+    }
+
+    #[test]
+    fn a_server_that_crashes_at_the_hour_does_not_call_the_update_off() {
+        let hub = Hub::new(Store::open_in_memory().unwrap(), Config::default());
+        let s = hub.store();
+        for (seconds, waited) in [(1, Waited::Ready), (3600, Waited::CalledOff)] {
+            s.plan_restart(seconds, false, false).unwrap();
+            std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| s.wait_for_restart().unwrap());
+                std::thread::sleep(Duration::from_millis(1500));
+                s.no_restart().unwrap();
+                assert_eq!(waiting.join().unwrap(), waited);
+            });
+        }
     }
 }

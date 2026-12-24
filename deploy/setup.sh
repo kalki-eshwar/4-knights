@@ -55,6 +55,8 @@ Description=4Knights server
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/opt/4knights/sq-server
+# Never gives up starting again after crashes.
+StartLimitIntervalSec=0
 
 [Service]
 User=fourknights
@@ -141,6 +143,7 @@ trap 'rm -f "$dir/sq-server.new"' EXIT
 # Only the one file, to a fixed place: an archive cannot write anywhere else.
 head -c 209715200 | tar -xzO "sq-server-$(uname -m)" > "$dir/sq-server.new"
 chmod 755 "$dir/sq-server.new"
+sync
 # Tried as the service's own account, never as root.
 runuser -u fourknights -- "$dir/sq-server.new" --help > /dev/null || { echo "The new program does not run on this server." >&2; exit 1; }
 answers=no
@@ -158,22 +161,30 @@ if [ $answers = yes ] && server --help | grep -q restart-in; then
   exit 0
 fi
 mv "$dir/sq-server.new" "$dir/sq-server.next"
+: > "$dir/apply-now"
 flock -u 9
-exec /usr/local/sbin/4knights-apply now
+# Not from here: it has to go on when the connection to GitHub breaks.
+systemctl start 4knights-apply.service || { echo "It did not work: journalctl -u 4knights-apply" >&2; exit 1; }
 SCRIPT
 chmod 755 /usr/local/sbin/4knights-install
 
 cat > /usr/local/sbin/4knights-apply <<'SCRIPT'
 #!/bin/sh
 # Puts the program that 4knights-install left as sq-server.next in place, once
-# the running server has ended its games ("now": without waiting for that).
+# the running server has ended its games (with the file apply-now: at once).
 # Accounts, settings, games and files are not touched, and the database is
 # copied first. Goes back to the program before it when the new one does not
 # answer. Restarts the machine when Ubuntu's own updates wait for that.
+#
+# It can be cut off anywhere, by a crash or a power cut: run again (systemd
+# does that, also when the machine starts) it goes on from what it finds.
+#   sq-server.next  a new version that is not in place yet
+#   checking        one that was put in place and has not answered yet
 set -eu
 dir=/opt/4knights
 db=/var/lib/4knights/online.sqlite
 as() { runuser -u fourknights -- "$@"; }
+sql() { as sh -c 'umask 077; exec sqlite3 "$1" ".timeout 10000" "$2"' sh "$db" "$1"; }
 healthy() {
   i=0
   while [ $i -lt 30 ]; do
@@ -183,47 +194,80 @@ healthy() {
   done
   return 1
 }
-apply() {
-  systemctl stop 4knights.service
-  if [ -e "$db" ]; then
-    as rm -f "$db.new-copy"
-    if ! { as sh -c 'umask 077; exec sqlite3 "$1" ".timeout 10000" ".backup '"'"'$1.new-copy'"'"'"' sh "$db" && as mv "$db.new-copy" "$db.before-update"; }; then
-      echo "The database could not be copied, so nothing was changed." >&2
-      rm -f "$dir/sq-server.next"
-      systemctl start 4knights.service
-      return 1
-    fi
-  fi
-  [ ! -e "$dir/sq-server" ] || cp -p "$dir/sq-server" "$dir/sq-server.previous"
-  mv "$dir/sq-server.next" "$dir/sq-server"
+runs() {
   systemctl start 4knights.service || true
-  if healthy; then
+  healthy
+}
+# Whether the program just put in place answers; if not, back to the one before.
+check() {
+  if runs; then
+    rm -f "$dir/checking"
     echo "The new version is running."
     return 0
   fi
   echo "The new version did not answer." >&2
   journalctl -u 4knights.service -n 20 --no-pager >&2 || true
-  if [ -e "$dir/sq-server.previous" ]; then
+  systemctl stop 4knights.service || true
+  [ ! -e "$dir/sq-server.previous" ] || mv "$dir/sq-server.previous" "$dir/sq-server"
+  if runs; then
+    echo "Went back to the version before it." >&2
+  elif [ -e "$db.before-update" ]; then
+    # The new version may have changed the database so that the old one cannot
+    # read it. What it left is kept next to it, not deleted.
+    echo "The version before it does not answer either: trying it with the database from before the update." >&2
     systemctl stop 4knights.service || true
-    mv "$dir/sq-server.previous" "$dir/sq-server"
-    systemctl start 4knights.service || true
-    if healthy; then echo "Went back to the version before it." >&2; else echo "The version before it does not answer either." >&2; fi
+    left="$db.after-update-$(date +%F-%H%M%S)"
+    # Restoring is one transaction: never half of it, and never no database.
+    { sql ".backup '$left'" && sql ".restore '$db.before-update'"; } || true
+    if runs; then echo "It runs with that. The other one is $left." >&2; else echo "It still does not answer." >&2; fi
   fi
+  rm -f "$dir/checking"
   return 1
 }
-now="${1:-}"
+apply() {
+  # Whatever can fail for want of room comes before the server is stopped.
+  if [ -e "$dir/sq-server" ]; then
+    cp -p "$dir/sq-server" "$dir/sq-server.old"
+    mv "$dir/sq-server.old" "$dir/sq-server.previous"
+  fi
+  systemctl stop 4knights.service
+  if [ -e "$db" ]; then
+    as rm -f "$db.new-copy"
+    if ! { sql ".backup '$db.new-copy'" && as mv "$db.new-copy" "$db.before-update"; }; then
+      echo "The database could not be copied, so nothing was changed." >&2
+      rm -f "$dir/sq-server.next"
+      return 1
+    fi
+  fi
+  : > "$dir/checking"
+  # On the disk before the program is replaced, should the power go.
+  sync
+  mv "$dir/sq-server.next" "$dir/sq-server"
+  sync
+  check
+}
+# However this ends, the server is not left switched off.
+trap 'systemctl start --no-block 4knights.service || true' EXIT
 exec 9> /run/4knights-install.lock
+if [ -e "$dir/checking" ]; then
+  flock 9
+  echo "The last update was cut off: looking whether the server answers."
+  check
+  flock -u 9
+fi
 # Again when yet another build came in meanwhile.
 while [ -e "$dir/sq-server.next" ]; do
-  if [ "$now" != now ] && ! as "$dir/sq-server" --db "$db" restart-wait; then
+  if [ ! -e "$dir/apply-now" ] && ! as "$dir/sq-server" --db "$db" restart-wait; then
     rm -f "$dir/sq-server.next"
     exit 0
   fi
-  now=""
   flock 9
+  rm -f "$dir/apply-now"
   apply
   flock -u 9
 done
+rm -f "$dir/apply-now"
+trap - EXIT
 if [ -e /var/run/reboot-required ]; then
   echo "Restarting the machine for Ubuntu's updates."
   systemctl reboot
@@ -233,13 +277,17 @@ chmod 755 /usr/local/sbin/4knights-apply
 cat > /etc/systemd/system/4knights-apply.service <<'UNIT'
 [Unit]
 Description=Install the new 4Knights server when its games are over
-# Also after a restart of the machine in the hour before.
+# Also after a restart of the machine in the hour before, or in the middle.
 After=4knights.service
-ConditionPathExists=/opt/4knights/sq-server.next
+ConditionPathExists=|/opt/4knights/sq-server.next
+ConditionPathExists=|/opt/4knights/checking
 
 [Service]
 Type=oneshot
 TimeoutStartSec=infinity
+# When it was killed; an update that did not work is not tried again.
+Restart=on-abnormal
+RestartSec=5
 ExecStart=/usr/local/sbin/4knights-apply
 
 [Install]

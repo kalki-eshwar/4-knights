@@ -63,7 +63,9 @@ over SSH. The server takes the one that fits and tries it. Then:
 3. At the hour, games still going end without a result, and no rating changes.
 4. The database is copied (`online.sqlite.before-update`), the new version goes in
    and is started. Accounts, settings, games and files stay as they are.
-5. If it does not answer, the version before it is put back.
+5. If it does not answer, the version before it is put back, and if that one cannot
+   read the database any more, the copy too. What the new one left is kept as
+   `online.sqlite.after-update-…`.
 6. If Ubuntu's own updates wait for a restart of the machine, it restarts.
 
 GitHub waits for the new version and then checks that somebody can sign up. On the
@@ -75,6 +77,13 @@ sudo 4knights restart-in 120    # in two hours
 sudo 4knights restart-off       # not at all; the version that waits is thrown away
 journalctl -u 4knights-apply    # what happened
 ```
+
+An update can be cut off at any point, by a crash, a power cut or a lost connection to
+GitHub. It then goes on by itself, also after the machine starts again: either the new
+version is put in place and answers, or the old one runs. Games being played are only in
+memory, so a crash ends them without a result and no rating changes. What cannot be
+repaired from the server itself is a broken disk, or a machine that does not start again:
+keep a copy of a backup elsewhere (below), and *Watch server* tells you.
 
 Versions before 0.21 cannot announce anything, so the update away from one of them
 restarts at once. Run `deploy/setup.sh` again after an update of 4Knights that changes
