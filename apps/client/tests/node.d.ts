@@ -1,6 +1,10 @@
 // The little of Node's test API the unit tests use (@types/node is not a
 // dependency of the app).
 
+declare module 'node:zlib' {
+  export function gzipSync(data: Uint8Array | string): Uint8Array;
+}
+
 declare module 'node:test' {
   type Fn = () => void | Promise<void>;
   export function describe(name: string, fn: Fn): void;

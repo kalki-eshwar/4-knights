@@ -76,6 +76,8 @@ import { PasteDialog } from './components/PasteDialog';
 import { BuildBook } from './components/BuildBook';
 import { WorkBar } from './components/WorkBar';
 import { RecoveryCode } from './components/RecoveryCode';
+import { OpenShared } from './components/ShareDatabase';
+import { readLink, shareMoved } from './shell/cloud/share';
 import { changed as syncSoon, moved as databaseMoved, startSyncing, useAccount } from './shell/cloud/account';
 import { comboFromEvent, owner } from './shortcuts';
 import { getPrefs, setPref, usePref } from './shell/prefs';
@@ -227,6 +229,8 @@ export interface Shell {
   notify: (text: string, kind?: Toast['kind'], action?: Toast['action']) => void;
   openDatabase: () => Promise<void>;
   newDatabase: () => Promise<void>;
+  /** Asks for the link of a database somebody shared, and opens it. */
+  openShared: () => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
   /** Opens the board picker. */
@@ -349,6 +353,8 @@ export default function App() {
   const [moveRequest, setMoveRequest] = useState<{ ply: number; n: number } | null>(null);
   const [changeRequest, setChangeRequest] = useState<{ change: GameChange; n: number } | null>(null);
   const [playRequest, setPlayRequest] = useState<{ fen: string; player: Color; n: number } | null>(null);
+  /** The link of a shared database to open; '' asks for one. */
+  const [sharedLink, setSharedLink] = useState<string | null>(null);
   const [pasteBox, setPasteBox] = useState<SectionId | null | false>(false);
   const [known, setKnown] = useState<KnownDb[]>(loadKnown);
   /** The main database, under the name the user gave it. */
@@ -1242,6 +1248,7 @@ export default function App() {
     async (path: string, name: string) => {
       const now = await renameHere(path, name);
       if (now) await databaseMoved(path, now);
+      if (now) shareMoved(path, now);
       return now;
     },
     [renameHere],
@@ -1409,6 +1416,7 @@ export default function App() {
   );
   const openText = useCallback(
     async (text: string, sec?: SectionId) => {
+      if (readLink(text)) return setSharedLink(text.trim());
       try {
         const got = await readPasted(text);
         openGameTab({ ...got.line, imported: { tree: got.tree, notes: got.notes }, own: true }, { section: sec });
@@ -1430,6 +1438,20 @@ export default function App() {
     },
     [openText],
   );
+
+  // The website opened with the link of a shared database.
+  useEffect(() => {
+    if (!onWebsite) return;
+    const look = () => {
+      if (!readLink(location.hash)) return;
+      setSharedLink(location.href);
+      // The key does not stay in the address, for whoever looks at the screen or the history.
+      history.replaceState(null, '', '/');
+    };
+    look();
+    window.addEventListener('hashchange', look);
+    return () => window.removeEventListener('hashchange', look);
+  }, []);
 
   // Cmd/Ctrl+V anywhere that is not a text field opens what was pasted.
   useEffect(() => {
@@ -1592,6 +1614,7 @@ export default function App() {
     notify,
     openDatabase,
     newDatabase,
+    openShared: () => setSharedLink(''),
     theme,
     setTheme,
     openBoardSettings,
@@ -1606,6 +1629,8 @@ export default function App() {
     <div className={`app ${!phone && ribbon.length === 0 ? 'no-ribbon' : ''}`}>
       <WorkBar />
       <RecoveryCode />
+      {/* One question at a time: a new account's code comes first. */}
+      {sharedLink !== null && !account.code && <OpenShared key={sharedLink} shell={shell} link={sharedLink} onClose={() => setSharedLink(null)} />}
       {phone ? (
         <PhoneBar shell={shell} module={module} section={section} tools={ribbon.length > 0} onTools={() => setToolsOpen(true)} />
       ) : (

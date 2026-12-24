@@ -122,7 +122,7 @@ function DatabasePreview({ tab, shell }: { tab: Tab; shell: Shell }) {
       </span>
       {main && main.players > 0 && (
         <span className="muted small">
-          {main.players.toLocaleString()} players · {main.events.toLocaleString()} events
+          {main.players.toLocaleString()} players · {main.events.toLocaleString()} {main.events === 1 ? 'event' : 'events'}
         </span>
       )}
       {main && decided > 0 && (

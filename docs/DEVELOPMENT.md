@@ -417,6 +417,9 @@ It never receives a password, a key, a file's name or anything that is in it.
   version are checked on opening it, so the server cannot pass off one file, or an old version, as another.
 - A database is cut into parts of whole games. Only changed parts are sent, and two devices that both changed a database
   are merged game by game (`crates/db/src/sync.rs`, `apps/client/src/shell/cloud/sync.ts`).
+- A shared database (`apps/client/src/shell/cloud/share.ts`) is a copy locked with a random key of its own. The link is
+  `<website>/#share=<id>.<key>`; what comes after the # is never sent, so the server hands out a file it cannot read, to
+  whoever has the id. The share ends when its file is deleted.
 - In a browser the master key is kept as a key that scripts can use but not read out.
 
 The website's code comes from the server itself, so a browser trusts the server more than the installed app does.

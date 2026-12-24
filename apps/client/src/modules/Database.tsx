@@ -504,7 +504,7 @@ export function DatabaseView({ shell }: { shell: Shell }) {
           </h1>
           <p className="muted small" title={db.path}>
             {db.games.toLocaleString()} games · {db.players.toLocaleString()} players · {db.events.toLocaleString()}{' '}
-            events
+            {db.events === 1 ? 'event' : 'events'}
             {db.first_year && db.last_year ? ` · ${db.first_year}–${db.last_year}` : ''} · White{' '}
             {Math.round((db.white_wins / decided) * 100)}% / draw {Math.round((db.draws / decided) * 100)}% / Black{' '}
             {Math.round((db.black_wins / decided) * 100)}%

@@ -78,7 +78,7 @@ export function Stats({ shell, active }: { shell: Shell; active: boolean }) {
     <div className="page narrow">
       <h1>Statistics</h1>
       <p className="lead">
-        {db.name}: {db.games.toLocaleString()} games, {db.players.toLocaleString()} players, {db.events.toLocaleString()} events
+        {db.name}: {db.games.toLocaleString()} games, {db.players.toLocaleString()} players, {db.events.toLocaleString()} {db.events === 1 ? 'event' : 'events'}
         {db.first_year ? `, ${db.first_year}–${db.last_year}` : ''}.
       </p>
       <h2>Overall</h2>

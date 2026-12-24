@@ -84,12 +84,16 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 test('a new position ends the search before it, and each gets its own answer', async () => {
   const s = engine();
   const first = s.analyse({ fen: 'A', infinite: true });
-  await pause(20);
+  // However busy the computer is.
+  const thinksAbout = async (fen: string) => {
+    for (let i = 0; i < 500 && !(await s.progress({ fen })); i++) await pause(10);
+  };
+  await thinksAbout('A');
   assert.deepEqual(((await s.progress({ fen: 'A' })) as Said).best, null);
   assert.equal(await s.progress({ fen: 'B' }), null);
   // Three in a row, as when somebody steps through a game quickly.
   const more = ['B', 'C', 'D'].map((fen) => s.analyse({ fen, infinite: true, lines: 3 }));
-  await pause(60);
+  await thinksAbout('D');
   assert.ok(s.stop());
   const got = (await Promise.all([first, ...more])) as Said[];
   assert.deepEqual(got.map((g) => [g.fen, g.best, g.engine]), ['A', 'B', 'C', 'D'].map((f) => [f, 'e2e4', STOCKFISH_LITE]));

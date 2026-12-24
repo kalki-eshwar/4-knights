@@ -97,6 +97,9 @@ export function stretchWith(f: Stretch) {
   stretch = f;
 }
 
+/** The server of the account that is signed in; null when nobody is. */
+export const myServer = (): CloudServer | null => (state.session?.token && !state.ended ? service(state.session) : null);
+
 const service = (s: Session) => new CloudServer(serviceOf(s.server), s.token);
 
 // ---- The key on this device ----

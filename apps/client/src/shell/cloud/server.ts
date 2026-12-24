@@ -105,6 +105,11 @@ export class CloudServer {
   async put(id: string, was: number, bytes: Uint8Array): Promise<{ version: number; used: number }> {
     return (await this.request('PUT', `/api/cloud/${id}?was=${was}`, bytes, FILE_LIMIT)).json();
   }
+  /** Lets whoever knows the answer read a file. */
+  share = async (file: string): Promise<string> => (await this.post<{ id: string }>('/api/share', { file })).id;
+  shares = async (): Promise<{ id: string; file: FileInfo }[]> => ((await (await this.request('GET', '/api/share')).json()) as { shares: { id: string; file: FileInfo }[] }).shares;
+  /** A shared file; no account is needed. */
+  shared = async (id: string): Promise<Uint8Array> => new Uint8Array(await (await this.request('GET', `/api/share/${id}`, undefined, FILE_LIMIT)).arrayBuffer());
   async remove(id: string, was: number): Promise<{ used: number }> {
     return (await this.request('DELETE', `/api/cloud/${id}?was=${was}`)).json();
   }

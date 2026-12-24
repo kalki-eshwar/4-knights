@@ -289,6 +289,61 @@ async fn files_have_versions_and_belong_to_one_person() {
 }
 
 #[tokio::test]
+async fn a_shared_file_is_for_whoever_has_the_link_until_it_is_deleted() {
+    let s = start("share", |_, _| {}).await;
+    let (me, other) = (s.register("Magnus").await, s.register("Hikaru").await);
+    let at = |id: &str, was: u64| format!("/api/cloud/{id}?was={was}");
+    let share = |token: String, file: &'static str| {
+        let s = &s;
+        async move { s.post("/api/share", &token, json!({ "file": file })).await }
+    };
+    assert_eq!(share(me.clone(), A).await.status, 404);
+    s.ask("PUT", &at(A, 0), &me, b"locked").await;
+    s.ask("PUT", &at(B, 0), &me, b"mine").await;
+    // Only its owner can share a file, and needs to be signed in.
+    assert_eq!(share(other.clone(), A).await.status, 404);
+    assert_eq!(share(String::new(), A).await.status, 401);
+    let id = share(me.clone(), A).await.json()["id"].clone();
+    let path = format!("/api/share/{}", id.as_str().unwrap());
+    // Sharing it again gives the same link.
+    assert_eq!(share(me.clone(), A).await.json()["id"], id);
+
+    let got = s.ask("GET", &path, "", b"").await;
+    assert_eq!((got.status, got.body.as_slice()), (200, &b"locked"[..]));
+    // The name it is kept under gives nothing away, nor does a wrong link.
+    for wrong in [A, "x", "%27%20OR%201=1"] {
+        let got = s.ask("GET", &format!("/api/share/{wrong}"), "", b"").await;
+        assert_eq!(got.status, 404, "{wrong}");
+    }
+
+    // Syncing does not see it, but it takes up its owner's room.
+    let list = s.ask("GET", "/api/cloud", &me, b"").await.json();
+    assert_eq!(list["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&list["files"][0]["id"], &list["used"]),
+        (&json!(B), &json!(10))
+    );
+    let mine = s.ask("GET", "/api/share", &me, b"").await.json();
+    assert_eq!(
+        (
+            &mine["shares"][0]["id"],
+            &mine["shares"][0]["file"]["version"]
+        ),
+        (&id, &json!(1))
+    );
+    let theirs = s.ask("GET", "/api/share", &other, b"").await.json();
+    assert_eq!(theirs["shares"], json!([]));
+
+    // The link gives the newest version, and nothing once it is deleted.
+    s.ask("PUT", &at(A, 1), &me, b"newer").await;
+    assert_eq!(s.ask("GET", &path, "", b"").await.body, b"newer");
+    assert_eq!(s.ask("DELETE", &at(A, 2), &me, b"").await.status, 200);
+    assert_eq!(s.ask("GET", &path, "", b"").await.status, 404);
+    s.ask("PUT", &at(A, 0), &me, b"another").await;
+    assert_eq!(s.ask("GET", &path, "", b"").await.status, 404);
+}
+
+#[tokio::test]
 async fn names_that_could_leave_the_folder_and_cut_off_uploads_are_refused() {
     let s = start("bad", |_, _| {}).await;
     let me = s.register("Magnus").await;
@@ -359,6 +414,8 @@ async fn deleting_an_account_removes_everything_of_it() {
     let me = s.register("Magnus").await;
     let path = format!("/api/cloud/{A}?was=0");
     assert_eq!(s.ask("PUT", &path, &me, b"x").await.status, 200);
+    let link = s.post("/api/share", &me, json!({ "file": A })).await.json();
+    let link = format!("/api/share/{}", link["id"].as_str().unwrap());
     let no = s
         .post("/api/account/delete", &me, json!({"auth": "9".repeat(64)}))
         .await;
@@ -370,6 +427,7 @@ async fn deleting_an_account_removes_everything_of_it() {
     assert_eq!(done.status, 204, "{}", done.error());
     assert_eq!(s.files_on_disk(), 0);
     assert_eq!(s.ask("GET", "/api/account", &me, b"").await.status, 401);
+    assert_eq!(s.ask("GET", &link, "", b"").await.status, 404);
     // The name is free again, but the new account is another one.
     let new = s.register("Magnus").await;
     let list = s.ask("GET", "/api/cloud", &new, b"").await.json();

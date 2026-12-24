@@ -116,7 +116,8 @@ device, and 4Knights also runs in a browser. There are 10 GB for each person.
 
 Everything is encrypted on your device before it is sent. The server never gets your password or a key, so whoever runs it
 cannot read your games. It also means nobody can reset your password: at sign-up you get a recovery code, and without the
-password and the code, what is in the cloud is lost. How it works is in the
+password and the code, what is in the cloud is lost. You can share a database with a link: whoever has it gets a copy of
+the games, and you can end it at any time. How it works is in the
 [developer guide](docs/DEVELOPMENT.md#accounts-and-cloud-storage).
 
 ## Online play

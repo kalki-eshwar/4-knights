@@ -106,7 +106,8 @@ export const emptyMemory = (): Memory => ({ v: 1, choice: {}, root: { version: 0
 
 /** Settings that belong to one device: its windows, its engine, its folders. */
 const DEVICE_ONLY = [/^sq\.panes$/, /^sq\.engine\./, /^sq\.save\.target$/, /^sq\.annotated$/, /^sq\.deep$/, /^sq\.eco$/, /^sq\.parts\./, /^sq\.account/];
-export const inCloud = (key: string): boolean => inBackup(key) && !DEVICE_ONLY.some((r) => r.test(key));
+/** Shares are left out of backups, which people may hand on, but the devices of one person all know them. */
+export const inCloud = (key: string): boolean => (key === 'sq.shares' || inBackup(key)) && !DEVICE_ONLY.some((r) => r.test(key));
 
 /** A pack is closed when it has this much text. */
 const PACK_CHARS = 6_000_000;

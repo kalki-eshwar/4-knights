@@ -97,6 +97,15 @@ CREATE TRIGGER IF NOT EXISTS objects_changed AFTER UPDATE OF size ON objects
     BEGIN UPDATE stored SET bytes = bytes + NEW.size - OLD.size; END;
 CREATE TRIGGER IF NOT EXISTS objects_removed AFTER DELETE ON objects
     BEGIN UPDATE stored SET bytes = bytes - OLD.size; END;
+-- Files anyone with the link may read (see accounts.rs). A share goes with its file.
+CREATE TABLE IF NOT EXISTS shares (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    object TEXT NOT NULL,
+    UNIQUE (user_id, object)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS shares_end AFTER DELETE ON objects
+    BEGIN DELETE FROM shares WHERE user_id = OLD.user_id AND object = OLD.id; END;
 CREATE TABLE IF NOT EXISTS traffic (month INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
 -- Numbers of deleted accounts, never given out again.
 CREATE TABLE IF NOT EXISTS gone (user_id INTEGER PRIMARY KEY);
@@ -453,10 +462,13 @@ impl Store {
 
     // ---- Files (see cloud.rs) ----
 
+    /// The files a person's devices sync: those that are shared are not among them.
     pub fn objects(&self, user: UserId) -> Result<Vec<Object>, StoreError> {
         let conn = self.reader();
         let mut stmt = conn.prepare_cached(
-            "SELECT id, version, size, changed, file FROM objects WHERE user_id = ?1 ORDER BY id",
+            "SELECT id, version, size, changed, file FROM objects o WHERE user_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.user_id = o.user_id AND s.object = o.id)
+             ORDER BY id",
         )?;
         let rows = stmt.query_map([user], read_object)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -519,6 +531,64 @@ impl Store {
         Ok(Stored::Done {
             old: old.map(|o| o.file),
         })
+    }
+
+    /// Lets anyone who knows the answer read a file: a new share's name, or
+    /// the one it has. None when there is no such file, or no more can be shared.
+    pub fn share(
+        &self,
+        user: UserId,
+        object: &str,
+        name: &str,
+        most: u64,
+    ) -> Result<Option<String>, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if current_object(&tx, user, object)?.is_none() {
+            return Ok(None);
+        }
+        let has: Option<String> = tx
+            .query_row(
+                "SELECT id FROM shares WHERE user_id = ?1 AND object = ?2",
+                params![user, object],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has.is_some() {
+            return Ok(has);
+        }
+        let added = tx.execute(
+            "INSERT INTO shares (id, user_id, object) SELECT ?1, ?2, ?3
+             WHERE (SELECT COUNT(*) FROM shares WHERE user_id = ?2) < ?4",
+            params![name, user, object, most],
+        )?;
+        tx.commit()?;
+        Ok((added > 0).then(|| name.to_owned()))
+    }
+
+    /// Whose file a share is, and the file.
+    pub fn shared(&self, share: &str) -> Result<Option<(UserId, Object)>, StoreError> {
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT o.id, o.version, o.size, o.changed, o.file, o.user_id FROM shares s
+                 JOIN objects o ON o.user_id = s.user_id AND o.id = s.object WHERE s.id = ?1",
+                [share],
+                |r| Ok((r.get(5)?, read_object(r)?)),
+            )
+            .optional()?)
+    }
+
+    /// The shares of a person: their names and their files.
+    pub fn shares(&self, user: UserId) -> Result<Vec<(String, Object)>, StoreError> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT o.id, o.version, o.size, o.changed, o.file, s.id FROM shares s
+             JOIN objects o ON o.user_id = s.user_id AND o.id = s.object
+             WHERE s.user_id = ?1 ORDER BY o.changed",
+        )?;
+        let rows = stmt.query_map([user], |r| Ok((r.get(5)?, read_object(r)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Bytes and files a person has.

@@ -20,6 +20,13 @@
 //! | `GET /api/account` | The account and how much it stores |
 //! | `GET /api/cloud` | The list of its files |
 //! | `GET`, `PUT`, `DELETE /api/cloud/{id}` | One file; `?was=` is the version it replaces |
+//! | `GET /api/share` | The files the account shares |
+//! | `POST /api/share` | Shares a file: whoever knows the answer can read it |
+//! | `GET /api/share/{id}` | A shared file, for anyone |
+//!
+//! A shared file is locked like the others, with a key of its own. The key is
+//! in the link people pass on, after the `#`, which browsers do not send: the
+//! server hands out what it cannot read. Deleting the file ends the share.
 //!
 //! Requests carry the session as `Authorization: Bearer …`, never in a
 //! cookie, so another site's page cannot act for someone signed in here.
@@ -44,7 +51,7 @@ use tokio::io::AsyncWriteExt;
 use crate::cloud::{Cloud, Full, Fullness, MAX_OBJECT, WARN_PERCENT, valid_id};
 use crate::hub::{self, Hub};
 use crate::limits::{IpKey, client_ip};
-use crate::store::{Keys, Stored, UserId};
+use crate::store::{Keys, Object, Stored, UserId};
 
 /// Requests from one address: a steady rate, with bursts.
 const RATE_PER_SEC: f64 = 10.0;
@@ -53,6 +60,8 @@ const BURST: f64 = 400.0;
 const UPLOAD_A_DAY: u64 = 15_000_000_000;
 /// Bytes of the website one address can fetch in a day: thousands of visits.
 const WEBSITE_A_DAY: u64 = 5_000_000_000;
+/// Files one person can share at a time.
+const MAX_SHARES: u64 = 100;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// An upload that takes longer is given up.
 const UPLOAD_TIME: Duration = Duration::from_secs(15 * 60);
@@ -227,6 +236,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
             "/api/cloud/{id}",
             get(download).put(upload).delete(delete_file),
         )
+        .route("/api/share", get(shares).post(share))
+        .route("/api/share/{id}", get(shared))
         .layer(DefaultBodyLimit::max(MAX_JSON))
         .layer(axum::middleware::from_fn_with_state(hub, guard))
 }
@@ -244,7 +255,8 @@ async fn guard(
     let ip = client_ip(peer.ip(), request.headers(), hub.config().trust_proxy);
     let from = IpKey::from(ip);
     // What is in a file counts where it is sent, as that can be refused.
-    let file = request.uri().path().starts_with("/api/cloud/");
+    let path = request.uri().path();
+    let file = path.starts_with("/api/cloud/") || path.starts_with("/api/share/");
     let mut response = if request.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()
     } else if hub.requests.allow(from, Instant::now()) {
@@ -597,7 +609,7 @@ async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
     let me = session(&hub, &headers)?;
     let limit = cloud(&hub)?.settings().per_person;
     let files = hub.store().objects(me.user).map_err(hub::internal)?;
-    let used: u64 = files.iter().map(|f| f.size).sum();
+    let (used, _) = hub.store().usage(me.user).map_err(hub::internal)?;
     Ok(Json(json!({ "files": files, "used": used, "limit": limit })).into_response())
 }
 
@@ -638,26 +650,116 @@ async fn download(
         match tokio::fs::File::open(cloud.file(me.user, &object.file)).await {
             Ok(file) => {
                 cloud.send(hub.store(), object.size)?;
-                let body =
-                    Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024));
-                return Ok((
-                    [
-                        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-                        (header::CONTENT_LENGTH, object.size.to_string()),
-                        (
-                            header::HeaderName::from_static("x-version"),
-                            object.version.to_string(),
-                        ),
-                    ],
-                    body,
-                )
-                    .into_response());
+                return Ok(contents(file, &object));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(broken("could not open a file", e)),
         }
     }
     Err(broken("a listed file is missing", &id))
+}
+
+fn contents(file: tokio::fs::File, object: &Object) -> Response {
+    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024));
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_LENGTH, object.size.to_string()),
+            (
+                header::HeaderName::from_static("x-version"),
+                object.version.to_string(),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+// ---- Sharing ----
+
+#[derive(Deserialize)]
+struct ShareArgs {
+    /// The file, by its name on the server.
+    file: String,
+}
+
+async fn share(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(a): Json<ShareArgs>,
+) -> Answer {
+    let me = session(&hub, &headers)?;
+    cloud(&hub)?;
+    let id = hub
+        .store()
+        .share(me.user, &a.file, &hub::random_id(24), MAX_SHARES)
+        .map_err(hub::internal)?;
+    match id {
+        Some(id) => Ok(Json(json!({ "id": id })).into_response()),
+        None if hub
+            .store()
+            .object(me.user, &a.file)
+            .map_err(hub::internal)?
+            .is_none() =>
+        {
+            Err(no_such_file())
+        }
+        None => Err(Refused::new(
+            StatusCode::CONFLICT,
+            format!("You share {MAX_SHARES} databases already. Stop sharing one first."),
+        )),
+    }
+}
+
+async fn shares(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Answer {
+    let me = session(&hub, &headers)?;
+    cloud(&hub)?;
+    let shares: Vec<_> = hub
+        .store()
+        .shares(me.user)
+        .map_err(hub::internal)?
+        .into_iter()
+        .map(|(id, file)| json!({ "id": id, "file": file }))
+        .collect();
+    Ok(Json(json!({ "shares": shares })).into_response())
+}
+
+/// A shared file, for whoever has the link. No account is needed, so what one
+/// address can fetch in a day is limited, together with the website's files.
+async fn shared(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(from): axum::Extension<IpKey>,
+    Path(id): Path<String>,
+) -> Answer {
+    let cloud = cloud(&hub)?;
+    let ended = || {
+        Refused::new(
+            StatusCode::NOT_FOUND,
+            "This is no longer shared, or the link is not complete.",
+        )
+    };
+    for _ in 0..3 {
+        let (user, object) = hub
+            .store()
+            .shared(&id)
+            .map_err(hub::internal)?
+            .ok_or_else(ended)?;
+        match tokio::fs::File::open(cloud.file(user, &object.file)).await {
+            Ok(file) => {
+                if !hub.requests.allow_page(from, object.size, Instant::now()) {
+                    return Err(Refused::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Too many downloads from your network today. Try again tomorrow.",
+                    ));
+                }
+                cloud.send(hub.store(), object.size)?;
+                return Ok(contents(file, &object));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(broken("could not open a shared file", e)),
+        }
+    }
+    Err(ended())
 }
 
 /// Deletes an upload's file unless it was kept.

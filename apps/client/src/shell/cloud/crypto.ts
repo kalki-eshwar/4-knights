@@ -130,15 +130,68 @@ export const importMaster = (master: Bytes): Promise<CryptoKey> => material(mast
 const HEAD = 5;
 const canSqueeze = () => typeof CompressionStream !== 'undefined';
 
-async function through(bytes: Bytes, by: CompressionStream | DecompressionStream): Promise<Bytes> {
-  const stream = new Blob([bytes]).stream().pipeThrough(by as unknown as ReadableWritablePair<Uint8Array, Uint8Array>);
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/** `most` stops what would become larger than that: a small file can be made to unpack to any size. */
+async function through(bytes: Bytes, by: CompressionStream | DecompressionStream, most = Infinity): Promise<Bytes> {
+  const reader = new Blob([bytes]).stream().pipeThrough(by as unknown as ReadableWritablePair<Uint8Array, Uint8Array>).getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > most) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error('This is too large to open.');
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
 }
 
 /** Lengths are rounded up, by a sixteenth at most (1 KB at least), so that a file's size says less about what is in it. */
 export function paddedLength(n: number): number {
   const step = Math.max(1024, 2 ** Math.max(0, Math.floor(Math.log2(Math.max(1, n))) - 4));
   return Math.ceil(n / step) * step;
+}
+
+/** Locks a value with a key of its own; `bound` must be the same when it is opened. */
+export async function sealWith(key: CryptoKey, bound: string, value: unknown): Promise<Bytes> {
+  const plain = text.encode(JSON.stringify(value));
+  const squeezed = canSqueeze();
+  const data = squeezed ? await through(plain, new CompressionStream('gzip')) : plain;
+  const padded = new Uint8Array(paddedLength(HEAD + data.length));
+  padded[0] = squeezed ? 1 : 0;
+  new DataView(padded.buffer).setUint32(1, data.length);
+  padded.set(data, HEAD);
+  const iv = random(12);
+  const locked = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: text.encode(bound) }, key, padded);
+  const out = new Uint8Array(12 + locked.byteLength);
+  out.set(iv);
+  out.set(new Uint8Array(locked), 12);
+  return out;
+}
+
+/** Opens what `sealWith` locked; `damaged` is said when it was not locked with this key, or was changed. */
+export async function unsealWith<T>(key: CryptoKey, bound: string, sealed: Bytes, damaged: string, most?: number): Promise<T> {
+  let padded: Bytes;
+  try {
+    padded = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.slice(0, 12), additionalData: text.encode(bound) }, key, sealed.slice(12)));
+  } catch {
+    throw new Error(damaged);
+  }
+  const length = new DataView(padded.buffer).getUint32(1);
+  let data = padded.slice(HEAD, HEAD + length);
+  if (padded[0] === 1) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('This device’s system is too old to open files from the cloud.');
+    data = await through(data, new DecompressionStream('gzip'), most);
+  } else if (padded[0] !== 0) throw new Error('This was stored by a newer version of 4Knights. Update the app first.');
+  return JSON.parse(new TextDecoder().decode(data)) as T;
 }
 
 export class Vault {
@@ -161,40 +214,14 @@ export class Vault {
     return crypto.subtle.deriveKey(hkdf(fromHex(id), 'file'), this.master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
 
-  private static bound = (id: string, version: number): Bytes => text.encode(`4knights file v1|${id}|${version}`);
+  private static bound = (id: string, version: number): string => `4knights file v1|${id}|${version}`;
 
   /** Locks what will be version `version` of file `id`. */
   async seal(id: string, version: number, value: unknown): Promise<Bytes> {
-    const plain = text.encode(JSON.stringify(value));
-    const squeezed = canSqueeze();
-    const data = squeezed ? await through(plain, new CompressionStream('gzip')) : plain;
-    const padded = new Uint8Array(paddedLength(HEAD + data.length));
-    padded[0] = squeezed ? 1 : 0;
-    new DataView(padded.buffer).setUint32(1, data.length);
-    padded.set(data, HEAD);
-    const iv = random(12);
-    const locked = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: Vault.bound(id, version) }, await this.keyOf(id), padded);
-    const out = new Uint8Array(12 + locked.byteLength);
-    out.set(iv);
-    out.set(new Uint8Array(locked), 12);
-    return out;
+    return sealWith(await this.keyOf(id), Vault.bound(id, version), value);
   }
 
   async unseal<T>(id: string, version: number, sealed: Bytes): Promise<T> {
-    let padded: Bytes;
-    try {
-      padded = new Uint8Array(
-        await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.slice(0, 12), additionalData: Vault.bound(id, version) }, await this.keyOf(id), sealed.slice(12)),
-      );
-    } catch {
-      throw new Error('A file in the cloud is damaged or was changed there. It was not used.');
-    }
-    const length = new DataView(padded.buffer).getUint32(1);
-    let data = padded.slice(HEAD, HEAD + length);
-    if (padded[0] === 1) {
-      if (typeof DecompressionStream === 'undefined') throw new Error('This device’s system is too old to open files from the cloud.');
-      data = await through(data, new DecompressionStream('gzip'));
-    } else if (padded[0] !== 0) throw new Error('This was stored by a newer version of 4Knights. Update the app first.');
-    return JSON.parse(new TextDecoder().decode(data)) as T;
+    return unsealWith(await this.keyOf(id), Vault.bound(id, version), sealed, 'A file in the cloud is damaged or was changed there. It was not used.');
   }
 }

@@ -12,6 +12,7 @@ import { accountNow, accountServer, applyBeforeStart, sessionEnded, signOut, str
 import { CLOUD_STORE } from '../shell/cloud/keep';
 import { CloudError, CloudServer, serviceOf } from '../shell/cloud/server';
 import { FILES, startCores } from './core';
+import { readLink } from '../shell/cloud/share';
 import { takeLichessAnswer } from './lichess';
 
 function stretchInWorker(password: string, salt: string): Promise<string> {
@@ -72,6 +73,7 @@ function Frame({ children }: { children: React.ReactNode }) {
 function Gate({ onIn }: { onIn: () => void }) {
   const { session } = useAccount();
   const [out, setOut] = useState(false);
+  const shared = !!readLink(location.hash);
   if (session) {
     return (
       <Frame>
@@ -87,8 +89,13 @@ function Gate({ onIn }: { onIn: () => void }) {
   }
   return (
     <Frame>
+      {shared && (
+        <p>
+          <strong>Somebody shared a chess database with you.</strong> Sign in or make a free account, and it opens here.
+        </p>
+      )}
       <p>With a free account you can use 4Knights here, and your games, repertoire and progress are the same as in the app. They are encrypted before they leave your device: nobody else can read them.</p>
-      <AccountForm onDone={onIn} />
+      <AccountForm start={shared ? 'register' : 'login'} onDone={onIn} />
     </Frame>
   );
 }

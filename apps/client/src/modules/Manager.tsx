@@ -8,6 +8,7 @@ import type { Shell } from '../App';
 import { call, onWebsite, pickFolder, pickNewFolder, inDesktopApp, saveText } from '../api';
 import { RIcon } from '../components/Art';
 import { EditDatabase } from '../components/EditDatabase';
+import { ShareDatabase, SharedByYou, useShares } from '../components/ShareDatabase';
 import { importPgnFile, importSummary } from '../shell/importer';
 import { kindInfo, kindOf, nameOf, type KnownDb } from '../shell/databases';
 import type { ImportProgress, ImportReport } from '../types';
@@ -21,6 +22,8 @@ export function Manager({ shell }: { shell: Shell }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<KnownDb | null>(null);
   const [editing, setEditing] = useState<KnownDb | null>(null);
+  const [sharing, setSharing] = useState<KnownDb | null>(null);
+  const shares = useShares();
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const db = shell.db;
 
@@ -108,6 +111,9 @@ export function Manager({ shell }: { shell: Shell }) {
         <button className="button" onClick={shell.newDatabase} disabled={!!busy}>
           <RIcon name="plus" size={18} /> New database…
         </button>
+        <button className="button" onClick={shell.openShared} disabled={!!busy} title="Open a database that somebody sent you a link to">
+          <RIcon name="import" size={18} /> Open a shared database…
+        </button>
       </div>
       {db && (
         <div className="db-group" role="group" aria-label={`For ${db.name}`}>
@@ -169,6 +175,7 @@ export function Manager({ shell }: { shell: Shell }) {
                   <span className="db-info">
                     <strong>{nameOf(d)}</strong>
                     {main && <span className="tag">Main</span>}
+                    {shares.some((s) => s.path === d.path) && <span className="tag">Shared</span>}
                     <span className="muted small block">
                       {kind.label} · {(main ? db!.games : d.games).toLocaleString()} games
                       {(main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years) ? ` · ${main && db!.first_year ? `${db!.first_year}–${db!.last_year ?? ''}` : d.years}` : ''}
@@ -180,6 +187,9 @@ export function Manager({ shell }: { shell: Shell }) {
                 <span className="db-buttons">
                   <button className="button" onClick={() => setEditing(d)} disabled={!!busy} title="Rename it or change its icon">
                     Edit
+                  </button>
+                  <button className="button" onClick={() => setSharing(d)} disabled={!!busy || !(main ? db!.games : d.games)} title="Give others a link to a copy of it">
+                    Share…
                   </button>
                   {!main && (
                     <button className="button" onClick={() => setConfirm(d)} disabled={!db || !!busy} title="Add its games to the main database">
@@ -195,6 +205,8 @@ export function Manager({ shell }: { shell: Shell }) {
           })}
         </ul>
       )}
+      <SharedByYou shell={shell} />
+      {sharing && <ShareDatabase shell={shell} db={sharing} onClose={() => setSharing(null)} />}
       {editing && <EditDatabase shell={shell} db={editing} onClose={() => setEditing(null)} />}
     </div>
   );
