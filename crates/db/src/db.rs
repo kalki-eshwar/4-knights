@@ -1137,7 +1137,7 @@ mod tests {
         .unwrap();
         let sql = "SELECT id, start_fen, moves, flags FROM games WHERE id > ? ORDER BY id";
         let look = |id: u32, start: &Position, moves: &[u8]| {
-            (id % 7 != 0).then(|| (id, start.to_fen(), moves.to_vec()))
+            (!id.is_multiple_of(7)).then(|| (id, start.to_fen(), moves.to_vec()))
         };
         for after in [0, 1, 100_000] {
             let params = [Value::Integer(after)];
